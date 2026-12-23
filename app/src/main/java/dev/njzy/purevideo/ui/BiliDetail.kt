@@ -251,238 +251,233 @@ fun BiliUgcDetailView(
                 }
             }
 
-            // 2. Upper Half Left-Right Hero Composition
+            // 2. Upper Half Hero Composition (modeled after IMG_0003: full-width title, crisp right cover, full-width single-line action row)
             item(key = "detail_hero_split") {
-                Row(
+                Column(
                     Modifier.fillMaxWidth().padding(horizontal = 42.dp),
-                    horizontalArrangement = Arrangement.spacedBy(32.dp),
-                    verticalAlignment = Alignment.Top,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    // Left column: Title + UP chip + metadata + description + actions
-                    Column(
-                        Modifier.weight(1.18f),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    Text(
+                        text = hero.name,
+                        color = Color.White,
+                        style =
+                            PicoTheme.typography.displaySmall.copy(
+                                fontSize = 26.sp,
+                                lineHeight = 34.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.4).sp,
+                            ),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = hero.name,
-                            color = Color.White,
-                            style =
-                                PicoTheme.typography.displaySmall.copy(
-                                    fontSize = 26.sp,
-                                    lineHeight = 34.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.4).sp,
-                                ),
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-
-                        // Clickable UP avatar + name + follower count chip + inline Follow button
-                        if (meta.upName.isNotBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                BiliDetailUpChip(
-                                    s = l.s,
-                                    name = meta.upName,
-                                    avatar = meta.upAvatar,
-                                    fansCount = meta.upFansCount,
-                                ) {
-                                    if (meta.upMid.isNotBlank()) {
-                                        l.visit(NavigationNode("up:${meta.upMid}", meta.upName, "bili_up"))
-                                    }
-                                }
-                                if (meta.upMid.isNotBlank() && meta.upMid != l.s.accountScope) {
-                                    BiliFollowCreatorButton(
-                                        l = l,
-                                        mid = meta.upMid,
-                                        initialFollowing = interaction.following,
-                                        height = 46.dp,
-                                        onFeedback = { msg -> feedbackToast = msg },
-                                    )
-                                }
-                            }
-                        }
-
-                        // Metadata row: pubdate · views · danmaku · coins
-                        val metaItems =
-                            listOfNotNull(
-                                formatDetailPubdate(meta.pubdateSec).takeIf { it.isNotBlank() },
-                                if (meta.viewCount > 0L) "${formatBiliCompactCount(meta.viewCount)}播放" else null,
-                                if (meta.danmakuCount > 0L) "${formatBiliCompactCount(meta.danmakuCount)}弹幕" else null,
-                                if (meta.coinCount > 0L) "${formatBiliCompactCount(meta.coinCount)}投币" else null,
-                            )
-                        if (metaItems.isNotEmpty()) {
-                            PVText(
-                                metaItems.joinToString("  ·  "),
-                                style =
-                                    PicoTheme.typography.labelLarge.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                color = Color.White.copy(alpha = 0.72f),
-                            )
-                        }
-
-                        // Concise 3–4 line description
-                        if (hero.note.isNotBlank()) {
-                            Text(
-                                text = hero.note,
-                                color = Color.White.copy(alpha = 0.76f),
-                                style =
-                                    PicoTheme.typography.bodyMedium.copy(
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 20.5.sp,
-                                    ),
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        Spacer(Modifier.height(2.dp))
-
-                        // Action Row: Primary White Play Pill + Real-Count Smoked-Glass Action Pills
-                        // Uses non-clipping FlowRow instead of horizontalScroll so hover-scale never clips
-                        // the leftmost Play pill and the trailing action pill never gets chopped at the edge.
-                        val playLabel =
-                            if (hero.progress > 0L) "继续观看  ${clock(hero.progress)}"
-                            else "播放"
-                        FlowRow(
-                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        Column(
+                            Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Pill(
-                                name = playLabel,
-                                icon = icons.PlayArrow,
-                                white = true,
-                            ) {
-                                l.play(hero, at = hero.progress.takeIf { it > 0L })
-                            }
-                            if (hero.progress > 0L) {
-                                Pill("从头播放", icons.Refresh) { l.play(hero, at = 0L) }
-                            }
-                            BiliDetailInteractionPills(
-                                state = interaction,
-                                inToView = inToView,
-                                busy = interactionBusy,
-                                onLikeClick = { triggerLikeToggle() },
-                                onCoinClick = {
-                                    if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills
-                                    if (interaction.coins >= 2) {
-                                        feedbackToast = "已达到本视频投币上限（最多 2 枚）"
-                                    } else {
-                                        coinPickerOpen = true
-                                    }
-                                },
-                                onFavClick = {
-                                    if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills
-                                    favSheetOpen = true
-                                },
-                                onTripleClick = { triggerTriple() },
-                                onToViewClick = {
-                                    if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills
-                                    val nextState = !inToView
-                                    inToView = nextState
-                                    l.scope.launch {
-                                        val ok =
-                                            withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    if (nextState) l.shelf.bili.addToView(meta.bvid)
-                                                    else l.shelf.bili.removeFromToView(meta.bvid)
-                                                }.getOrDefault(false)
-                                            }
-                                        if (ok) {
-                                            feedbackToast = if (nextState) "已加入稍后再看" else "已移出稍后再看"
-                                        } else {
-                                            inToView = !nextState
-                                            feedbackToast = "稍后再看更新失败，请稍后重试"
+                            if (meta.upName.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    BiliDetailUpChip(
+                                        s = l.s,
+                                        name = meta.upName,
+                                        avatar = meta.upAvatar,
+                                        fansCount = meta.upFansCount,
+                                    ) {
+                                        if (meta.upMid.isNotBlank()) {
+                                            l.visit(NavigationNode("up:${meta.upMid}", meta.upName, "bili_up"))
                                         }
                                     }
-                                },
+                                    if (meta.upMid.isNotBlank() && meta.upMid != l.s.accountScope) {
+                                        BiliFollowCreatorButton(
+                                            l = l,
+                                            mid = meta.upMid,
+                                            initialFollowing = interaction.following,
+                                            height = 46.dp,
+                                            onFeedback = { msg -> feedbackToast = msg },
+                                        )
+                                    }
+                                }
+                            }
+
+                            val metaItems =
+                                listOfNotNull(
+                                    formatDetailPubdate(meta.pubdateSec).takeIf { it.isNotBlank() },
+                                    if (meta.viewCount > 0L) "${formatBiliCompactCount(meta.viewCount)}播放" else null,
+                                    if (meta.danmakuCount > 0L) "${formatBiliCompactCount(meta.danmakuCount)}弹幕" else null,
+                                    if (meta.coinCount > 0L) "${formatBiliCompactCount(meta.coinCount)}投币" else null,
+                                )
+                            if (metaItems.isNotEmpty()) {
+                                PVText(
+                                    metaItems.joinToString("  ·  "),
+                                    style =
+                                        PicoTheme.typography.labelLarge.copy(
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    color = Color.White.copy(alpha = 0.76f),
+                                )
+                            }
+
+                            if (hero.note.isNotBlank()) {
+                                Text(
+                                    text = hero.note,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    style =
+                                        PicoTheme.typography.bodyMedium.copy(
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 20.5.sp,
+                                        ),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        val coverHover = remember { SpatialHoverEffectGroup.obtain() }
+                        val coverShape = RoundedCornerShape(16.dp)
+                        val coverWidth = (winW * 0.29f).coerceIn(248.dp, 320.dp)
+                        Box(
+                            Modifier.width(coverWidth)
+                                .aspectRatio(16f / 9f)
+                                .spatialHoverEffectGroup(coverHover)
+                                .silentClick("播放 ${hero.name}") {
+                                    l.play(hero, at = hero.progress.takeIf { it > 0L })
+                                }
+                                .spatialHoverEffect {
+                                    animation(tween(durationMillis = 170, easing = FastOutSlowInEasing)) {
+                                        scale(if (it.isActive) 1.03f else 1f)
+                                    }
+                                }
+                        ) {
+                            Box(
+                                Modifier.matchParentSize()
+                                    .clip(coverShape)
+                                    .border(0.85.dp, PVColors.specularRim, coverShape)
+                            ) {
+                                Art(l.s, hero.art.ifBlank { hero.banner }, Modifier.fillMaxSize(), wideCard = true)
+                                Box(
+                                    Modifier.fillMaxWidth()
+                                        .height(50.dp)
+                                        .align(Alignment.BottomCenter)
+                                        .background(
+                                            Brush.verticalGradient(listOf(Color.Transparent, Color(0xBB060709)))
+                                        )
+                                )
+                                if (hero.duration > 0L) {
+                                    Box(
+                                        Modifier.align(Alignment.BottomEnd)
+                                            .padding(10.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(Color(0xC808090C))
+                                            .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    ) {
+                                        PVText(
+                                            clock(hero.duration),
+                                            style =
+                                                PicoTheme.typography.labelMedium.copy(
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFeatureSettings = "tnum",
+                                                ),
+                                        )
+                                    }
+                                }
+                                Box(
+                                    Modifier.align(Alignment.Center)
+                                        .size(54.dp)
+                                        .spatialHoverEffect {
+                                            animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
+                                                alpha(if (it.isActive) 1f else 0.72f)
+                                            }
+                                        }
+                                        .clip(CircleShape)
+                                        .background(Color(0x9E08090C))
+                                        .border(0.85.dp, Color.White.copy(alpha = 0.34f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Glyph(icons.PlayArrow, color = Color.White, size = 28.dp)
+                                }
+                            }
+                            Box(
+                                Modifier.matchParentSize()
+                                    .spatialHoverEffect {
+                                        animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
+                                            alpha(if (it.isActive) 1f else 0f)
+                                        }
+                                    }
+                                    .clip(coverShape)
+                                    .border(BorderStroke(1.5.dp, cardHoverRimBrush), coverShape)
                             )
                         }
                     }
 
-                    // Right column: Floating 16:9 Rounded HD Cover Preview Card (tap plays directly)
-                    val coverHover = remember { SpatialHoverEffectGroup.obtain() }
-                    val coverShape = RoundedCornerShape(18.dp)
-                    Box(
-                        Modifier.weight(0.82f)
-                            .aspectRatio(16f / 9f)
-                            .spatialHoverEffectGroup(coverHover)
-                            .silentClick("播放 ${hero.name}") {
-                                l.play(hero, at = hero.progress.takeIf { it > 0L })
-                            }
-                            .spatialHoverEffect {
-                                animation(tween(durationMillis = 170, easing = FastOutSlowInEasing)) {
-                                    scale(if (it.isActive) 1.03f else 1f)
-                                }
-                            }
+                    // Full-width single-line Action Bar (zero wrapping, zero edge clipping)
+                    val playLabel =
+                        if (hero.progress > 0L) "继续观看  ${clock(hero.progress)}"
+                        else "播放"
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            Modifier.matchParentSize()
-                                .clip(coverShape)
-                                .border(0.85.dp, PVColors.specularRim, coverShape)
+                        Pill(
+                            name = playLabel,
+                            icon = icons.PlayArrow,
+                            white = true,
                         ) {
-                            Art(l.s, hero.art.ifBlank { hero.banner }, Modifier.fillMaxSize(), wideCard = true)
-                            // Soft bottom scrim + duration badge
-                            Box(
-                                Modifier.fillMaxWidth()
-                                    .height(54.dp)
-                                    .align(Alignment.BottomCenter)
-                                    .background(
-                                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xBB060709)))
-                                    )
-                            )
-                            if (hero.duration > 0L) {
-                                Box(
-                                    Modifier.align(Alignment.BottomEnd)
-                                        .padding(12.dp)
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(Color(0xC808090C))
-                                        .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    PVText(
-                                        clock(hero.duration),
-                                        style =
-                                            PicoTheme.typography.labelMedium.copy(
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontFeatureSettings = "tnum",
-                                            ),
-                                    )
-                                }
-                            }
-                            // Subtle play orb on gaze hover
-                            Box(
-                                Modifier.align(Alignment.Center)
-                                    .size(58.dp)
-                                    .spatialHoverEffect {
-                                        animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
-                                            alpha(if (it.isActive) 1f else 0.72f)
-                                        }
-                                    }
-                                    .clip(CircleShape)
-                                    .background(Color(0x9E08090C))
-                                    .border(0.85.dp, Color.White.copy(alpha = 0.34f), CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Glyph(icons.PlayArrow, color = Color.White, size = 30.dp)
-                            }
+                            l.play(hero, at = hero.progress.takeIf { it > 0L })
                         }
-                        Box(
-                            Modifier.matchParentSize()
-                                .spatialHoverEffect {
-                                    animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
-                                        alpha(if (it.isActive) 1f else 0f)
+                        if (hero.progress > 0L) {
+                            Pill("从头播放", icons.Refresh) { l.play(hero, at = 0L) }
+                        }
+                        BiliDetailInteractionPills(
+                            state = interaction,
+                            inToView = inToView,
+                            busy = interactionBusy,
+                            onLikeClick = { triggerLikeToggle() },
+                            onCoinClick = {
+                                if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills
+                                if (interaction.coins >= 2) {
+                                    feedbackToast = "已达到本视频投币上限（最多 2 枚）"
+                                } else {
+                                    coinPickerOpen = true
+                                }
+                            },
+                            onFavClick = {
+                                if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills
+                                favSheetOpen = true
+                            },
+                            onTripleClick = { triggerTriple() },
+                            onToViewClick = {
+                                if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills
+                                val nextState = !inToView
+                                inToView = nextState
+                                l.scope.launch {
+                                    val ok =
+                                        withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                if (nextState) l.shelf.bili.addToView(meta.bvid)
+                                                else l.shelf.bili.removeFromToView(meta.bvid)
+                                            }.getOrDefault(false)
+                                        }
+                                    if (ok) {
+                                        feedbackToast = if (nextState) "已加入稍后再看" else "已移出稍后再看"
+                                    } else {
+                                        inToView = !nextState
+                                        feedbackToast = "稍后再看更新失败，请稍后重试"
                                     }
                                 }
-                                .clip(coverShape)
-                                .border(BorderStroke(1.5.dp, cardHoverRimBrush), coverShape)
+                            },
                         )
                     }
                 }

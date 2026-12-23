@@ -126,19 +126,31 @@ fun extractRankedStreamUrls(obj: JSONObject): List<String> {
 }
 
 /**
- * XR2+ Gen 2 (B3110) hardware codec priority:
- * HEVC / Dolby Vision (3) > AVC / H.264 (2) > AV1 (1) > other (0)
+ * Bilibili DASH codec priority calibrated for Media3 1.5.x + B3110 XR2+ Gen 2:
+ * - Bilibili's SDR HEVC (`hev1`) streams frequently omit VPS `layerInfos`, which triggers
+ *   upstream Media3 `HevcConfig.parseImpl:162` `IndexOutOfBoundsException: index (0) must be less than size (0)`.
+ * - Therefore SDR tiers (`qn != 125 && qn != 126`) prioritize hardware-accelerated AVC (3) > AV1 (2) > HEVC (1),
+ *   while HDR10 (`125`) & Dolby Vision (`126`) prioritize DV/HEVC (4) with automatic fallback if parsing fails.
  */
-fun biliCodecPriority(codecs: String, codecId: Int): Int {
+fun biliCodecPriority(codecs: String, codecId: Int, qn: Int = 0): Int {
     val c = codecs.lowercase(Locale.US)
+    val isHdrOrDvTier = qn == 125 || qn == 126 || c.startsWith("dvh") || c.startsWith("dvhe")
+    if (isHdrOrDvTier) {
+        return when {
+            c.startsWith("dvh") ||
+                c.startsWith("dvhe") ||
+                c.startsWith("hvc1") ||
+                c.startsWith("hev1") ||
+                codecId == 12 -> 4
+            c.startsWith("avc") || codecId == 7 -> 2
+            c.startsWith("av01") || codecId == 13 -> 1
+            else -> 0
+        }
+    }
     return when {
-        c.startsWith("dvh") ||
-            c.startsWith("dvhe") ||
-            c.startsWith("hvc1") ||
-            c.startsWith("hev1") ||
-            codecId == 12 -> 3
-        c.startsWith("avc") || codecId == 7 -> 2
-        c.startsWith("av01") || codecId == 13 -> 1
+        c.startsWith("avc") || codecId == 7 -> 3
+        c.startsWith("av01") || codecId == 13 -> 2
+        c.startsWith("hvc1") || c.startsWith("hev1") || codecId == 12 -> 1
         else -> 0
     }
 }
@@ -181,6 +193,25 @@ fun isDecoderOrFormatPlaybackError(errorCode: Int): Boolean =
 
 fun isAudioDecodePlaybackError(errorCode: Int): Boolean =
     errorCode in setOf(5001, 5002)
+
+/**
+ * Also treats `UnexpectedLoaderException` wrapping `IndexOutOfBoundsException` / `ParserException`
+ * (e.g. Media3 `HevcConfig.parseImpl:162` on Bilibili non-standard `hev1` boxes) as an immediate
+ * codec/format fallback trigger instead of blindly retrying the exact same broken stream 3 times.
+ */
+fun isContainerOrDecodeFallbackError(errorCode: Int, cause: Throwable?): Boolean {
+    if (isDecoderOrFormatPlaybackError(errorCode)) return true
+    var cur = cause
+    var depth = 0
+    while (cur != null && depth < 6) {
+        if (cur is IndexOutOfBoundsException || cur.javaClass.simpleName == "ParserException") {
+            return true
+        }
+        cur = cur.cause
+        depth++
+    }
+    return false
+}
 
 private val SPECIAL_AUDIO_IDS = setOf(30251, 30250) // Hi-Res FLAC, Dolby Atmos E-AC-3
 private val SAFE_AAC_AUDIO_PRIORITY = listOf(30280, 30232, 30216)

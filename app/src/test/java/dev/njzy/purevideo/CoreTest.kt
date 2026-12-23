@@ -1391,15 +1391,15 @@ class CoreTest {
                 }"""
             )
 
-        // Default auto picks highest VIP tier (126 Dolby Vision) + Hi-Res FLAC (30251), deduplicating qn options & preferring HEVC for 4K
+        // Default auto picks highest VIP tier (126 Dolby Vision) + Hi-Res FLAC (30251), deduplicating qn options & preferring AVC for SDR 4K
         val autoSel = selectBiliStreams(playJson, JSONObject())
         assertEquals(126, autoSel.selectedQn)
         assertEquals("https://cdn.example/dv.m4s", autoSel.videoUrl)
         assertEquals(30251, autoSel.selectedAudioId)
         assertEquals("https://cdn.example/hires.m4s", autoSel.audioUrl)
         assertEquals(listOf(126, 120, 116, 80), autoSel.videoOptions.map { it.qn })
-        assertEquals("https://cdn.example/4k_hevc.m4s", autoSel.videoOptions.first { it.qn == 120 }.url)
-        assertEquals("HEVC", autoSel.videoOptions.first { it.qn == 120 }.codecLabel)
+        assertEquals("https://cdn.example/4k_avc.m4s", autoSel.videoOptions.first { it.qn == 120 }.url)
+        assertEquals("AVC", autoSel.videoOptions.first { it.qn == 120 }.codecLabel)
         assertEquals(listOf(30251, 30250, 30280, 30216), autoSel.audioOptions.map { it.id })
         assertEquals("Hi-Res 无损", autoSel.audioOptions[0].label)
         assertEquals("杜比全景声", autoSel.audioOptions[1].label)
@@ -1407,7 +1407,7 @@ class CoreTest {
         // Manual override to 4K (120) + Dolby Atmos (30250)
         val manualSel = selectBiliStreams(playJson, JSONObject(), preferredQn = 120, preferredAudioId = 30250)
         assertEquals(120, manualSel.selectedQn)
-        assertEquals("https://cdn.example/4k_hevc.m4s", manualSel.videoUrl)
+        assertEquals("https://cdn.example/4k_avc.m4s", manualSel.videoUrl)
         assertEquals(30250, manualSel.selectedAudioId)
         assertEquals("https://cdn.example/dolby.m4s", manualSel.audioUrl)
 
@@ -7513,8 +7513,19 @@ class CoreTest {
 
         val sel = selectBiliStreams(dashJson)
         val opt4k = sel.videoOptions.first { it.qn == 120 }
-        assertEquals("HEVC", opt4k.codecLabel)
-        assertEquals(listOf("AVC", "AV1"), opt4k.fallbackVariants.map { it.codecLabel })
+        // SDR tiers prioritize AVC > AV1 > HEVC to avoid Media3 HevcConfig.parseImpl:162 crash on Bilibili hev1
+        assertEquals("AVC", opt4k.codecLabel)
+        assertEquals(listOf("AV1", "HEVC"), opt4k.fallbackVariants.map { it.codecLabel })
+        assertTrue(
+            dev.njzy.purevideo.core.source.bili.isContainerOrDecodeFallbackError(
+                2000,
+                RuntimeException(IndexOutOfBoundsException("index (0) must be less than size (0)")),
+            )
+        )
+        assertTrue(
+            dev.njzy.purevideo.core.source.bili.biliCodecPriority("hev1.2.4.L153", 12, qn = 125) >
+                dev.njzy.purevideo.core.source.bili.biliCodecPriority("avc1.640033", 7, qn = 125)
+        )
 
         val src = SourceInstance(Kind.BILI, "B 站", id = "public")
         var target =
@@ -7542,21 +7553,21 @@ class CoreTest {
         stepAudio.triedAudioId?.let { triedAudios += it }
         target = stepAudio.target
 
-        // 2. Video decode error on 4K HEVC -> switches to same-qn 4K AVC
-        val stepAvc = selectNextDecodeFallback(target, triedVideos, triedAudios, isAudioError = false)
-        assertNotNull(stepAvc)
-        assertEquals(120, stepAvc!!.target.selectedVideoQn)
-        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/4k_avc.m4s", stepAvc.target.url)
-        stepAvc.triedVideoUrl?.let { triedVideos += it }
-        target = stepAvc.target
-
-        // 3. Video decode error on 4K AVC -> tries same-qn 4K AV1
+        // 2. Video decode error on 4K AVC -> switches to same-qn 4K AV1
         val stepAv1 = selectNextDecodeFallback(target, triedVideos, triedAudios, isAudioError = false)
         assertNotNull(stepAv1)
         assertEquals(120, stepAv1!!.target.selectedVideoQn)
         assertEquals("https://upos-sz-mirrorcos.bilivideo.com/4k_av1.m4s", stepAv1.target.url)
         stepAv1.triedVideoUrl?.let { triedVideos += it }
         target = stepAv1.target
+
+        // 3. Video decode error on 4K AV1 -> tries same-qn 4K HEVC
+        val stepHevc = selectNextDecodeFallback(target, triedVideos, triedAudios, isAudioError = false)
+        assertNotNull(stepHevc)
+        assertEquals(120, stepHevc!!.target.selectedVideoQn)
+        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/4k_hevc.m4s", stepHevc.target.url)
+        stepHevc.triedVideoUrl?.let { triedVideos += it }
+        target = stepHevc.target
 
         // 4. All 4K variants exhausted -> steps down quality to 1080P (80)
         val step1080 = selectNextDecodeFallback(target, triedVideos, triedAudios, isAudioError = false)

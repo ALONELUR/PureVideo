@@ -1774,14 +1774,15 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
 
                 override fun onPlayerError(e: PlaybackException) {
                     runCatching {
-                        android.util.Log.w(
+                        android.util.Log.e(
                             "PureVideoPlay",
                             "onPlayerError code=${e.errorCode} (${e.errorCodeName}) " +
                                 "cause=${e.cause?.javaClass?.simpleName} " +
-                                "msg=${e.cause?.message?.take(120).orEmpty()} " +
+                                "msg=${e.cause?.message?.take(160).orEmpty()} " +
                                 "host=${dev.njzy.purevideo.core.source.bili.extractUrlHost(t.url)} " +
                                 "audioHost=${dev.njzy.purevideo.core.source.bili.extractUrlHost(t.audio)} " +
                                 "qn=${t.selectedVideoQn} audioId=${t.selectedAudioId} live=${t.isLive}",
+                            e,
                         )
                     }
                     // Multi-node HLS failover for live rooms: immediately rotate to the next unused node URL
@@ -1811,10 +1812,10 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                             return
                         }
                     }
-                    // Automatic codec / audio / quality degradation on decoder/format failure
+                    // Automatic codec / audio / quality degradation on decoder/format or HevcConfig container parse failure
                     if (
                         !t.isLive &&
-                            isDecoderOrFormatPlaybackError(e.errorCode) &&
+                            dev.njzy.purevideo.core.source.bili.isContainerOrDecodeFallbackError(e.errorCode, e.cause) &&
                             (t.source.kind == Kind.BILI || t.videoOptions.isNotEmpty())
                     ) {
                         val isAudioErr = isAudioDecodePlaybackError(e.errorCode)

@@ -88,7 +88,7 @@ fun parseBiliVideoOptions(dash: JSONObject): List<BiliVideoOption> {
             val ordered =
                 candidates.sortedWith(
                     compareByDescending<JSONObject> {
-                            biliCodecPriority(it.optString("codecs"), it.optInt("codecid"))
+                            biliCodecPriority(it.optString("codecs"), it.optInt("codecid"), qn)
                         }
                         .thenByDescending { it.optLong("bandwidth") }
                 )
