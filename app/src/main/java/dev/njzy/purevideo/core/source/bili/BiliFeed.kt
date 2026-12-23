@@ -67,22 +67,30 @@ val BILI_DISCOVER_INDEX_ITEMS: List<BiliDiscoverItem> =
 
 val BILI_DISCOVER_ZONE_ITEMS: List<BiliDiscoverItem> =
     listOf(
+        // Row 1
         BiliDiscoverItem("zone:13", "番剧", iconKey = "anime"),
         BiliDiscoverItem("zone:181", "影视", iconKey = "movie"),
         BiliDiscoverItem("zone:1", "动画", iconKey = "animation"),
         BiliDiscoverItem("zone:167", "国创", iconKey = "guochuang"),
         BiliDiscoverItem("zone:3", "音乐", iconKey = "music"),
+        // Row 2
+        BiliDiscoverItem("zone:129", "舞蹈", iconKey = "dance"),
         BiliDiscoverItem("zone:4", "游戏", iconKey = "game"),
         BiliDiscoverItem("zone:36", "知识", iconKey = "knowledge"),
         BiliDiscoverItem("zone:188", "科技", iconKey = "tech"),
-        BiliDiscoverItem("zone:234", "运动", iconKey = "sports"),
+        BiliDiscoverItem("zone:202", "资讯", iconKey = "info"),
+        // Row 3
         BiliDiscoverItem("zone:223", "汽车", iconKey = "car"),
+        BiliDiscoverItem("zone:234", "运动", iconKey = "sports"),
         BiliDiscoverItem("zone:160", "生活", iconKey = "life"),
         BiliDiscoverItem("zone:211", "美食", iconKey = "food"),
+        BiliDiscoverItem("zone:217", "动物圈", iconKey = "animal"),
+        // Row 4
         BiliDiscoverItem("zone:119", "鬼畜", iconKey = "kichiku"),
         BiliDiscoverItem("zone:155", "时尚", iconKey = "fashion"),
         BiliDiscoverItem("zone:5", "娱乐", iconKey = "ent"),
         BiliDiscoverItem("zone:177", "纪录片", iconKey = "doc"),
+        BiliDiscoverItem("zone:23", "电影", iconKey = "film"),
     )
 
 class BiliFeed(

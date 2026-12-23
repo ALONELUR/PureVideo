@@ -8172,7 +8172,7 @@ class CoreTest {
     fun biliFeedDiscoverIndexPopularWeeklyAndRankingParsers() {
         assertEquals(4, BILI_DISCOVER_COMMON_ITEMS.size)
         assertEquals(5, BILI_DISCOVER_INDEX_ITEMS.size)
-        assertEquals(16, BILI_DISCOVER_ZONE_ITEMS.size)
+        assertEquals(20, BILI_DISCOVER_ZONE_ITEMS.size)
         assertTrue(BILI_POPULAR_NAV_ITEMS.size >= 13)
         assertEquals(listOf("all", "video", "media_bangumi", "media_ft", "bili_user"), BILI_SEARCH_FILTERS.map { it.id })
 
@@ -8732,13 +8732,13 @@ class CoreTest {
     }
 
     @Test
-    fun discoverZonesFormZeroOrphan4x4GridWith16DistinctIcons() {
-        assertEquals(16, BILI_DISCOVER_ZONE_ITEMS.size)
-        assertEquals(0, BILI_DISCOVER_ZONE_ITEMS.size % 4)
+    fun discoverZonesFormZeroOrphan5x4GridWith20DistinctIcons() {
+        assertEquals(20, BILI_DISCOVER_ZONE_ITEMS.size)
+        assertEquals(0, BILI_DISCOVER_ZONE_ITEMS.size % 5)
         val keys = BILI_DISCOVER_ZONE_ITEMS.map { it.iconKey }
-        assertEquals(16, keys.distinct().size)
+        assertEquals(20, keys.distinct().size)
         val icons = keys.map { BiliSpatialIcons.iconForZone(it) }
-        assertEquals(16, icons.map { it.name }.distinct().size)
+        assertEquals(20, icons.map { it.name }.distinct().size)
     }
 
     @Test
