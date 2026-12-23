@@ -284,7 +284,7 @@ private fun createBlurredHeroBackdrop(src: Bitmap): ImageBitmap {
 }
 
 @Composable
-private fun BlurredHeroArt(
+internal fun BlurredHeroArt(
     s: SourceInstance,
     url: String,
     m: Modifier,
@@ -327,7 +327,7 @@ private fun BlurredHeroArt(
 }
 
 @Composable
-private fun rememberHeroAtmosphereColor(s: SourceInstance, url: String): Color {
+internal fun rememberHeroAtmosphereColor(s: SourceInstance, url: String): Color {
     val ctx = LocalContext.current
     val key = remember(s.id, url) { historyKey(s.id, url) }
     val target by
@@ -563,15 +563,11 @@ fun TopNavBar(l: Library, local: () -> Unit) {
                     )
                 )
                 if (s.kind == Kind.BILI) {
-                    if (s.isLoggedInBili) {
-                        add(NavigationNode("dynamic", "动态"))
-                        add(NavigationNode("hot", "热门"))
-                        add(NavigationNode("history", "历史"))
-                        add(NavigationNode("fav", "收藏"))
-                    } else {
-                        add(NavigationNode("hot", "热门"))
-                        add(NavigationNode("zone:1012", "分区"))
-                    }
+                    add(NavigationNode("discover", "发现"))
+                    add(NavigationNode("live", "直播"))
+                    add(NavigationNode("hot", "热门"))
+                    add(NavigationNode("dynamic", "动态"))
+                    add(NavigationNode("me", "我的"))
                 }
                 libraryPartition.visibleNodes.forEach { add(it) }
                 if (s.isMediaServer) {
@@ -648,7 +644,7 @@ fun TopNavBar(l: Library, local: () -> Unit) {
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (s.kind == Kind.BILI) 2.dp else 3.dp),
                 ) {
                     navTabs.forEach { tab ->
                         val selected = activeId == tab.id && l.frame.detail == null
@@ -656,7 +652,7 @@ fun TopNavBar(l: Library, local: () -> Unit) {
                             label = tab.name,
                             selected = selected,
                             fontSizeSp = 14f,
-                            horizontalPad = 17.dp,
+                            horizontalPad = if (s.kind == Kind.BILI) 14.dp else 17.dp,
                             height = 38.dp,
                         ) {
                             l.navOverflowOpen = false
@@ -2186,6 +2182,24 @@ fun MediaCard(l: Library, e: Entry, sec: Section, m: Modifier) {
         return
     }
 
+    if (l.s.kind == Kind.BILI && e.itemType == "bili_up") {
+        BiliCreatorCard(l, e, m)
+        return
+    }
+    if (l.s.kind == Kind.BILI && sec.wide && !(l.frame.detail != null && sec.action == "play")) {
+        BiliVideoCard(
+            l = l,
+            e = e,
+            action = sec.action,
+            modifier = m,
+            showHistoryBadge =
+                l.frame.node.id == "history" ||
+                    l.frame.node.id == "me:toview" ||
+                    (l.frame.node.id == "me" && l.frame.filterId.startsWith("history")),
+        )
+        return
+    }
+
     val isBiliCard = l.s.kind == Kind.BILI && !(l.frame.detail != null && sec.action == "play")
     val isBiliHistoryCard = l.s.kind == Kind.BILI && l.frame.node.id == "history" && sec.action == "play"
     val isEmbyEpisodeCard = l.s.isMediaServer && e.itemType == "Episode" && sec.action == "play"
@@ -2796,8 +2810,16 @@ fun Browse(l: Library) {
     val showUtilityHeader =
         p.hero == null &&
             (files || isEmbyCategory || l.shelf.frames.size > 1 || f.node.id.startsWith("q:"))
-    val hasFilterStrip = !detail && p.hero == null && p.filters.isNotEmpty()
-    val showBiliQuickBar = isBiliFeed && !hasFilterStrip && !showUtilityHeader
+    val hasFilterStrip =
+        !detail &&
+            p.hero == null &&
+            p.filters.isNotEmpty() &&
+            !(l.s.kind == Kind.BILI && f.node.id.startsWith("up:") && p.profileHeader != null)
+    val showBiliQuickBar =
+        isBiliFeed &&
+            !hasFilterStrip &&
+            !showUtilityHeader &&
+            !(f.node.id == "dynamic" && (p.upList.isNotEmpty() || p.profileHeader?.isLoggedIn == false))
 
     // Seamless infinite pagination for BOTH Bilibili feeds and Media Server poster walls:
     // triggers 2 grid rows (6-8 cards) ahead of the bottom with distinctUntilChanged + anti-reentrancy.
@@ -2841,6 +2863,30 @@ fun Browse(l: Library) {
         if (l.s.kind == Kind.OFFLINE) {
             OfflineBrowseView(l = l, winW = winW)
             return@BoxWithConstraints
+        }
+
+        // Thin spatial UI routing for Bilibili Phase 2 dedicated screens (zero impact on Emby/Jellyfin/SMB/WebDAV)
+        if (l.s.kind == Kind.BILI) {
+            if (!detail && f.node.id == "discover") {
+                BiliDiscoverView(l = l, winW = winW)
+                return@BoxWithConstraints
+            }
+            if (!detail && f.node.id == "me") {
+                BiliPersonalView(l = l, winW = winW)
+                return@BoxWithConstraints
+            }
+            if (!detail && f.node.id == "hot") {
+                BiliPopularView(l = l, winW = winW)
+                return@BoxWithConstraints
+            }
+            if (!detail && f.node.id == "live") {
+                BiliLiveView(l = l, winW = winW)
+                return@BoxWithConstraints
+            }
+            if (detail && p.hero != null && p.biliDetailMeta != null) {
+                BiliUgcDetailView(l = l, page = p, winW = winW, winH = winH)
+                return@BoxWithConstraints
+            }
         }
 
         val offlineTasks by l.offline.tasks.collectAsState()
@@ -3173,6 +3219,41 @@ fun Browse(l: Library) {
                             l.refresh()
                         }
                     }
+                }
+            }
+
+            if (l.s.kind == Kind.BILI && !detail && f.node.id == "dynamic") {
+                if (p.profileHeader?.isLoggedIn == false) {
+                    item(key = "bili_dynamic_guest_prompt") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 88.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Glyph(icons.QrCode, color = PVColors.textTertiary, size = 44.dp)
+                            PVText(
+                                "登录后查看关注 UP 主的最新动态",
+                                style = PicoTheme.typography.titleMedium,
+                                color = PVColors.textSecondary,
+                            )
+                            Pill("扫码登录", icons.QrCode, white = true) { l.modal("扫码登录") }
+                        }
+                    }
+                } else if (p.upList.isNotEmpty()) {
+                    item(key = "bili_dynamic_up_bar") {
+                        BiliDynamicUpBar(l = l, upList = p.upList, selectedFilterId = p.selectedFilterId)
+                    }
+                }
+            }
+
+            if (l.s.kind == Kind.BILI && !detail && f.node.id.startsWith("up:") && p.profileHeader != null) {
+                item(key = "bili_up_space_header") {
+                    BiliUpSpaceHeader(
+                        l = l,
+                        header = p.profileHeader,
+                        activeSortId = p.selectedFilterId.ifBlank { "pubdate" },
+                        onSelectSort = { l.selectFilter(it) },
+                    )
                 }
             }
 
@@ -3640,7 +3721,7 @@ fun Browse(l: Library) {
                 }
             }
 
-            if (p.hero == null && p.sections.all { it.entries.isEmpty() } && !l.busy) {
+            if (p.hero == null && p.sections.all { it.entries.isEmpty() } && !l.busy && !(l.s.kind == Kind.BILI && f.node.id == "dynamic" && p.profileHeader?.isLoggedIn == false)) {
                 item {
                     Column(
                         Modifier.fillMaxWidth().padding(vertical = 84.dp),

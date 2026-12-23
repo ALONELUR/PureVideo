@@ -118,23 +118,25 @@ fun BiliLeftWing(a: Session, offsets: PlayerAugmentOffsets) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ObsidianDrawerTab(
-                        label = "弹幕流",
-                        selected = isDanmakuTab,
+                        label = if (a.t.isLive) "实时弹幕" else "弹幕流",
+                        selected = isDanmakuTab || a.t.isLive,
                         horizontalPad = 8.dp,
                         fontSizeSp = 13.5f,
                     ) {
                         a.leftPanel = "弹幕流"
                         a.touch()
                     }
-                    ObsidianDrawerTab(
-                        label = "选集",
-                        selected = a.leftPanel == "选集",
-                        horizontalPad = 8.dp,
-                        fontSizeSp = 13.5f,
-                    ) {
-                        a.leftPanel = "选集"
-                        a.ensureBiliMetaLoaded()
-                        a.touch()
+                    if (!a.t.isLive) {
+                        ObsidianDrawerTab(
+                            label = "选集",
+                            selected = a.leftPanel == "选集",
+                            horizontalPad = 8.dp,
+                            fontSizeSp = 13.5f,
+                        ) {
+                            a.leftPanel = "选集"
+                            a.ensureBiliMetaLoaded()
+                            a.touch()
+                        }
                     }
                 }
                 Row(

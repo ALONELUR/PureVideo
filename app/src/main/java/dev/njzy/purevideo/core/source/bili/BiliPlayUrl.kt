@@ -457,12 +457,20 @@ private fun buildDurlSelection(
 class BiliPlayUrl(
     private val client: BiliClient,
     private val pgc: BiliPgc,
+    private val live: BiliLive = BiliLive(client),
 ) {
     fun play(
         e: Entry,
         preferredQn: Int = 0,
         preferredAudioId: Int = 0,
     ): PlaybackTarget {
+        if (
+            e.id.startsWith("live:") ||
+                e.itemType == "bili_live" ||
+                e.liveRoomId > 0L
+        ) {
+            return live.playLive(e, preferredQn)
+        }
         if (
             e.id.startsWith("ss:") ||
                 e.id.startsWith("ep:") ||

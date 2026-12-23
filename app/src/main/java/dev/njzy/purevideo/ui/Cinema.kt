@@ -167,8 +167,12 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     var seasonEpisodes by mutableStateOf(initialTarget.episodeQueue)
     var seasonEpisodesLoading by mutableStateOf(false)
     private var seasonFetchJob: Job? = null
-    var time by mutableLongStateOf((l.start ?: p.pos).coerceAtLeast(0L))
-    var duration by mutableLongStateOf(initialTarget.title?.duration ?: initialTarget.item.duration)
+    var time by mutableLongStateOf(if (initialTarget.isLive) 0L else (l.start ?: p.pos).coerceAtLeast(0L))
+    var duration by mutableLongStateOf(if (initialTarget.isLive) 0L else (initialTarget.title?.duration ?: initialTarget.item.duration))
+    val liveSessionStartMonoMs: Long = elapsedRealtime()
+    private var liveQualityJob: Job? = null
+
+    fun currentLiveClockMs(): Long = (elapsedRealtime() - liveSessionStartMonoMs).coerceAtLeast(0L)
     var playing by mutableStateOf(true)
     var visible by mutableStateOf(true)
     var barIdle by mutableStateOf(false)
@@ -778,6 +782,34 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
 
     fun switchBiliQuality(option: BiliVideoOption) {
         if (t.source.kind != Kind.BILI) return
+        if (t.isLive) {
+            if (option.qn == t.selectedVideoQn) return
+            cancelRetry()
+            triedFallbackVideoUrls.clear()
+            error = ""
+            loading = true
+            liveQualityJob?.cancel()
+            val curItem = t.item
+            liveQualityJob =
+                l.scope.launch {
+                    val fresh =
+                        withContext(Dispatchers.IO) {
+                            runCatching { activeBili().play(curItem, preferredQn = option.qn) }
+                        }
+                    val nextTarget = fresh.getOrNull()
+                    if (nextTarget != null) {
+                        t = nextTarget
+                        speedMeter.reset()
+                        flashShortcutHud("已切换画质 · ${option.label}")
+                        retry++
+                    } else {
+                        loading = false
+                        flashShortcutHud("画质切换失败，已保持当前线路")
+                    }
+                }
+            touch()
+            return
+        }
         if (option.qn == t.selectedVideoQn && option.url == t.url) return
         val resumeAt =
             maxOf(
@@ -966,7 +998,7 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     }
 
     fun reportBiliHistory(force: Boolean = false) {
-        if (!t.source.isLoggedInBili || !started) return
+        if (!t.source.isLoggedInBili || !started || t.isLive) return
         val now = elapsedRealtime()
         if (!force && now - lastBiliReportMs < 30_000L) return
         lastBiliReportMs = now
@@ -1346,7 +1378,7 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
         else ""
 
     fun save() {
-        if (started) runCatching { l.vault.write(t, p.copy(pos = if (ended) 0 else time), parent) }
+        if (started && !t.isLive) runCatching { l.vault.write(t, p.copy(pos = if (ended) 0 else time), parent) }
     }
 
     fun send(event: String) {
@@ -1568,9 +1600,37 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                 }
 
                 override fun onPlayerError(e: PlaybackException) {
+                    // Multi-node HLS failover for live rooms: immediately rotate to the next unused node URL
+                    if (t.isLive && t.videoUrls.size > 1) {
+                        triedFallbackVideoUrls += t.url
+                        val nextLiveUrl = t.videoUrls.firstOrNull { it.isNotBlank() && it !in triedFallbackVideoUrls }
+                        if (nextLiveUrl != null) {
+                            cancelRetry()
+                            error = ""
+                            loading = true
+                            t =
+                                PlaybackTarget(
+                                    source = t.source,
+                                    item = t.item,
+                                    url = nextLiveUrl,
+                                    headers = t.headers,
+                                    videoOptions = t.videoOptions,
+                                    selectedVideoQn = t.selectedVideoQn,
+                                    videoUrls = t.videoUrls,
+                                    chunkedRange = false,
+                                    isLive = true,
+                                    liveRoomId = t.liveRoomId,
+                                )
+                            speedMeter.reset()
+                            flashShortcutHud("正在切换备用直播线路…")
+                            retry++
+                            return
+                        }
+                    }
                     // Automatic codec / audio / quality degradation on decoder/format failure
                     if (
-                        isDecoderOrFormatPlaybackError(e.errorCode) &&
+                        !t.isLive &&
+                            isDecoderOrFormatPlaybackError(e.errorCode) &&
                             (t.source.kind == Kind.BILI || t.videoOptions.isNotEmpty())
                     ) {
                         val isAudioErr = isAudioDecodePlaybackError(e.errorCode)
@@ -1619,16 +1679,19 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
         player.volume = 1f
         player.setPlaybackParameters(PlaybackParameters(sanitizePlaybackSpeed(p.playSpeed)))
         player.setVideoSurface(out.surface)
-        player.setMediaSource(
+        val mediaSource =
             media(
                 ctx = l.ctx,
                 t = t,
                 transferListener = speedListener,
                 onDiscOpened = { d -> activeDiscRef.set(d) },
                 assSession = assSession,
-            ),
-            time,
-        )
+            )
+        if (t.isLive) {
+            player.setMediaSource(mediaSource)
+        } else {
+            player.setMediaSource(mediaSource, time)
+        }
         player.playWhenReady = playing
         player.prepare()
         return {
@@ -1964,21 +2027,28 @@ fun Cinema(l: Library, t: PlaybackTarget) {
             val mvcPlayer = a.mvc
             a.speedBps = a.sampleCurrentSpeedBps(now)
             if (exoPlayer != null) {
-                if (exoPlayer.duration > 0) a.duration = exoPlayer.duration
-                val isReady = exoPlayer.playbackState == Player.STATE_READY
-                if (isReady || a.pendingSeek.isPending) {
-                    val pos =
-                        a.pendingSeek.resolveReportedPosition(
-                            reportedMs = exoPlayer.currentPosition,
-                            nowMs = now,
-                            isPlayerReady = isReady,
-                        )
-                    a.pendingSeekActive = a.pendingSeek.isPending
-                    if (a.candidate == null) {
-                        a.time = pos
+                if (a.t.isLive) {
+                    a.duration = 0L
+                    if (a.playing && !a.loading) {
+                        a.time = a.currentLiveClockMs()
                     }
-                    if (isReady && !a.pendingSeek.isPending) {
-                        a.retryController.notePosition(pos)
+                } else {
+                    if (exoPlayer.duration > 0) a.duration = exoPlayer.duration
+                    val isReady = exoPlayer.playbackState == Player.STATE_READY
+                    if (isReady || a.pendingSeek.isPending) {
+                        val pos =
+                            a.pendingSeek.resolveReportedPosition(
+                                reportedMs = exoPlayer.currentPosition,
+                                nowMs = now,
+                                isPlayerReady = isReady,
+                            )
+                        a.pendingSeekActive = a.pendingSeek.isPending
+                        if (a.candidate == null) {
+                            a.time = pos
+                        }
+                        if (isReady && !a.pendingSeek.isPending) {
+                            a.retryController.notePosition(pos)
+                        }
                     }
                 }
             } else if (mvcPlayer != null) {
@@ -2134,21 +2204,46 @@ fun Cinema(l: Library, t: PlaybackTarget) {
             delay(33L)
         }
     }
-    // Shared Bilibili danmaku loader with derivedStateOf isolation (prevents 15 Hz Cinema() root
-    // recomposition) + 18s ahead next-segment prefetch & 10s boundary tail retention.
+    // Shared Bilibili danmaku loader:
+    // - Live rooms (`a.t.isLive`): real-time WebSocket danmaku (`BiliLiveDanmakuClient`), cleanly closed on exit!
+    // - VOD (`!a.t.isLive`): 6-minute protobuf segments with 18s ahead prefetch & 10s boundary tail retention.
+    val needBiliDanmaku =
+        a.t.source.kind == Kind.BILI && (a.p.dm || a.leftPanel == "弹幕流")
+
+    DisposableEffect(a.t.isLive, a.t.liveRoomId, needBiliDanmaku) {
+        if (!a.t.isLive || a.t.liveRoomId <= 0L || !needBiliDanmaku) {
+            return@DisposableEffect onDispose {}
+        }
+        val b = if (l.shelf.source.id == a.t.source.id) l.shelf.bili else Bili(a.t.source)
+        val liveClient =
+            b.createLiveDanmakuClient(
+                roomId = a.t.liveRoomId,
+                timestampProvider = { a.currentLiveClockMs() + 50L },
+                onDanmaku = { incoming ->
+                    l.scope.launch(Dispatchers.Main) {
+                        val merged = (a.danmakuList + incoming).takeLast(360)
+                        a.danmakuList = merged
+                    }
+                },
+            )
+        liveClient.start()
+        onDispose {
+            liveClient.close()
+        }
+    }
+
     val biliDanmakuPlan by
-        remember(a, a.t.source.kind) {
+        remember(a, a.t.source.kind, a.t.isLive) {
             derivedStateOf {
-                if (a.t.source.kind == Kind.BILI) resolveDanmakuSegmentPlan(a.time) else (0L to null)
+                if (a.t.source.kind == Kind.BILI && !a.t.isLive) resolveDanmakuSegmentPlan(a.time)
+                else (0L to null)
             }
         }
     val biliDanmakuSeg = biliDanmakuPlan.first
     val biliDanmakuPrefetchSeg = biliDanmakuPlan.second
-    val needBiliDanmaku =
-        a.t.source.kind == Kind.BILI && (a.p.dm || a.leftPanel == "弹幕流")
     val danmakuSegCache = remember(a.t.item.id, a.t.item.version) { mutableMapOf<Long, List<Dan>>() }
-    LaunchedEffect(needBiliDanmaku, a.t.item.id, a.t.item.version, biliDanmakuSeg, biliDanmakuPrefetchSeg) {
-        if (!needBiliDanmaku || biliDanmakuSeg <= 0L) return@LaunchedEffect
+    LaunchedEffect(needBiliDanmaku, a.t.isLive, a.t.item.id, a.t.item.version, biliDanmakuSeg, biliDanmakuPrefetchSeg) {
+        if (!needBiliDanmaku || a.t.isLive || biliDanmakuSeg <= 0L) return@LaunchedEffect
         suspend fun fetchSegment(seg: Long): List<Dan> {
             danmakuSegCache[seg]?.let { return it }
             val loaded =

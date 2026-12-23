@@ -8,14 +8,114 @@ import dev.njzy.purevideo.core.source.url
 import org.json.JSONArray
 import org.json.JSONObject
 
+val BILI_SEARCH_FILTERS: List<NavigationNode> =
+    listOf(
+        NavigationNode("all", "综合"),
+        NavigationNode("video", "视频"),
+        NavigationNode("media_bangumi", "番剧"),
+        NavigationNode("media_ft", "影视"),
+        NavigationNode("bili_user", "UP 主"),
+    )
+
+val BILI_POPULAR_PRIMARY_NAV: List<NavigationNode> =
+    listOf(
+        NavigationNode("popular", "综合热门"),
+        NavigationNode("weekly", "每周必看"),
+        NavigationNode("precious", "入站必刷"),
+    )
+
+val BILI_POPULAR_RANK_NAV: List<NavigationNode> =
+    listOf(
+        NavigationNode("rank:0", "全站"),
+        NavigationNode("rank:1", "动画"),
+        NavigationNode("rank:3", "音乐"),
+        NavigationNode("rank:4", "游戏"),
+        NavigationNode("rank:36", "知识"),
+        NavigationNode("rank:188", "科技"),
+        NavigationNode("rank:234", "运动"),
+        NavigationNode("rank:160", "生活"),
+        NavigationNode("rank:119", "鬼畜"),
+        NavigationNode("rank:181", "影视"),
+    )
+
+val BILI_POPULAR_NAV_ITEMS: List<NavigationNode> =
+    BILI_POPULAR_PRIMARY_NAV + BILI_POPULAR_RANK_NAV
+
+data class BiliDiscoverItem(
+    val id: String,
+    val name: String,
+    val subtitle: String = "",
+    val iconKey: String = "",
+)
+
+val BILI_DISCOVER_COMMON_ITEMS: List<BiliDiscoverItem> =
+    listOf(
+        BiliDiscoverItem("discover:weekly", "精选", "每周必看佳作", "featured"),
+        BiliDiscoverItem("me:bangumi", "追番", "我的追番列表", "bangumi"),
+        BiliDiscoverItem("me:cinema", "追剧", "影视纪录片订阅", "cinema"),
+        BiliDiscoverItem("me:toview", "稍后再看", "待看视频清单", "toview"),
+    )
+
+val BILI_DISCOVER_INDEX_ITEMS: List<BiliDiscoverItem> =
+    listOf(
+        BiliDiscoverItem("pgc_index:2", "电影", "高分院线与口碑佳片", "movie"),
+        BiliDiscoverItem("pgc_index:5", "电视剧", "热播剧集与经典剧作", "tv"),
+        BiliDiscoverItem("pgc_index:3", "纪录片", "人文自然与科技纪实", "doc"),
+        BiliDiscoverItem("pgc_index:1", "番剧", "新番连载与完结动画", "anime"),
+        BiliDiscoverItem("pgc_index:4", "国创", "国产原创动画精选", "guochuang"),
+    )
+
+val BILI_DISCOVER_ZONE_ITEMS: List<BiliDiscoverItem> =
+    listOf(
+        BiliDiscoverItem("zone:13", "番剧", iconKey = "anime"),
+        BiliDiscoverItem("zone:181", "影视", iconKey = "movie"),
+        BiliDiscoverItem("zone:1", "动画", iconKey = "animation"),
+        BiliDiscoverItem("zone:167", "国创", iconKey = "guochuang"),
+        BiliDiscoverItem("zone:3", "音乐", iconKey = "music"),
+        BiliDiscoverItem("zone:4", "游戏", iconKey = "game"),
+        BiliDiscoverItem("zone:36", "知识", iconKey = "knowledge"),
+        BiliDiscoverItem("zone:188", "科技", iconKey = "tech"),
+        BiliDiscoverItem("zone:234", "运动", iconKey = "sports"),
+        BiliDiscoverItem("zone:223", "汽车", iconKey = "car"),
+        BiliDiscoverItem("zone:160", "生活", iconKey = "life"),
+        BiliDiscoverItem("zone:211", "美食", iconKey = "food"),
+        BiliDiscoverItem("zone:119", "鬼畜", iconKey = "kichiku"),
+        BiliDiscoverItem("zone:155", "时尚", iconKey = "fashion"),
+        BiliDiscoverItem("zone:5", "娱乐", iconKey = "ent"),
+        BiliDiscoverItem("zone:177", "纪录片", iconKey = "doc"),
+    )
+
 class BiliFeed(
     private val client: BiliClient,
     private val pgc: BiliPgc,
+    private val personal: BiliPersonal,
+    private val live: BiliLive,
 ) {
     @Volatile private var cachedFavFolders: List<NavigationNode>? = null
+    @Volatile private var cachedWeeklyNumber: Int = 0
 
     fun clearFavCache() {
         cachedFavFolders = null
+        personal.clearCaches()
+    }
+
+    private fun fetchLatestWeeklyNumber(): Int {
+        if (cachedWeeklyNumber > 0) return cachedWeeklyNumber
+        return runCatching {
+            val data = client.apiData("web-interface/popular/series/list")
+            parseBiliWeeklyLatestNumber(data).also { if (it > 0) cachedWeeklyNumber = it }
+        }.getOrDefault(0)
+    }
+
+    private fun fetchWeeklyEntries(): List<Entry> {
+        val latest = fetchLatestWeeklyNumber()
+        if (latest <= 0) {
+            return parseBiliPopularList(
+                client.apiData("web-interface/popular", mapOf("pn" to 1, "ps" to 20))
+            ).first
+        }
+        val data = client.apiData("web-interface/popular/series/one", mapOf("number" to latest))
+        return parseBiliPopularList(data).first
     }
 
     fun feed(
@@ -28,47 +128,170 @@ class BiliFeed(
     ): Page {
         val web = "web-interface/"
 
-        // Logged-in Dynamic feed (UGC + PGC)
+        // 1. Discover Hub (`发现`) — static structured page rendered by `BiliDiscoverView`
+        if (n == "discover") {
+            return Page(sections = emptyList(), next = false)
+        }
+
+        // 2. Discover -> Weekly Featured (`精选`)
+        if (n == "discover:weekly") {
+            val entries = fetchWeeklyEntries()
+            return Page(
+                sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
+                next = false,
+            )
+        }
+
+        // 3. Discover -> PGC Index Wall (`pgc_index:<season_type>`)
+        if (n.startsWith("pgc_index:")) {
+            val st = n.removePrefix("pgc_index:").toIntOrNull() ?: 1
+            val raw =
+                client.pgcRaw(
+                    "season/index/result",
+                    mapOf(
+                        "st" to st,
+                        "season_type" to st,
+                        "type" to 1,
+                        "order" to 3,
+                        "sort" to 0,
+                        "page" to page,
+                        "pagesize" to 20,
+                    ),
+                    "${BILI_HOME}anime/index/",
+                )
+            val data = raw.optJSONObject("data") ?: raw.optJSONObject("result") ?: JSONObject()
+            val (entries, hasNext) = parseBiliPgcIndexResult(data)
+            return Page(
+                sections = listOf(Section("", entries, wide = false, action = "detail", grid = true)),
+                next = hasNext,
+            )
+        }
+
+        // 4. Live Channel (`直播`)
+        if (n == "live") {
+            return live.livePage(page = page, filterId = filterId)
+        }
+
+        // 5. Personal Center (`我的`) + Direct shortcuts from Discover (`me:bangumi`, `me:cinema`, `me:toview`)
+        if (n == "me") {
+            return personal.personalPage(
+                page = page,
+                cursor = cursor,
+                filterId = filterId,
+                forceRefreshProfile = refreshSeq > 0,
+            )
+        }
+        if (n == "me:bangumi" || n == "me:cinema" || n == "me:toview") {
+            val subKey = n.removePrefix("me:")
+            return personal.personalPage(
+                page = page,
+                cursor = cursor,
+                filterId = subKey,
+                forceRefreshProfile = false,
+            )
+        }
+
+        // 6. Popular Channel (`热门` — left nav column + right 3-col grid)
+        if (n == "hot") {
+            val activeBoard =
+                filterId.takeIf { id -> BILI_POPULAR_NAV_ITEMS.any { it.id == id } } ?: "popular"
+            return when {
+                activeBoard == "weekly" -> {
+                    val entries = fetchWeeklyEntries()
+                    Page(
+                        sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
+                        next = false,
+                        filters = BILI_POPULAR_NAV_ITEMS,
+                        selectedFilterId = activeBoard,
+                    )
+                }
+                activeBoard == "precious" -> {
+                    val data =
+                        client.apiData(
+                            web + "popular/precious",
+                            mapOf("page_size" to 40, "page" to 1),
+                        )
+                    val (entries, _) = parseBiliPopularList(data)
+                    Page(
+                        sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
+                        next = false,
+                        filters = BILI_POPULAR_NAV_ITEMS,
+                        selectedFilterId = activeBoard,
+                    )
+                }
+                activeBoard.startsWith("rank:") -> {
+                    val rid = activeBoard.removePrefix("rank:").toIntOrNull() ?: 0
+                    val data =
+                        client.apiData(
+                            web + "ranking/v2",
+                            mapOf("rid" to rid, "type" to "all"),
+                            "${BILI_HOME}v/popular/rank/all",
+                        )
+                    val (entries, _) = parseBiliPopularList(data)
+                    Page(
+                        sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
+                        next = false,
+                        filters = BILI_POPULAR_NAV_ITEMS,
+                        selectedFilterId = activeBoard,
+                    )
+                }
+                else -> {
+                    val data = client.apiData(web + "popular", mapOf("pn" to page, "ps" to 18))
+                    val (entries, hasMore) = parseBiliPopularList(data)
+                    Page(
+                        sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
+                        next = hasMore,
+                        filters = BILI_POPULAR_NAV_ITEMS,
+                        selectedFilterId = activeBoard,
+                    )
+                }
+            }
+        }
+
+        // 7. Dynamic Feed (`动态` — top followed UP avatar row + 4-col UGC/PGC video grid)
         if (n == "dynamic") {
+            if (!client.isLoggedIn) {
+                return Page(
+                    sections = emptyList(),
+                    next = false,
+                    profileHeader = AccountProfileHeader(isLoggedIn = false),
+                )
+            }
+            val portalUps =
+                if (page == 1) {
+                    runCatching {
+                        val portalData =
+                            client.apiData(
+                                "polymer/web-dynamic/v1/portal",
+                                emptyMap(),
+                                "https://t.bilibili.com/",
+                            )
+                        parseBiliDynamicPortal(portalData)
+                    }.getOrDefault(emptyList())
+                } else emptyList()
+
+            val hostMid = filterId.removePrefix("up:").takeIf { filterId.startsWith("up:") && it.isNotBlank() }
             val params =
                 buildMap<String, Any> {
                     put("type", "video")
+                    if (hostMid != null) put("host_mid", hostMid)
                     if (page > 1 && cursor.isNotBlank()) put("offset", cursor)
                 }
             val data = client.apiData("polymer/web-dynamic/v1/feed/all", params, "https://t.bilibili.com/")
             val (entries, nextOffset) = parseBiliDynamicFeed(data)
             return Page(
-                sections = listOf(Section("", entries)),
+                sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
                 next = nextOffset.isNotBlank(),
                 cursor = nextOffset,
+                selectedFilterId = if (hostMid != null) "up:$hostMid" else "",
+                upList = portalUps,
             )
         }
 
-        // Logged-in Cloud History (UGC + PGC) with resume progress
+        // 8. Legacy direct `history` / `fav` routes (kept intact for backward compatibility)
         if (n == "history") {
-            val params =
-                buildMap<String, Any> {
-                    put("type", "all")
-                    put("ps", 12)
-                    if (page > 1 && cursor.isNotBlank()) {
-                        val parts = cursor.split('|')
-                        if (parts.size >= 3) {
-                            put("max", parts[0])
-                            put("view_at", parts[1])
-                            put("business", parts[2])
-                        }
-                    }
-                }
-            val data = client.apiData(web + "history/cursor", params, "https://www.bilibili.com/account/history")
-            val (entries, nextCur) = parseBiliHistoryFeed(data)
-            return Page(
-                sections = listOf(Section("", entries, action = "play")),
-                next = nextCur.isNotBlank(),
-                cursor = nextCur,
-            )
+            return personal.personalPage(page = page, cursor = cursor, filterId = "history")
         }
-
-        // Logged-in Favorites + Watch Later (supports UGC + OGV/PGC)
         if (n == "fav") {
             val folders =
                 cachedFavFolders
@@ -110,88 +333,161 @@ class BiliFeed(
             }
         }
 
-        // Home feed supports inline zone filtering for logged-in accounts
-        val effectiveNode =
-            if (n == "home" && client.source.isLoggedInBili && filterId.startsWith("zone:")) filterId else n
-        val homeFilters =
-            if (n == "home" && client.source.isLoggedInBili) BILI_DEFAULT_HOME_FILTERS else emptyList()
-        val activeHomeFilter =
-            if (homeFilters.isNotEmpty())
-                filterId.takeIf { id -> homeFilters.any { it.id == id } } ?: "home"
-            else ""
+        // 9. UP Space (`up:<mid>`)
+        if (n.startsWith("up:")) {
+            return personal.upSpacePage(mid = n.drop(3), page = page, order = filterId)
+        }
 
-        val rawRows =
-            when {
-                effectiveNode == "hot" ->
-                    client.apiData(web + "popular", mapOf("pn" to page, "ps" to 12)).rows("list")
-                effectiveNode.startsWith("zone") ->
-                    client.apiData(
-                            web + "region/feed/rcmd",
-                            mapOf(
-                                "from_region" to effectiveNode.substringAfter(':'),
-                                "display_id" to (page + refreshSeq).coerceAtLeast(1),
-                                "request_cnt" to 12,
-                            ),
+        // 10. 5-Category Multi-Tab Search (`q:<keyword>`)
+        if (n.startsWith("q:")) {
+            val keyword = n.drop(2).trim()
+            val activeTab =
+                filterId.takeIf { id -> BILI_SEARCH_FILTERS.any { it.id == id } } ?: "all"
+            val searchRef = "https://search.bilibili.com/"
+            return when (activeTab) {
+                "all" -> {
+                    val data =
+                        client.apiData(
+                            web + "wbi/search/all/v2",
+                            mapOf("keyword" to keyword),
+                            searchRef,
                         )
-                        .rows("archives")
-                effectiveNode.startsWith("q:") ->
-                    client.apiData(
+                    val sections = parseBiliSearchAllV2(data)
+                    Page(
+                        sections = sections,
+                        next = false,
+                        filters = BILI_SEARCH_FILTERS,
+                        selectedFilterId = "all",
+                    )
+                }
+                "media_bangumi",
+                "media_ft" -> {
+                    val data =
+                        client.apiData(
                             web + "wbi/search/type",
                             mapOf(
-                                "keyword" to effectiveNode.drop(2),
+                                "keyword" to keyword,
+                                "search_type" to activeTab,
+                                "page" to page,
+                            ),
+                            searchRef,
+                        )
+                    val (entries, hasMore) = parseBiliSearchMediaResults(data)
+                    Page(
+                        sections = listOf(Section("", entries, wide = false, action = "detail", grid = true)),
+                        next = hasMore,
+                        filters = BILI_SEARCH_FILTERS,
+                        selectedFilterId = activeTab,
+                    )
+                }
+                "bili_user" -> {
+                    val data =
+                        client.apiData(
+                            web + "wbi/search/type",
+                            mapOf(
+                                "keyword" to keyword,
+                                "search_type" to "bili_user",
+                                "page" to page,
+                            ),
+                            searchRef,
+                        )
+                    val (entries, hasMore) = parseBiliSearchUserResults(data)
+                    Page(
+                        sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
+                        next = hasMore,
+                        filters = BILI_SEARCH_FILTERS,
+                        selectedFilterId = activeTab,
+                    )
+                }
+                else -> {
+                    val data =
+                        client.apiData(
+                            web + "wbi/search/type",
+                            mapOf(
+                                "keyword" to keyword,
                                 "search_type" to "video",
                                 "page" to page,
                             ),
-                            "https://search.bilibili.com/",
+                            searchRef,
                         )
-                        .rows("result")
-                effectiveNode.startsWith("up:") ->
-                    client.apiData(
-                            "space/wbi/arc/search",
-                            mapOf(
-                                "mid" to effectiveNode.drop(3),
-                                "pn" to page,
-                                "ps" to 10,
-                                "order" to "pubdate",
-                            ),
-                            "https://space.bilibili.com/" + effectiveNode.drop(3),
-                        )
-                        .child("list")
-                        .rows("vlist")
-                else -> {
-                    val freshIdx = (page + refreshSeq).coerceAtLeast(1)
-                    val prevAids = previous.filter { it.aid.isNotBlank() }.takeLast(12)
-                    client.apiData(
-                            web + "wbi/index/top/feed/rcmd",
-                            mapOf(
-                                "fresh_type" to if (page == 1 && refreshSeq > 0) 4 else 3,
-                                "feed_version" to "V8",
-                                "ps" to 12,
-                                "fresh_idx" to freshIdx,
-                                "fresh_idx_1h" to freshIdx,
-                            ) +
-                                if ((page > 1 || refreshSeq > 0) && prevAids.isNotEmpty())
-                                    mapOf(
-                                        "last_showlist" to
-                                            prevAids.joinToString(",") { "av_" + it.aid }
-                                    )
-                                else emptyMap(),
-                        )
-                        .rows("item")
+                    val rows = data.rows("result")
+                    val entries = rows.mapNotNull { parseBiliFeedCard(it) }
+                    val numPages = data.optInt("numPages", 1)
+                    Page(
+                        sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
+                        next = entries.isNotEmpty() && page < numPages,
+                        filters = BILI_SEARCH_FILTERS,
+                        selectedFilterId = "video",
+                    )
                 }
             }
+        }
 
+        // 11. Zone Feed (`zone:<rid>`) — supports both classic rid (< 1000) and legacy 10xx region feed
+        if (n.startsWith("zone:")) {
+            val ridStr = n.substringAfter(':')
+            val ridInt = ridStr.toIntOrNull() ?: 1
+            val rawRows =
+                if (ridInt >= 1000) {
+                    client.apiData(
+                            web + "region/feed/rcmd",
+                            mapOf(
+                                "from_region" to ridStr,
+                                "display_id" to (page + refreshSeq).coerceAtLeast(1),
+                                "request_cnt" to 16,
+                            ),
+                        )
+                        .rows("archives")
+                } else {
+                    client.apiData(
+                            web + "dynamic/region",
+                            mapOf(
+                                "rid" to ridInt,
+                                "pn" to (page + refreshSeq).coerceAtLeast(1),
+                                "ps" to 16,
+                            ),
+                        )
+                        .rows("archives")
+                }
+            val entries = rawRows.mapNotNull { parseBiliFeedCard(it) }
+            return Page(
+                sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
+                next = entries.isNotEmpty(),
+            )
+        }
+
+        // 12. Default Home Recommend (`推荐`)
+        val freshIdx = (page + refreshSeq).coerceAtLeast(1)
+        val prevAids = previous.filter { it.aid.isNotBlank() }.takeLast(12)
+        val rawRows =
+            client.apiData(
+                    web + "wbi/index/top/feed/rcmd",
+                    mapOf(
+                        "fresh_type" to if (page == 1 && refreshSeq > 0) 4 else 3,
+                        "feed_version" to "V8",
+                        "ps" to 16,
+                        "fresh_idx" to freshIdx,
+                        "fresh_idx_1h" to freshIdx,
+                    ) +
+                        if ((page > 1 || refreshSeq > 0) && prevAids.isNotEmpty())
+                            mapOf(
+                                "last_showlist" to
+                                    prevAids.joinToString(",") { "av_" + it.aid }
+                            )
+                        else emptyMap(),
+                )
+                .rows("item")
         val entries = rawRows.mapNotNull { parseBiliFeedCard(it) }
         return Page(
-            sections = listOf(Section("", entries)),
+            sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
             next = rawRows.isNotEmpty(),
-            filters = homeFilters,
-            selectedFilterId = activeHomeFilter,
         )
     }
 
     /**
      * Resolves UGC (`BV...` / `av<aid>`) and PGC (`ss:<id>` / `ep:<id>` / `redirect_url`) detail pages.
+     * For UGC videos, populates full [BiliVideoDetailMeta] (UP fans, real counts, tags, related videos,
+     * and top hot comments preview) for the spatial `BiliDetail` view.
      */
     fun detail(e: Entry, selectedSeasonId: String = ""): Page {
         if (
@@ -219,19 +515,24 @@ class BiliFeed(
             return pgc.detailPage(Entry("ep:$redirectEpId", e.name, itemType = "bili_pgc_ep"))
         }
 
+        val resolvedBvid = d.optString("bvid").ifBlank { e.id }
+        val resolvedAid = d.optString("aid").ifBlank { e.aid }
+        val resolvedCid = d.optString("cid")
+        val videoRef = "${BILI_HOME}video/$resolvedBvid"
+
         val baseCard =
             parseBiliFeedCard(d)
                 ?: Entry(
-                    id = d.optString("bvid").ifBlank { e.id },
+                    id = resolvedBvid,
                     name = stripHtmlTags(d.optString("title")),
                     art = normalizeBiliPic(d.optString("pic")),
-                    aid = d.optString("aid"),
+                    aid = resolvedAid,
                     duration = d.optLong("duration", 0L) * 1000L,
                 )
         val hero =
             baseCard.copy(
                 note = d.optString("desc"),
-                version = d.optString("cid"),
+                version = resolvedCid,
                 progress = e.progress,
             )
         val parts =
@@ -263,6 +564,66 @@ class BiliFeed(
                 )
             }
         val up = d.child("owner")
+        val upMid = up.optLong("mid", 0L).takeIf { it > 0L }?.toString() ?: up.optString("mid")
+        val upName = up.optString("name")
+        val upAvatar = normalizeBiliPic(up.optString("face"))
+        val stat = d.child("stat")
+
+        // Enrich UGC detail metadata cleanly (each auxiliary call fault-isolated so detail never fails)
+        val tags =
+            runCatching {
+                val raw = client.apiRaw("tag/archive/tags", mapOf("bvid" to resolvedBvid), videoRef)
+                parseBiliArchiveTags(raw.optJSONArray("data") ?: JSONArray())
+            }.getOrDefault(emptyList())
+
+        val relatedVideos =
+            runCatching { related(resolvedBvid).filter { it.id != resolvedBvid }.take(16) }
+                .getOrDefault(emptyList())
+
+        val replyPreview =
+            runCatching { replies(resolvedAid, resolvedBvid, mode = 3, nextOffset = "") }
+                .getOrNull()
+
+        val upFans =
+            if (upMid.isNotBlank()) {
+                runCatching {
+                    client.apiData("relation/stat", mapOf("vmid" to upMid), videoRef)
+                        .optLong("follower", 0L)
+                }.getOrDefault(0L)
+            } else 0L
+
+        val relJson =
+            if (client.isLoggedIn) {
+                runCatching {
+                    client.apiData("web-interface/archive/relation", mapOf("bvid" to resolvedBvid), videoRef)
+                }.getOrNull()
+            } else null
+
+        val detailMeta =
+            BiliVideoDetailMeta(
+                bvid = resolvedBvid,
+                aid = resolvedAid,
+                cid = resolvedCid,
+                upMid = upMid,
+                upName = upName,
+                upAvatar = upAvatar,
+                upFansCount = upFans,
+                pubdateSec = d.optLong("pubdate", 0L),
+                viewCount = stat.optLong("view", 0L),
+                danmakuCount = stat.optLong("danmaku", 0L),
+                likeCount = stat.optLong("like", 0L),
+                coinCount = stat.optLong("coin", 0L),
+                favCount = stat.optLong("favorite", 0L),
+                liked = relJson?.optBoolean("like", false) ?: false,
+                coined = (relJson?.optInt("coin", 0) ?: 0) > 0,
+                favorited = relJson?.optBoolean("favorite", false) ?: false,
+                following = relJson?.optBoolean("attention", false) ?: false,
+                tags = tags,
+                related = relatedVideos,
+                hotReplies = replyPreview?.replies?.take(4).orEmpty(),
+                totalReplies = replyPreview?.totalCount ?: stat.optInt("reply", 0),
+            )
+
         return Page(
             sections =
                 listOf(Section("分 P", parts, action = "play")) +
@@ -271,10 +632,11 @@ class BiliFeed(
                         "UP 主",
                         listOf(
                             Entry(
-                                id = "up:" + up.optString("mid"),
-                                name = up.optString("name"),
-                                art = normalizeBiliPic(up.optString("face")),
+                                id = "up:$upMid",
+                                name = upName,
+                                art = upAvatar,
                                 folder = true,
+                                itemType = "bili_up",
                             )
                         ),
                     ),
@@ -285,6 +647,7 @@ class BiliFeed(
                             ?: e.version.takeIf { it.length > 4 }
                             ?: hero.version
                 ),
+            biliDetailMeta = detailMeta,
         )
     }
 
@@ -373,6 +736,7 @@ class BiliFeed(
      */
     fun reportProgress(e: Entry, progressSec: Long, finished: Boolean = false) {
         if (!client.isLoggedIn) return
+        if (e.id.startsWith("live:") || e.itemType == "bili_live") return
         val csrf = client.csrf
         if (csrf.isBlank() || e.version.isBlank()) return
         val isPgc = e.id.startsWith("ep:") || e.itemType == "bili_pgc_ep"

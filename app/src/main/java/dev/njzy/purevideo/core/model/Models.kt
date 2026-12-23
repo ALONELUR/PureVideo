@@ -96,6 +96,75 @@ data class DistinctVersionLabel(
     val diffBadge: String = "",
 )
 
+data class AccountProfileHeader(
+    val mid: String = "",
+    val name: String = "",
+    val avatar: String = "",
+    val sign: String = "",
+    val level: Int = 0,
+    val vipLabel: String = "",
+    val coins: String = "",
+    val followingCount: Long = 0L,
+    val followerCount: Long = 0L,
+    val isLoggedIn: Boolean = false,
+    val loginExpired: Boolean = false,
+    val isUpSpace: Boolean = false,
+)
+
+data class BiliUpBrief(
+    val mid: String,
+    val name: String,
+    val avatar: String = "",
+    val hasUpdate: Boolean = false,
+    val isLive: Boolean = false,
+    val liveRoomId: Long = 0L,
+    val liveTitle: String = "",
+    val areaName: String = "",
+    val onlineCount: Int = 0,
+)
+
+data class BiliTagItem(
+    val id: Long = 0L,
+    val name: String,
+)
+
+data class BiliLiveSubArea(
+    val id: Int,
+    val parentId: Int,
+    val name: String,
+)
+
+data class BiliLiveParentArea(
+    val id: Int,
+    val name: String,
+    val subAreas: List<BiliLiveSubArea> = emptyList(),
+)
+
+data class BiliVideoDetailMeta(
+    val bvid: String = "",
+    val aid: String = "",
+    val cid: String = "",
+    val upMid: String = "",
+    val upName: String = "",
+    val upAvatar: String = "",
+    val upFansCount: Long = 0L,
+    val pubdateSec: Long = 0L,
+    val viewCount: Long = 0L,
+    val danmakuCount: Long = 0L,
+    val likeCount: Long = 0L,
+    val coinCount: Long = 0L,
+    val favCount: Long = 0L,
+    val liked: Boolean = false,
+    val coined: Boolean = false,
+    val favorited: Boolean = false,
+    val inToView: Boolean = false,
+    val following: Boolean = false,
+    val tags: List<BiliTagItem> = emptyList(),
+    val related: List<Entry> = emptyList(),
+    val hotReplies: List<BiliReply> = emptyList(),
+    val totalReplies: Int = 0,
+)
+
 data class Entry(
     val id: String,
     val name: String,
@@ -122,6 +191,15 @@ data class Entry(
     val colorHint: VideoColorHint? = null,
     val versionSpec: VersionSpec? = null,
     val logo: String = "",
+    val authorName: String = "",
+    val authorAvatar: String = "",
+    val authorMid: String = "",
+    val viewText: String = "",
+    val danmakuText: String = "",
+    val badge: String = "",
+    val liveRoomId: Long = 0L,
+    val onlineCount: Int = 0,
+    val areaName: String = "",
 )
 
 data class Section(
@@ -149,6 +227,12 @@ data class Page(
     val themeAudioUrl: String = "",
     val cast: List<CastMember> = emptyList(),
     val heroes: List<Entry> = emptyList(),
+    val profileHeader: AccountProfileHeader? = null,
+    val upList: List<BiliUpBrief> = emptyList(),
+    val biliDetailMeta: BiliVideoDetailMeta? = null,
+    val liveAreas: List<BiliLiveParentArea> = emptyList(),
+    val selectedLiveParentAreaId: Int = 0,
+    val selectedLiveSubAreaId: Int = 0,
 )
 
 data class BiliCodecVariant(
@@ -283,6 +367,8 @@ class PlaybackTarget(
     val chunkedRange: Boolean = false,
     val isPreview: Boolean = false,
     val previewNotice: String = "",
+    val isLive: Boolean = false,
+    val liveRoomId: Long = 0L,
 ) {
     val key
         get() =
@@ -341,6 +427,8 @@ class PlaybackTarget(
             chunkedRange = chunkedRange,
             isPreview = isPreview,
             previewNotice = previewNotice,
+            isLive = isLive,
+            liveRoomId = liveRoomId,
         )
 }
 

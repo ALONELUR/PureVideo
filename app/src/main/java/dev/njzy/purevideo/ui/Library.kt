@@ -653,7 +653,7 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         val id = f.node.id
         val sortSnapshot = sh.sort
         val previous = f.page.sections.firstOrNull()?.entries.orEmpty()
-        if (src.kind == Kind.BILI && id == "fav") {
+        if (src.kind == Kind.BILI && (id == "fav" || id == "me")) {
             sh.bili.clearFavCache()
         }
         f.primaryJob =
@@ -768,6 +768,9 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                                 page.copy(
                                     sections = mergedSections,
                                     next = page.next && f.consecutiveEmptyLoads < 2,
+                                    profileHeader = page.profileHeader ?: f.page.profileHeader,
+                                    upList = page.upList.ifEmpty { f.page.upList },
+                                    liveAreas = page.liveAreas.ifEmpty { f.page.liveAreas },
                                 )
                         }
                     } catch (e: CancellationException) {
@@ -875,8 +878,13 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         when {
             e.folder -> visit(NavigationNode(e.id, e.name, e.itemType))
             action == "play" -> {
+                val isBiliHistory =
+                    s.kind == Kind.BILI &&
+                        (frame.node.id == "history" ||
+                            (frame.node.id == "me" &&
+                                (frame.filterId.isBlank() || frame.filterId.startsWith("history"))))
                 val resumeAt =
-                    if (s.kind == Kind.BILI && frame.node.id == "history" && e.progress > 0L) e.progress
+                    if (isBiliHistory && e.progress > 0L) e.progress
                     else null
                 play(e, at = resumeAt)
             }
@@ -1047,6 +1055,8 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                         chunkedRange = t.chunkedRange,
                         isPreview = t.isPreview,
                         previewNotice = t.previewNotice,
+                        isLive = t.isLive,
+                        liveRoomId = t.liveRoomId,
                     )
         }
     }

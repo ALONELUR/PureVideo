@@ -110,10 +110,31 @@ class Bili(
 ) {
     private val biliClient = BiliClient(s, onCredentialsUpdated)
     private val pgc = BiliPgc(biliClient)
-    private val playUrl = BiliPlayUrl(biliClient, pgc)
-    private val feedImpl = BiliFeed(biliClient, pgc)
+    private val personal = BiliPersonal(biliClient)
+    private val live = BiliLive(biliClient)
+    private val playUrl = BiliPlayUrl(biliClient, pgc, live)
+    private val feedImpl = BiliFeed(biliClient, pgc, personal, live)
 
     fun clearFavCache() = feedImpl.clearFavCache()
+
+    fun refreshLoginStatus(): Pair<CookieRefreshOutcome, AccountProfileHeader> =
+        personal.refreshLoginStatus()
+
+    fun addToView(bvid: String): Boolean = personal.addToView(bvid)
+
+    fun removeFromToView(bvid: String): Boolean = personal.removeFromToView(bvid)
+
+    fun createLiveDanmakuClient(
+        roomId: Long,
+        timestampProvider: () -> Long,
+        onDanmaku: (List<Dan>) -> Unit,
+    ): BiliLiveDanmakuClient =
+        BiliLiveDanmakuClient(
+            biliClient = biliClient,
+            roomId = roomId,
+            timestampProvider = timestampProvider,
+            onDanmaku = onDanmaku,
+        )
 
     fun feed(
         n: String,

@@ -47,6 +47,29 @@ class BiliClient(
     val csrf: String
         get() = extractCookieValueRaw(credentials.cookie, "bili_jct")
 
+    val currentBuvid3: String
+        get() {
+            ensureFingerprint()
+            return credentials.buvid3.ifBlank { extractCookieValueRaw(credentials.cookie, "buvid3") }
+        }
+
+    fun refreshSessionNow(): CookieRefreshOutcome {
+        val c = credentials
+        if (!c.isLoggedIn) return CookieRefreshOutcome.Skipped
+        val outcome = BiliAuth.checkAndRefreshCookie(c, force = true, nowMs = clockMs())
+        when (outcome) {
+            is CookieRefreshOutcome.Refreshed -> {
+                persistCredentials(outcome.updatedCredentials)
+                wbiCache.invalidate()
+            }
+            is CookieRefreshOutcome.Valid -> {
+                persistCredentials(c.copy(lastCookieCheckMs = outcome.checkedAtMs))
+            }
+            else -> Unit
+        }
+        return outcome
+    }
+
     fun currentCookieHeader(): String {
         val c = credentials
         return mergeCookies(c.fingerprintCookie(), c.cookie)
@@ -287,6 +310,28 @@ class BiliClient(
             useWbi = false,
             includeOrigin = true,
         )
+
+    fun liveRaw(
+        path: String,
+        params: Map<String, Any> = emptyMap(),
+        referer: String = BILI_LIVE_HOME,
+        useWbi: Boolean = false,
+    ): JSONObject =
+        apiRaw(
+            path = path,
+            params = params,
+            referer = referer,
+            base = BILI_LIVE_API,
+            useWbi = useWbi,
+            includeOrigin = true,
+        )
+
+    fun liveData(
+        path: String,
+        params: Map<String, Any> = emptyMap(),
+        referer: String = BILI_LIVE_HOME,
+        useWbi: Boolean = false,
+    ): JSONObject = liveRaw(path, params, referer, useWbi).optJSONObject("data") ?: JSONObject()
 
     fun postForm(
         fullUrl: String,

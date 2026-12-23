@@ -318,7 +318,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                             Cinema3dBadge(modeTag, warning = swapWarn)
                         }
 
-                        if (settingsVis.showPlaybackSpeedControl) {
+                        if (settingsVis.showPlaybackSpeedControl && !a.t.isLive) {
                             val curSpd = sanitizePlaybackSpeed(a.p.playSpeed)
                             val spdLabel = formatSpeedLabel(curSpd)
                             val spdGroup = remember { SpatialHoverEffectGroup.obtain() }
@@ -376,7 +376,60 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                     }
                 }
 
-                // Row 2: Clean eye-tracked spatial timeline rail (44dp generous hit target, zero segmented tick noise)
+                // Row 2: Live status bar (for live rooms) OR clean eye-tracked spatial timeline rail (for VOD)
+                if (a.t.isLive) {
+                    Row(
+                        Modifier.fillMaxWidth().height(34.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            Modifier.clip(CircleShape)
+                                .background(Color(0x33FF4D6D))
+                                .border(0.75.dp, Color(0x88FF4D6D), CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                Modifier.size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFFF4D6D))
+                            )
+                            PVText(
+                                "LIVE",
+                                style =
+                                    PicoTheme.typography.labelMedium.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.8.sp,
+                                    ),
+                                color = Color.White,
+                            )
+                        }
+                        val liveMeta =
+                            listOf(
+                                    a.t.item.authorName,
+                                    a.t.item.areaName,
+                                    a.t.item.subtitle.takeIf { it.isNotBlank() }?.let { "${it}人看过" },
+                                )
+                                .filterNotNull()
+                                .filter { it.isNotBlank() }
+                                .joinToString("  ·  ")
+                        if (liveMeta.isNotBlank()) {
+                            PVText(
+                                liveMeta,
+                                modifier = Modifier.weight(1f),
+                                style =
+                                    PicoTheme.typography.bodySmall.copy(
+                                        fontSize = 12.5.sp,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                color = PVColors.textSecondary,
+                            )
+                        }
+                    }
+                } else {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -437,6 +490,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                         textAlign = TextAlign.End,
                     )
                 }
+                }
 
                 // Row 3: Strictly symmetric 3-zone transport (Left icons | Dead-center Play/Skip | Right Scene/Volume/Lock/More)
                 Row(
@@ -452,7 +506,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                         if (a.t.source.caps.comments) {
                             GlassIconButton(
                                 icon = PVIcons.SidePanel,
-                                label = "选集与侧边弹幕",
+                                label = if (a.t.isLive) "实时弹幕流" else "选集与侧边弹幕",
                                 size = 38.dp,
                                 iconSize = 19.dp,
                                 active = a.leftPanel.isNotEmpty(),
@@ -461,16 +515,18 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                 a.activePopover = BottomPopover.NONE
                                 a.leftWing(if (a.leftPanel.isEmpty()) "弹幕流" else "")
                             }
-                            GlassIconButton(
-                                icon = PVIcons.Comments,
-                                label = "评论",
-                                size = 38.dp,
-                                iconSize = 19.dp,
-                                active = a.panel == "评论",
-                                subtle = a.panel != "评论",
-                            ) {
-                                a.activePopover = BottomPopover.NONE
-                                a.panel("评论")
+                            if (!a.t.isLive) {
+                                GlassIconButton(
+                                    icon = PVIcons.Comments,
+                                    label = "评论",
+                                    size = 38.dp,
+                                    iconSize = 19.dp,
+                                    active = a.panel == "评论",
+                                    subtle = a.panel != "评论",
+                                ) {
+                                    a.activePopover = BottomPopover.NONE
+                                    a.panel("评论")
+                                }
                             }
                             GlassIconButton(
                                 icon = PVIcons.Danmaku,
@@ -547,7 +603,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
 
                     // Dead-center primary playback transport: strictly mirror-symmetric around Play/Pause
                     // so the center play button stays dead-aligned with PICO's bottom window resize control.
-                    val hasEpisodeSeries = a.t.episodeQueue.size > 1
+                    val hasEpisodeSeries = !a.t.isLive && a.t.episodeQueue.size > 1
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(if (hasEpisodeSeries) 12.dp else 16.dp),
@@ -564,14 +620,16 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                 a.playPrevEpisode()
                             }
                         }
-                        GlassIconButton(
-                            icon = icons.Replay10,
-                            label = "后退 10 秒",
-                            size = 40.dp,
-                            iconSize = 22.dp,
-                            subtle = true,
-                        ) {
-                            a.tap(-10000)
+                        if (!a.t.isLive) {
+                            GlassIconButton(
+                                icon = icons.Replay10,
+                                label = "后退 10 秒",
+                                size = 40.dp,
+                                iconSize = 22.dp,
+                                subtle = true,
+                            ) {
+                                a.tap(-10000)
+                            }
                         }
                         GlassIconButton(
                             icon = if (a.playing) icons.Pause else icons.PlayArrow,
@@ -582,14 +640,16 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                         ) {
                             a.setPlayingState(!a.playing)
                         }
-                        GlassIconButton(
-                            icon = icons.Forward10,
-                            label = "前进 10 秒",
-                            size = 40.dp,
-                            iconSize = 22.dp,
-                            subtle = true,
-                        ) {
-                            a.tap(10000)
+                        if (!a.t.isLive) {
+                            GlassIconButton(
+                                icon = icons.Forward10,
+                                label = "前进 10 秒",
+                                size = 40.dp,
+                                iconSize = 22.dp,
+                                subtle = true,
+                            ) {
+                                a.tap(10000)
+                            }
                         }
                         if (hasEpisodeSeries) {
                             GlassIconButton(
@@ -1014,9 +1074,9 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
         buildList {
             if (t.source.kind == Kind.BILI) {
                 add("画质")
-                add("评论")
+                if (!t.isLive) add("评论")
                 add("弹幕")
-                add("音轨")
+                if (!t.isLive) add("音轨")
                 add("银幕")
                 add("画质与声音")
             } else {

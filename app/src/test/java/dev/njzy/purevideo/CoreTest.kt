@@ -10,10 +10,27 @@ import dev.njzy.puremvc.MvcTrackInfo
 import dev.njzy.purevideo.core.model.*
 import dev.njzy.purevideo.core.offline.*
 import dev.njzy.purevideo.core.source.*
+import dev.njzy.purevideo.core.source.bili.BILI_DISCOVER_COMMON_ITEMS
+import dev.njzy.purevideo.core.source.bili.BILI_DISCOVER_INDEX_ITEMS
+import dev.njzy.purevideo.core.source.bili.BILI_DISCOVER_ZONE_ITEMS
+import dev.njzy.purevideo.core.source.bili.BILI_POPULAR_NAV_ITEMS
+import dev.njzy.purevideo.core.source.bili.BILI_SEARCH_FILTERS
 import dev.njzy.purevideo.core.source.bili.BiliCredentials
 import dev.njzy.purevideo.core.source.bili.BiliWbiKeyCache
+import dev.njzy.purevideo.core.source.bili.LIVE_OP_AUTH
+import dev.njzy.purevideo.core.source.bili.LIVE_OP_HEARTBEAT
+import dev.njzy.purevideo.core.source.bili.LIVE_OP_MESSAGE
+import dev.njzy.purevideo.core.source.bili.LIVE_PROTO_INT
+import dev.njzy.purevideo.core.source.bili.LIVE_PROTO_JSON
+import dev.njzy.purevideo.core.source.bili.LIVE_PROTO_ZLIB
+import dev.njzy.purevideo.core.source.bili.LIVE_WS_HEADER_LEN
 import dev.njzy.purevideo.core.source.bili.buildPgcDetailPage
+import dev.njzy.purevideo.core.source.bili.decodeLiveWsPackets
+import dev.njzy.purevideo.core.source.bili.encodeLiveAuthPacket
+import dev.njzy.purevideo.core.source.bili.encodeLiveHeartbeatPacket
+import dev.njzy.purevideo.core.source.bili.encodeLiveWsPacket
 import dev.njzy.purevideo.core.source.bili.extractCookieValueRaw
+import dev.njzy.purevideo.core.source.bili.extractLiveDanmakuFromFrame
 import dev.njzy.purevideo.core.source.bili.extractRedirectEpId
 import dev.njzy.purevideo.core.source.bili.generateBiliLsid
 import dev.njzy.purevideo.core.source.bili.generateBiliUuid
@@ -21,9 +38,30 @@ import dev.njzy.purevideo.core.source.bili.generateCorrespondPath
 import dev.njzy.purevideo.core.source.bili.generateFallbackBuvid3
 import dev.njzy.purevideo.core.source.bili.mergeCookies
 import dev.njzy.purevideo.core.source.bili.mergeCookiesWithSetCookie
+import dev.njzy.purevideo.core.source.bili.parseBiliArchiveTags
+import dev.njzy.purevideo.core.source.bili.parseBiliBangumiFollowList
+import dev.njzy.purevideo.core.source.bili.parseBiliCollectedFolders
 import dev.njzy.purevideo.core.source.bili.parseBiliDirectRef
+import dev.njzy.purevideo.core.source.bili.parseBiliDynamicPortal
 import dev.njzy.purevideo.core.source.bili.parseBiliFeedCard
+import dev.njzy.purevideo.core.source.bili.parseBiliFollowedLiveList
+import dev.njzy.purevideo.core.source.bili.parseBiliFollowings
+import dev.njzy.purevideo.core.source.bili.parseBiliLiveAreaList
+import dev.njzy.purevideo.core.source.bili.parseBiliLiveDanmuInfo
+import dev.njzy.purevideo.core.source.bili.parseBiliLivePlayInfo
+import dev.njzy.purevideo.core.source.bili.parseBiliLiveRoomList
+import dev.njzy.purevideo.core.source.bili.parseBiliPgcIndexResult
+import dev.njzy.purevideo.core.source.bili.parseBiliPopularList
+import dev.njzy.purevideo.core.source.bili.parseBiliProfileHeader
+import dev.njzy.purevideo.core.source.bili.parseBiliSearchAllV2
+import dev.njzy.purevideo.core.source.bili.parseBiliSearchMediaResults
+import dev.njzy.purevideo.core.source.bili.parseBiliSearchUserResults
+import dev.njzy.purevideo.core.source.bili.parseBiliSubSeasonResources
+import dev.njzy.purevideo.core.source.bili.parseBiliUpSpaceHeader
+import dev.njzy.purevideo.core.source.bili.parseBiliUpSpaceVideos
+import dev.njzy.purevideo.core.source.bili.parseBiliWeeklyLatestNumber
 import dev.njzy.purevideo.core.source.bili.parseCookieMap
+import dev.njzy.purevideo.core.source.bili.parseLiveDanmuMessage
 import dev.njzy.purevideo.core.source.bili.parsePgcSeasonDetail
 import dev.njzy.purevideo.core.source.bili.parseRefreshCsrfFromHtml
 import dev.njzy.purevideo.core.source.bili.rankCdnUrls
@@ -221,6 +259,7 @@ import dev.njzy.purevideo.ui.stepNavTabIndex
 import dev.njzy.purevideo.ui.stepPlaybackSpeed
 import dev.njzy.purevideo.ui.systemVolumeStepToFraction
 import java.net.ServerSocket
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -7686,5 +7725,630 @@ class CoreTest {
         assertTrue(isChunkFailoverEligible(java.io.IOException("wrapped", java.net.ConnectException("refused"))))
         assertFalse(isChunkFailoverEligible(ChunkHttpStatusException(400)))
         assertFalse(isChunkFailoverEligible(IllegalArgumentException("bad arg")))
+    }
+
+    // -----------------------------------------------------------------------
+    // Bilibili Phase 2 Unit Tests (Live HLS, Live WS Danmaku, Personal, Feed, Search, Detail)
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun biliLivePlayInfoSelectsHlsFmp4MultiNodeAndExposesQualityOptions() {
+        val data =
+            JSONObject(
+                """{
+                    "room_id": 22637261,
+                    "live_status": 1,
+                    "playurl_info": {
+                        "playurl": {
+                            "g_qn_desc": [
+                                {"qn": 10000, "desc": "原画"},
+                                {"qn": 400, "desc": "蓝光"},
+                                {"qn": 250, "desc": "超清"},
+                                {"qn": 150, "desc": "高清"}
+                            ],
+                            "stream": [
+                                {
+                                    "protocol_name": "http_stream",
+                                    "format": [{
+                                        "format_name": "flv",
+                                        "codec": [{
+                                            "codec_name": "avc",
+                                            "current_qn": 10000,
+                                            "accept_qn": [10000, 400],
+                                            "base_url": "/live-bvc/flv/live_1.flv",
+                                            "url_info": [{"host": "https://d1--cn-gotcha04.bilivideo.com", "extra": "?k=flv"}]
+                                        }]
+                                    }]
+                                },
+                                {
+                                    "protocol_name": "http_hls",
+                                    "format": [
+                                        {
+                                            "format_name": "ts",
+                                            "codec": [{
+                                                "codec_name": "avc",
+                                                "current_qn": 10000,
+                                                "accept_qn": [10000, 400],
+                                                "base_url": "/live-bvc/ts/index.m3u8",
+                                                "url_info": [{"host": "https://d1--cn-gotcha04.bilivideo.com", "extra": "?k=ts"}]
+                                            }]
+                                        },
+                                        {
+                                            "format_name": "fmp4",
+                                            "codec": [{
+                                                "codec_name": "avc",
+                                                "current_qn": 10000,
+                                                "accept_qn": [10000, 400, 250, 150],
+                                                "base_url": "/live-bvc/fmp4/index.m3u8",
+                                                "url_info": [
+                                                    {"host": "https://114.114.114.114:443", "extra": "?k=pcdn"},
+                                                    {"host": "https://upos-sz-mirrorcos.bilivideo.com", "extra": "?k=upos"},
+                                                    {"host": "https://d1--cn-gotcha04.bilivideo.com", "extra": "?k=gotcha"}
+                                                ]
+                                            }]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                }"""
+            )
+        val sel = parseBiliLivePlayInfo(data, preferredQn = 10000)
+        assertEquals(22637261L, sel.roomId)
+        assertEquals("http_hls", sel.protocolName)
+        assertEquals("fmp4", sel.formatName)
+        assertEquals(10000, sel.currentQn)
+        assertEquals(3, sel.urls.size)
+        assertTrue(sel.urls[0].startsWith("https://upos-sz-mirrorcos.bilivideo.com/live-bvc/fmp4/index.m3u8?k=upos"))
+        assertTrue(sel.urls[1].startsWith("https://d1--cn-gotcha04.bilivideo.com"))
+        assertTrue(sel.urls[2].startsWith("https://114.114.114.114"))
+        assertEquals(listOf(10000, 400, 250, 150), sel.qualityOptions.map { it.qn })
+        assertEquals("原画", sel.qualityOptions[0].label)
+        assertEquals("蓝光", sel.qualityOptions[1].label)
+    }
+
+    @Test
+    fun biliLivePlayInfoFallsBackToTsAndRejectsOfflineRoom() {
+        val tsData =
+            JSONObject(
+                """{
+                    "room_id": 6,
+                    "live_status": 1,
+                    "playurl_info": {
+                        "playurl": {
+                            "stream": [{
+                                "protocol_name": "http_hls",
+                                "format": [{
+                                    "format_name": "ts",
+                                    "codec": [{
+                                        "codec_name": "hevc",
+                                        "current_qn": 400,
+                                        "accept_qn": [400, 250],
+                                        "base_url": "/live/room6.m3u8",
+                                        "url_info": [{"host": "https://d1--cn-gotcha01.bilivideo.com", "extra": "?e=1"}]
+                                    }]
+                                }]
+                            }]
+                        }
+                    }
+                }"""
+            )
+        val tsSel = parseBiliLivePlayInfo(tsData, preferredQn = 400)
+        assertEquals("http_hls", tsSel.protocolName)
+        assertEquals("ts", tsSel.formatName)
+        assertEquals(1, tsSel.urls.size)
+
+        val offlineData = JSONObject("""{"room_id": 6, "live_status": 0}""")
+        val ex = runCatching { parseBiliLivePlayInfo(offlineData) }.exceptionOrNull()
+        assertTrue(ex is Failure)
+        assertTrue((ex as Failure).label.contains("暂未开播"))
+    }
+
+    @Test
+    fun biliLiveFollowedAndAreaAndRoomParsersWork() {
+        val followed =
+            parseBiliFollowedLiveList(
+                JSONObject(
+                    """{
+                        "list": [
+                            {"roomid": 1001, "uid": 5001, "uname": "测试主播A", "face": "http://i0.hdslb.com/a.jpg", "title": "4K 空间测试", "area_name_v2": "单机游戏", "online": 32500, "live_status": 1},
+                            {"roomid": 1002, "uid": 5002, "uname": "离线主播B", "face": "", "title": "关播了", "live_status": 0}
+                        ]
+                    }"""
+                )
+            )
+        assertEquals(1, followed.size)
+        assertEquals(1001L, followed[0].liveRoomId)
+        assertEquals("测试主播A", followed[0].name)
+        assertTrue(followed[0].avatar.startsWith("https://"))
+
+        val areas =
+            parseBiliLiveAreaList(
+                JSONObject(
+                    """{
+                        "data": [
+                            {"id": 2, "name": "网游", "list": [{"id": "86", "name": "英雄联盟"}, {"id": "89", "name": "DOTA2"}]},
+                            {"id": 9, "name": "虚拟主播", "list": [{"id": "371", "name": "虚拟日常"}]}
+                        ]
+                    }"""
+                )
+            )
+        assertEquals(3, areas.size)
+        assertEquals(0, areas[0].id)
+        assertEquals("推荐", areas[0].name)
+        assertEquals("网游", areas[1].name)
+        assertEquals(2, areas[1].subAreas.size)
+
+        val (rooms, hasMore) =
+            parseBiliLiveRoomList(
+                JSONObject(
+                    """{
+                        "has_more": 1,
+                        "list": [{
+                            "roomid": 778899,
+                            "uid": 9900,
+                            "title": "晚间电台",
+                            "uname": "夜听",
+                            "cover": "http://i0.hdslb.com/live.jpg",
+                            "face": "http://i0.hdslb.com/face.jpg",
+                            "area_name": "电台",
+                            "online": 15200,
+                            "watched_show": {"num": 15200, "text_small": "1.5万"}
+                        }]
+                    }"""
+                )
+            )
+        assertTrue(hasMore)
+        assertEquals(1, rooms.size)
+        assertEquals("live:778899", rooms[0].id)
+        assertEquals(778899L, rooms[0].liveRoomId)
+        assertEquals("LIVE", rooms[0].badge)
+        assertEquals("1.5万", rooms[0].subtitle)
+        assertEquals("bili_live", rooms[0].itemType)
+    }
+
+    @Test
+    fun biliLiveDanmakuAuthAndHeartbeatPacketEncoding() {
+        val authBytes = encodeLiveAuthPacket(roomId = 22637261L, uid = 123456L, token = "tok_abc", buvid = "BUV123")
+        val decodedAuth = decodeLiveWsPackets(authBytes)
+        assertEquals(1, decodedAuth.size)
+        assertEquals(LIVE_PROTO_INT, decodedAuth[0].protoVer)
+        assertEquals(LIVE_OP_AUTH, decodedAuth[0].operation)
+        val authJson = JSONObject(String(decodedAuth[0].body, Charsets.UTF_8))
+        assertEquals(22637261L, authJson.getLong("roomid"))
+        assertEquals(123456L, authJson.getLong("uid"))
+        assertEquals(LIVE_PROTO_ZLIB, authJson.getInt("protover"))
+        assertEquals("tok_abc", authJson.getString("key"))
+        assertEquals("BUV123", authJson.getString("buvid"))
+
+        val hbBytes = encodeLiveHeartbeatPacket()
+        val decodedHb = decodeLiveWsPackets(hbBytes)
+        assertEquals(1, decodedHb.size)
+        assertEquals(LIVE_OP_HEARTBEAT, decodedHb[0].operation)
+        assertTrue(hbBytes.size > LIVE_WS_HEADER_LEN)
+    }
+
+    @Test
+    fun biliLiveDanmakuZlibVer2DecompressionAndDanmuMsgExtraction() {
+        val dm1Json = """{"cmd":"DANMU_MSG","info":[[0,1,25,16777215,1700000000],"前方高能！！"]}"""
+        val dm2Json = """{"cmd":"DANMU_MSG:4:0:2:2:2:0","info":[[0,5,28,16711680,1700000001],"主播666"]}"""
+        val interactJson = """{"cmd":"INTERACT_WORD","data":{"uname":"路人"}}"""
+
+        val pkt1 = encodeLiveWsPacket(LIVE_PROTO_JSON, LIVE_OP_MESSAGE, dm1Json.toByteArray(Charsets.UTF_8))
+        val pkt2 = encodeLiveWsPacket(LIVE_PROTO_JSON, LIVE_OP_MESSAGE, interactJson.toByteArray(Charsets.UTF_8))
+        val pkt3 = encodeLiveWsPacket(LIVE_PROTO_JSON, LIVE_OP_MESSAGE, dm2Json.toByteArray(Charsets.UTF_8))
+        val concatenated = pkt1 + pkt2 + pkt3
+
+        // Compress with zlib to construct a real Bilibili protoVer=2 frame
+        val deflater = java.util.zip.Deflater()
+        deflater.setInput(concatenated)
+        deflater.finish()
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(1024)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            if (n > 0) out.write(buf, 0, n)
+        }
+        deflater.end()
+        val zlibFrame = encodeLiveWsPacket(LIVE_PROTO_ZLIB, LIVE_OP_MESSAGE, out.toByteArray())
+
+        val extracted = extractLiveDanmakuFromFrame(zlibFrame, timestampMs = 42_000L)
+        assertEquals(2, extracted.size)
+        assertEquals("前方高能！！", extracted[0].text)
+        assertEquals(1, extracted[0].mode)
+        assertEquals(0xFFFFFF, extracted[0].color)
+        assertEquals(42_000L, extracted[0].at)
+        assertEquals("主播666", extracted[1].text)
+        assertEquals(5, extracted[1].mode)
+        assertEquals(28, extracted[1].size)
+        assertEquals(0xFF0000, extracted[1].color)
+
+        // Malformed / truncated bytes never throw
+        assertTrue(extractLiveDanmakuFromFrame(byteArrayOf(0, 1, 2), 0L).isEmpty())
+        assertNull(parseLiveDanmuMessage("not-json", 0L))
+    }
+
+    @Test
+    fun biliLiveDanmuInfoParserHandlesHostsAndFallback() {
+        val info =
+            parseBiliLiveDanmuInfo(
+                JSONObject(
+                    """{
+                        "token": "live_tok_999",
+                        "host_list": [
+                            {"host": "tx-gz-live-comet-01.chat.bilibili.com", "wss_port": 2245},
+                            {"host": "broadcastlv.chat.bilibili.com", "wss_port": 443}
+                        ]
+                    }"""
+                )
+            )
+        assertEquals("live_tok_999", info.token)
+        assertEquals(2, info.hosts.size)
+        assertEquals("tx-gz-live-comet-01.chat.bilibili.com", info.hosts[0].host)
+        assertEquals(2245, info.hosts[0].wssPort)
+
+        val fallback = parseBiliLiveDanmuInfo(JSONObject())
+        assertEquals(1, fallback.hosts.size)
+        assertEquals("broadcastlv.chat.bilibili.com", fallback.hosts[0].host)
+    }
+
+    @Test
+    fun biliPersonalProfileHeaderParsesNavAndStat() {
+        val nav =
+            JSONObject(
+                """{
+                    "isLogin": true,
+                    "mid": 88881234,
+                    "uname": "空间影迷",
+                    "face": "http://i0.hdslb.com/avatar.jpg",
+                    "money": 256.5,
+                    "vipStatus": 1,
+                    "vipType": 2,
+                    "vip_label": {"text": "年度大会员"},
+                    "level_info": {"current_level": 6}
+                }"""
+            )
+        val stat = JSONObject("""{"following": 128, "follower": 4500}""")
+        val header = parseBiliProfileHeader(nav, stat)
+        assertTrue(header.isLoggedIn)
+        assertEquals("88881234", header.mid)
+        assertEquals("空间影迷", header.name)
+        assertEquals(6, header.level)
+        assertEquals("年度大会员", header.vipLabel)
+        assertEquals("256.5", header.coins)
+        assertEquals(128L, header.followingCount)
+        assertEquals(4500L, header.followerCount)
+        assertTrue(header.avatar.startsWith("https://"))
+
+        val guest = parseBiliProfileHeader(JSONObject("""{"isLogin": false}"""))
+        assertFalse(guest.isLoggedIn)
+        assertFalse(guest.loginExpired)
+    }
+
+    @Test
+    fun biliPersonalBangumiAndCinemaFollowListParser() {
+        val (items, hasMore) =
+            parseBiliBangumiFollowList(
+                JSONObject(
+                    """{
+                        "pn": 1,
+                        "ps": 18,
+                        "total": 25,
+                        "list": [{
+                            "season_id": 45678,
+                            "title": "葬送的芙莉莲",
+                            "cover": "http://i0.hdslb.com/frieren.jpg",
+                            "progress": "看到第14话 08:20",
+                            "badge": "会员专享",
+                            "new_ep": {"index_show": "全28话"}
+                        }]
+                    }"""
+                )
+            )
+        assertTrue(hasMore)
+        assertEquals(1, items.size)
+        assertEquals("ss:45678", items[0].id)
+        assertEquals("bili_pgc_season", items[0].itemType)
+        assertEquals("看到第14话 08:20", items[0].subtitle)
+        assertEquals("会员专享", items[0].badge)
+    }
+
+    @Test
+    fun biliPersonalCollectedFoldersAndSubSeasonParser() {
+        val folders =
+            parseBiliCollectedFolders(
+                JSONObject(
+                    """{
+                        "list": [
+                            {"id": 3001, "title": "4K 演示合集", "media_count": 12, "type": 21},
+                            {"id": 4002, "title": "订阅收藏夹", "media_count": 30, "type": 11}
+                        ]
+                    }"""
+                )
+            )
+        assertEquals(2, folders.size)
+        assertEquals("sub_season:3001", folders[0].id)
+        assertEquals("sub_season", folders[0].type)
+        assertEquals("sub_fav:4002", folders[1].id)
+        assertEquals("sub_fav", folders[1].type)
+
+        val (seasonItems, hasMore) =
+            parseBiliSubSeasonResources(
+                JSONObject(
+                    """{
+                        "has_more": true,
+                        "medias": [{
+                            "id": 9988,
+                            "bvid": "BV1xx411c7mD",
+                            "title": "杜比视界测试片",
+                            "cover": "http://i0.hdslb.com/dv.jpg",
+                            "duration": 254,
+                            "upper": {"mid": 77, "name": "影视飓风", "face": "http://i0.hdslb.com/up.jpg"},
+                            "cnt_info": {"play": 125000, "danmaku": 3200}
+                        }]
+                    }"""
+                )
+            )
+        assertTrue(hasMore)
+        assertEquals(1, seasonItems.size)
+        assertEquals("BV1xx411c7mD", seasonItems[0].id)
+        assertEquals("影视飓风", seasonItems[0].authorName)
+        assertTrue(seasonItems[0].authorAvatar.startsWith("https://"))
+        assertEquals("12.5万观看", seasonItems[0].viewText)
+        assertEquals("3200弹幕", seasonItems[0].danmakuText)
+    }
+
+    @Test
+    fun biliPersonalFollowingsAndUpSpaceHeaderParser() {
+        val (followings, _) =
+            parseBiliFollowings(
+                JSONObject(
+                    """{
+                        "total": 2,
+                        "list": [{
+                            "mid": 946974,
+                            "uname": "影视飓风",
+                            "face": "http://i0.hdslb.com/storm.jpg",
+                            "sign": "无限进步",
+                            "official_verify": {"desc": "知名科技UP主"}
+                        }]
+                    }"""
+                )
+            )
+        assertEquals(1, followings.size)
+        assertEquals("up:946974", followings[0].id)
+        assertTrue(followings[0].folder)
+        assertEquals("bili_up", followings[0].itemType)
+
+        val upHeader =
+            parseBiliUpSpaceHeader(
+                JSONObject("""{"mid": 946974, "name": "影视飓风", "face": "http://i0.hdslb.com/storm.jpg", "sign": "无限进步", "level": 6}"""),
+                JSONObject("""{"following": 20, "follower": 9800000}"""),
+            )
+        assertTrue(upHeader.isUpSpace)
+        assertEquals("946974", upHeader.mid)
+        assertEquals(9800000L, upHeader.followerCount)
+
+        val (videos, hasMore) =
+            parseBiliUpSpaceVideos(
+                JSONObject(
+                    """{
+                        "list": {"vlist": [{"bvid": "BV1aa411c7mD", "title": "8K 航拍", "pic": "http://i0.hdslb.com/v.jpg", "author": "影视飓风", "play": 50000, "video_review": 800, "length": "10:00", "duration": "10:00"}]},
+                        "page": {"pn": 1, "ps": 18, "count": 40}
+                    }"""
+                )
+            )
+        assertTrue(hasMore)
+        assertEquals(1, videos.size)
+        assertEquals("BV1aa411c7mD", videos[0].id)
+    }
+
+    @Test
+    fun biliFeedDiscoverIndexPopularWeeklyAndRankingParsers() {
+        assertEquals(4, BILI_DISCOVER_COMMON_ITEMS.size)
+        assertEquals(5, BILI_DISCOVER_INDEX_ITEMS.size)
+        assertEquals(16, BILI_DISCOVER_ZONE_ITEMS.size)
+        assertTrue(BILI_POPULAR_NAV_ITEMS.size >= 13)
+        assertEquals(listOf("all", "video", "media_bangumi", "media_ft", "bili_user"), BILI_SEARCH_FILTERS.map { it.id })
+
+        val (indexItems, hasNext) =
+            parseBiliPgcIndexResult(
+                JSONObject(
+                    """{
+                        "has_next": 1,
+                        "list": [{
+                            "season_id": 28615,
+                            "title": "星际穿越",
+                            "cover": "http://i0.hdslb.com/interstellar.jpg",
+                            "index_show": "全1集",
+                            "score": "9.9",
+                            "badge": "会员"
+                        }]
+                    }"""
+                )
+            )
+        assertTrue(hasNext)
+        assertEquals(1, indexItems.size)
+        assertEquals("ss:28615", indexItems[0].id)
+        assertEquals("bili_pgc_season", indexItems[0].itemType)
+        assertTrue(indexItems[0].subtitle.contains("9.9分"))
+
+        val latestWeek =
+            parseBiliWeeklyLatestNumber(
+                JSONObject("""{"list": [{"number": 280}, {"number": 282}, {"number": 281}]}""")
+            )
+        assertEquals(282, latestWeek)
+
+        val (popList, popMore) =
+            parseBiliPopularList(
+                JSONObject(
+                    """{
+                        "no_more": false,
+                        "list": [{"bvid": "BV1pp411c7mD", "title": "热门榜首", "pic": "http://i0.hdslb.com/p.jpg", "duration": 180, "owner": {"mid": 1, "name": "UP1", "face": "http://i0.hdslb.com/f1.jpg"}, "stat": {"view": 2291, "danmaku": 2}}]
+                    }"""
+                )
+            )
+        assertTrue(popMore)
+        assertEquals(1, popList.size)
+        assertEquals("2291观看", popList[0].viewText)
+        assertEquals("2弹幕", popList[0].danmakuText)
+        assertTrue(popList[0].authorAvatar.startsWith("https://"))
+    }
+
+    @Test
+    fun biliDynamicPortalAndFeedCardAvatarMetadataParser() {
+        val ups =
+            parseBiliDynamicPortal(
+                JSONObject(
+                    """{
+                        "up_list": [
+                            {"mid": 1001, "uname": "何同学", "face": "http://i0.hdslb.com/he.jpg", "has_update": true},
+                            {"mid": 1002, "uname": "极客湾", "face": "http://i0.hdslb.com/gw.jpg", "has_update": false}
+                        ]
+                    }"""
+                )
+            )
+        assertEquals(2, ups.size)
+        assertEquals("1001", ups[0].mid)
+        assertTrue(ups[0].hasUpdate)
+        assertFalse(ups[1].hasUpdate)
+        assertTrue(ups[0].avatar.startsWith("https://"))
+
+        val card =
+            parseBiliFeedCard(
+                JSONObject(
+                    """{
+                        "bvid": "BV1ab411c7mD",
+                        "title": "评测视频",
+                        "pic": "http://i0.hdslb.com/c.jpg",
+                        "duration": 254,
+                        "owner": {"mid": 2001, "name": "科技美学", "face": "http://i0.hdslb.com/u.jpg"},
+                        "stat": {"view": 45600, "danmaku": 312}
+                    }"""
+                )
+            )!!
+        assertEquals("科技美学", card.authorName)
+        assertEquals("2001", card.authorMid)
+        assertEquals("https://i0.hdslb.com/u.jpg", card.authorAvatar)
+        assertEquals("4.6万观看", card.viewText)
+        assertEquals("312弹幕", card.danmakuText)
+    }
+
+    @Test
+    fun biliSearchMultiTabAllV2BangumiFtAndUserParsers() {
+        val allSections =
+            parseBiliSearchAllV2(
+                JSONObject(
+                    """{
+                        "result": [
+                            {
+                                "result_type": "media_bangumi",
+                                "data": [{"season_id": 1111, "title": "<em>进击</em>的巨人", "cover": "http://i0.hdslb.com/aot.jpg", "media_score": {"score": 9.8}, "season_type_name": "番剧"}]
+                            },
+                            {
+                                "result_type": "bili_user",
+                                "data": [{"mid": 2222, "uname": "测试UP", "upic": "//i0.hdslb.com/u2.jpg", "fans": 56000, "videos": 88, "usign": "简介"}]
+                            },
+                            {
+                                "result_type": "video",
+                                "data": [{"bvid": "BV1vv411c7mD", "title": "<em>进击</em>解说", "pic": "//i0.hdslb.com/v2.jpg", "author": "解说君", "play": 9900, "video_review": 45, "duration": "08:15"}]
+                            }
+                        ]
+                    }"""
+                )
+            )
+        assertEquals(3, allSections.size)
+        assertEquals("番剧与影视", allSections[0].name)
+        assertFalse(allSections[0].wide)
+        assertEquals("ss:1111", allSections[0].entries[0].id)
+        assertEquals("进击的巨人", allSections[0].entries[0].name)
+
+        assertEquals("相关 UP 主", allSections[1].name)
+        assertEquals("up:2222", allSections[1].entries[0].id)
+        assertEquals("bili_up", allSections[1].entries[0].itemType)
+        assertTrue(allSections[1].entries[0].subtitle.contains("5.6万粉丝"))
+
+        assertEquals("相关视频", allSections[2].name)
+        assertEquals("BV1vv411c7mD", allSections[2].entries[0].id)
+        assertEquals("进击解说", allSections[2].entries[0].name)
+
+        val (ftList, ftMore) =
+            parseBiliSearchMediaResults(
+                JSONObject(
+                    """{
+                        "page": 1, "numPages": 3,
+                        "result": [{"season_id": 3333, "title": "流浪地球", "cover": "http://i0.hdslb.com/earth.jpg", "areas": "中国大陆", "season_type_name": "电影"}]
+                    }"""
+                )
+            )
+        assertTrue(ftMore)
+        assertEquals("ss:3333", ftList[0].id)
+
+        val (users, userMore) =
+            parseBiliSearchUserResults(
+                JSONObject(
+                    """{
+                        "page": 1, "numPages": 2,
+                        "result": [{"mid": 4444, "uname": "剪辑师", "upic": "http://i0.hdslb.com/u4.jpg", "fans": 12000, "videos": 15, "usign": "剪辑"}]
+                    }"""
+                )
+            )
+        assertTrue(userMore)
+        assertEquals("up:4444", users[0].id)
+    }
+
+    @Test
+    fun biliDetailArchiveTagsAndRelatedEnrichedMetadataParser() {
+        val tags =
+            parseBiliArchiveTags(
+                JSONArray(
+                    """[
+                        {"tag_id": 101, "tag_name": "4K"},
+                        {"tag_id": 102, "tag_name": "空间视频"},
+                        {"tag_id": 103, "tag_name": ""}
+                    ]"""
+                )
+            )
+        assertEquals(2, tags.size)
+        assertEquals("4K", tags[0].name)
+        assertEquals("空间视频", tags[1].name)
+
+        val related =
+            parseBiliRelated(
+                JSONArray(
+                    """[{
+                        "bvid": "BV1rr411c7mD",
+                        "title": "相关推荐片",
+                        "pic": "http://i0.hdslb.com/r.jpg",
+                        "cid": 5566,
+                        "aid": 7788,
+                        "duration": 310,
+                        "owner": {"mid": 900, "name": "相关UP", "face": "http://i0.hdslb.com/rf.jpg"},
+                        "stat": {"view": 8800, "danmaku": 64}
+                    }]"""
+                )
+            )
+        assertEquals(1, related.size)
+        assertEquals("相关UP", related[0].authorName)
+        assertEquals("https://i0.hdslb.com/rf.jpg", related[0].authorAvatar)
+        assertEquals("8800观看", related[0].viewText)
+        assertEquals("64弹幕", related[0].danmakuText)
+    }
+
+    @Test
+    fun playbackTargetWithBiliStreamsPreservesLiveFlags() {
+        val src = SourceInstance(Kind.BILI, "B 站", id = "public")
+        val target =
+            PlaybackTarget(
+                source = src,
+                item = Entry("live:12345", "测试直播间", liveRoomId = 12345L, itemType = "bili_live"),
+                url = "https://upos-sz-mirrorcos.bilivideo.com/live/12345.m3u8",
+                isLive = true,
+                liveRoomId = 12345L,
+            )
+        val swapped = target.withBiliStreams(video = null, audioOpt = null)
+        assertTrue(swapped.isLive)
+        assertEquals(12345L, swapped.liveRoomId)
     }
 }

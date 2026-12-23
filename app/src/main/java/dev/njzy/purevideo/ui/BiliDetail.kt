@@ -1,0 +1,1299 @@
+package dev.njzy.purevideo.ui
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.foundation.hover.SpatialHoverEffectGroup
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffectGroup
+import com.pico.spatial.ui.foundation.hover.tween
+import dev.njzy.purevideo.core.model.*
+import dev.njzy.purevideo.core.source.Failure
+import dev.njzy.purevideo.core.source.bili.formatBiliCompactCount
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private fun formatDetailPubdate(sec: Long): String {
+    if (sec <= 0L) return ""
+    return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(sec * 1000L))
+}
+
+/**
+ * Spatial Apple TV / visionOS-inspired UGC Video Detail View for Bilibili:
+ * - Atmospheric soft-blurred cover background tinted with [rememberHeroAtmosphereColor]
+ * - Upper half left-right layout:
+ *   - Left: title + clickable UP avatar/name/fans chip + pubdate/views/danmaku/coins + description + action pills
+ *   - Right: floating 16:9 rounded HD cover preview card with duration pill (tap plays directly)
+ * - Lower half vertical extension:
+ *   - Multi-P / UGC season episodes (when available)
+ *   - 推荐: horizontal 16:9 related video cards
+ *   - 标签: horizontal frosted-glass Tag capsules (tap searches that tag!)
+ *   - 评论 >: 4 horizontal hot comment preview cards (tap expands full nested reply overlay!)
+ */
+@Composable
+fun BiliUgcDetailView(
+    l: Library,
+    page: Page,
+    winW: Dp,
+    winH: Dp,
+) {
+    val hero = page.hero ?: return
+    val meta = page.biliDetailMeta ?: BiliVideoDetailMeta(
+        bvid = hero.id,
+        aid = hero.aid,
+        cid = hero.version,
+        upMid = hero.authorMid,
+        upName = hero.authorName,
+        upAvatar = hero.authorAvatar,
+    )
+    val f = l.frame
+    val heroTint = rememberHeroAtmosphereColor(l.s, hero.art.ifBlank { hero.banner })
+
+    var inToView by remember(hero.id) { mutableStateOf(meta.inToView) }
+    var feedbackToast by remember(hero.id) { mutableStateOf("") }
+    var commentsOverlayOpen by remember(hero.id) { mutableStateOf(false) }
+
+    LaunchedEffect(feedbackToast) {
+        if (feedbackToast.isNotBlank()) {
+            delay(2_000L)
+            feedbackToast = ""
+        }
+    }
+
+    val parts = remember(page.sections) {
+        page.sections.firstOrNull { it.name == "分 P" }?.entries.orEmpty()
+    }
+    val ugcSeasons = remember(page.sections) {
+        page.sections.filter { it.name != "分 P" && it.name != "UP 主" && it.entries.isNotEmpty() }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        // Atmospheric soft-blurred cover backdrop
+        Box(Modifier.fillMaxSize()) {
+            BlurredHeroArt(
+                s = l.s,
+                url = hero.art.ifBlank { hero.banner },
+                m = Modifier.fillMaxSize(),
+            )
+            Box(
+                Modifier.fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to Color(0xBC07080B),
+                            0.45f to
+                                (if (heroTint.alpha > 0.01f) heroTint.copy(alpha = 0.20f) else Color.Transparent),
+                            1.00f to Color(0xF007080B),
+                        )
+                    )
+            )
+            Box(Modifier.fillMaxSize().background(Color(0x9A06070A)))
+        }
+
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = f.scroll,
+            contentPadding = PaddingValues(top = 20.dp, bottom = 46.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            // 1. Top Back Bar
+            item(key = "detail_top_bar") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 36.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    BiliDetailBackButton { l.back() }
+                    if (feedbackToast.isNotBlank()) {
+                        Box(
+                            Modifier.clip(CircleShape)
+                                .background(Color(0xCC0D0F14))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                .padding(horizontal = 16.dp, vertical = 7.dp)
+                        ) {
+                            PVText(
+                                feedbackToast,
+                                style = PicoTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                                color = Color.White.copy(alpha = 0.94f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Upper Half Left-Right Hero Composition
+            item(key = "detail_hero_split") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 42.dp),
+                    horizontalArrangement = Arrangement.spacedBy(32.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    // Left column: Title + UP chip + metadata + description + actions
+                    Column(
+                        Modifier.weight(1.18f),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(
+                            text = hero.name,
+                            color = Color.White,
+                            style =
+                                PicoTheme.typography.displaySmall.copy(
+                                    fontSize = 26.sp,
+                                    lineHeight = 34.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.4).sp,
+                                ),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+
+                        // Clickable UP avatar + name + follower count chip
+                        if (meta.upName.isNotBlank()) {
+                            BiliDetailUpChip(
+                                s = l.s,
+                                name = meta.upName,
+                                avatar = meta.upAvatar,
+                                fansCount = meta.upFansCount,
+                            ) {
+                                if (meta.upMid.isNotBlank()) {
+                                    l.visit(NavigationNode("up:${meta.upMid}", meta.upName, "bili_up"))
+                                }
+                            }
+                        }
+
+                        // Metadata row: pubdate · views · danmaku · coins
+                        val metaItems =
+                            listOfNotNull(
+                                formatDetailPubdate(meta.pubdateSec).takeIf { it.isNotBlank() },
+                                if (meta.viewCount > 0L) "${formatBiliCompactCount(meta.viewCount)}播放" else null,
+                                if (meta.danmakuCount > 0L) "${formatBiliCompactCount(meta.danmakuCount)}弹幕" else null,
+                                if (meta.coinCount > 0L) "${formatBiliCompactCount(meta.coinCount)}投币" else null,
+                            )
+                        if (metaItems.isNotEmpty()) {
+                            PVText(
+                                metaItems.joinToString("  ·  "),
+                                style =
+                                    PicoTheme.typography.labelLarge.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                color = Color.White.copy(alpha = 0.72f),
+                            )
+                        }
+
+                        // Concise 3–4 line description
+                        if (hero.note.isNotBlank()) {
+                            Text(
+                                text = hero.note,
+                                color = Color.White.copy(alpha = 0.76f),
+                                style =
+                                    PicoTheme.typography.bodyMedium.copy(
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 20.5.sp,
+                                    ),
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Spacer(Modifier.height(2.dp))
+
+                        // Action Row: Primary White Play Pill + Real-Count Smoked-Glass Action Pills
+                        val playLabel =
+                            if (hero.progress > 0L) "继续观看  ${clock(hero.progress)}"
+                            else "播放"
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Pill(
+                                name = playLabel,
+                                icon = icons.PlayArrow,
+                                white = true,
+                            ) {
+                                l.play(hero, at = hero.progress.takeIf { it > 0L })
+                            }
+                            if (hero.progress > 0L) {
+                                Pill("从头播放", icons.Refresh) { l.play(hero, at = 0L) }
+                            }
+                            BiliDetailStatPill(
+                                icon = PVIcons.ThumbUpSmall,
+                                label = if (meta.likeCount > 0L) formatBiliCompactCount(meta.likeCount) else "点赞",
+                                active = meta.liked,
+                            ) {
+                                feedbackToast =
+                                    if (!l.s.isLoggedInBili) "请先扫码登录哔哩哔哩账号"
+                                    else "点赞互动将在下一阶段开放"
+                            }
+                            BiliDetailStatPill(
+                                icon = BiliSpatialIcons.Coin,
+                                label = if (meta.coinCount > 0L) formatBiliCompactCount(meta.coinCount) else "投币",
+                                active = meta.coined,
+                            ) {
+                                feedbackToast =
+                                    if (!l.s.isLoggedInBili) "请先扫码登录哔哩哔哩账号"
+                                    else "投币互动将在下一阶段开放"
+                            }
+                            BiliDetailStatPill(
+                                icon = BiliSpatialIcons.Bookmark,
+                                label = if (meta.favCount > 0L) formatBiliCompactCount(meta.favCount) else "收藏",
+                                active = meta.favorited,
+                            ) {
+                                feedbackToast =
+                                    if (!l.s.isLoggedInBili) "请先扫码登录哔哩哔哩账号"
+                                    else "收藏夹互动将在下一阶段开放"
+                            }
+                            BiliDetailStatPill(
+                                icon = if (inToView) icons.Check else BiliSpatialIcons.Clock,
+                                label = if (inToView) "已加稍后再看" else "稍后再看",
+                                active = inToView,
+                            ) {
+                                if (!l.s.isLoggedInBili) {
+                                    l.modal("扫码登录")
+                                } else {
+                                    val nextState = !inToView
+                                    inToView = nextState
+                                    l.scope.launch {
+                                        val ok =
+                                            withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    if (nextState) l.shelf.bili.addToView(meta.bvid)
+                                                    else l.shelf.bili.removeFromToView(meta.bvid)
+                                                }.getOrDefault(false)
+                                            }
+                                        if (ok) {
+                                            feedbackToast = if (nextState) "已加入稍后再看" else "已移出稍后再看"
+                                        } else {
+                                            inToView = !nextState
+                                            feedbackToast = "稍后再看更新失败，请稍后重试"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Right column: Floating 16:9 Rounded HD Cover Preview Card (tap plays directly)
+                    val coverHover = remember { SpatialHoverEffectGroup.obtain() }
+                    val coverShape = RoundedCornerShape(18.dp)
+                    Box(
+                        Modifier.weight(0.82f)
+                            .aspectRatio(16f / 9f)
+                            .spatialHoverEffectGroup(coverHover)
+                            .silentClick("播放 ${hero.name}") {
+                                l.play(hero, at = hero.progress.takeIf { it > 0L })
+                            }
+                            .spatialHoverEffect {
+                                animation(tween(durationMillis = 170, easing = FastOutSlowInEasing)) {
+                                    scale(if (it.isActive) 1.03f else 1f)
+                                }
+                            }
+                    ) {
+                        Box(
+                            Modifier.matchParentSize()
+                                .clip(coverShape)
+                                .border(0.85.dp, PVColors.specularRim, coverShape)
+                        ) {
+                            Art(l.s, hero.art.ifBlank { hero.banner }, Modifier.fillMaxSize(), wideCard = true)
+                            // Soft bottom scrim + duration badge
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .height(54.dp)
+                                    .align(Alignment.BottomCenter)
+                                    .background(
+                                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xBB060709)))
+                                    )
+                            )
+                            if (hero.duration > 0L) {
+                                Box(
+                                    Modifier.align(Alignment.BottomEnd)
+                                        .padding(12.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(Color(0xC808090C))
+                                        .border(0.6.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    PVText(
+                                        clock(hero.duration),
+                                        style =
+                                            PicoTheme.typography.labelMedium.copy(
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                    )
+                                }
+                            }
+                            // Subtle play orb on gaze hover
+                            Box(
+                                Modifier.align(Alignment.Center)
+                                    .size(58.dp)
+                                    .spatialHoverEffect {
+                                        animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
+                                            alpha(if (it.isActive) 1f else 0.72f)
+                                        }
+                                    }
+                                    .clip(CircleShape)
+                                    .background(Color(0x9E08090C))
+                                    .border(0.85.dp, Color.White.copy(alpha = 0.34f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Glyph(icons.PlayArrow, color = Color.White, size = 30.dp)
+                            }
+                        }
+                        Box(
+                            Modifier.matchParentSize()
+                                .spatialHoverEffect {
+                                    animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
+                                        alpha(if (it.isActive) 1f else 0f)
+                                    }
+                                }
+                                .clip(coverShape)
+                                .border(BorderStroke(1.5.dp, cardHoverRimBrush), coverShape)
+                        )
+                    }
+                }
+            }
+
+            // 3. Multi-P / UGC Season Episodes (if > 1 part or season exists)
+            if (parts.size > 1) {
+                item(key = "detail_parts") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BiliDetailSectionHeader("选集", "共 ${parts.size} P")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 42.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            itemsIndexed(parts, key = { idx, item -> "p_${item.version}_$idx" }) { idx, part ->
+                                BiliPartChipCard(
+                                    index = idx + 1,
+                                    entry = part,
+                                    selected = part.version == hero.version,
+                                ) {
+                                    l.play(part, at = 0L)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            ugcSeasons.forEachIndexed { sIdx, sec ->
+                item(key = "detail_ugc_season_$sIdx") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BiliDetailSectionHeader(sec.name.ifBlank { "合集" }, "共 ${sec.entries.size} 集")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 42.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            items(sec.entries, key = { "sea_${sIdx}_${it.id}" }) { ep ->
+                                BiliVideoCard(
+                                    l = l,
+                                    e = ep,
+                                    action = "detail",
+                                    modifier = Modifier.width(264.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Related Recommendations (`推荐`)
+            if (meta.related.isNotEmpty()) {
+                item(key = "detail_related") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BiliDetailSectionHeader("推荐")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 42.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            items(meta.related, key = { "rel_${it.id}" }) { rel ->
+                                BiliVideoCard(
+                                    l = l,
+                                    e = rel,
+                                    action = "detail",
+                                    modifier = Modifier.width(276.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Tags Row (`标签` — clicking triggers keyword search!)
+            if (meta.tags.isNotEmpty()) {
+                item(key = "detail_tags") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BiliDetailSectionHeader("标签")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 42.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(meta.tags, key = { "tag_${it.id}_${it.name}" }) { tag ->
+                                BiliTagPill(tag.name) {
+                                    l.recordSearchQuery(tag.name)
+                                    l.visit(NavigationNode("q:${tag.name}", tag.name))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Hot Comments Preview Row (`评论 >` — 4 frosted-glass horizontal cards)
+            item(key = "detail_comments_preview") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val headerHover = remember { SpatialHoverEffectGroup.obtain() }
+                    Row(
+                        Modifier.padding(horizontal = 42.dp)
+                            .spatialHoverEffectGroup(headerHover)
+                            .silentClick("查看全部评论") { commentsOverlayOpen = true }
+                            .clip(RoundedCornerShape(10.dp))
+                            .padding(vertical = 4.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PVText(
+                            "评论",
+                            style = PicoTheme.typography.headlineMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                        )
+                        if (meta.totalReplies > 0) {
+                            PVText(
+                                formatBiliCompactCount(meta.totalReplies.toLong()),
+                                style = PicoTheme.typography.labelLarge.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"),
+                                color = PVColors.textTertiary,
+                            )
+                        }
+                        Glyph(icons.KeyboardArrowRight, color = PVColors.textSecondary, size = 20.dp)
+                    }
+
+                    if (meta.hotReplies.isNotEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 42.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            items(meta.hotReplies.take(4), key = { "hot_c_${it.rpid}" }) { reply ->
+                                BiliCommentPreviewCard(l.s, reply) {
+                                    commentsOverlayOpen = true
+                                }
+                            }
+                        }
+                    } else {
+                        Box(
+                            Modifier.padding(horizontal = 42.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(14.dp))
+                                .silentClick("查看评论") { commentsOverlayOpen = true }
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                        ) {
+                            PVText(
+                                "轻触查看全部评论",
+                                style = PicoTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                color = PVColors.textSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Full-Screen Spatial Comments Overlay with Nested Sub-Replies (`楼中楼热评缩进回复`)
+        if (commentsOverlayOpen) {
+            BiliDetailCommentsOverlay(
+                l = l,
+                aid = meta.aid.ifBlank { hero.aid },
+                bvid = meta.bvid.ifBlank { hero.id },
+                initialTotal = meta.totalReplies,
+                initialReplies = meta.hotReplies,
+                onDismiss = { commentsOverlayOpen = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun BiliDetailBackButton(onClick: () -> Unit) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        Modifier.height(40.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick("返回", onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.matchParentSize().obsidianGlass(CircleShape))
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.12f))
+        )
+        Row(
+            Modifier.padding(start = 13.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Glyph(icons.ArrowBack, color = Color.White.copy(alpha = 0.92f), size = 17.dp)
+            PVText(
+                "返回",
+                style = PicoTheme.typography.labelLarge.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BiliDetailUpChip(
+    s: SourceInstance,
+    name: String,
+    avatar: String,
+    fansCount: Long,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        Modifier.height(46.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick("UP 主 $name", onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.065f))
+                .border(0.65.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+        )
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.12f))
+                .border(0.85.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+        )
+        Row(
+            Modifier.padding(start = 6.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+            ) {
+                Art(s, avatar, Modifier.fillMaxSize())
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                PVText(
+                    name,
+                    style = PicoTheme.typography.titleSmall.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                )
+                PVText(
+                    if (fansCount > 0L) "${formatBiliCompactCount(fansCount)}粉丝" else "查看 UP 主空间",
+                    style = PicoTheme.typography.labelSmall.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+                    color = PVColors.textTertiary,
+                )
+            }
+            Glyph(icons.KeyboardArrowRight, color = PVColors.textTertiary, size = 16.dp)
+        }
+    }
+}
+
+@Composable
+private fun BiliDetailStatPill(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        Modifier.height(44.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick(label, onClick)
+            .spatialHoverEffect {
+                animation(tween(durationMillis = 145, easing = FastOutSlowInEasing)) {
+                    scale(if (it.isActive) 1.03f else 1f)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(CircleShape)
+                .background(if (active) PVColors.accent.copy(alpha = 0.20f) else PVColors.pillDefault)
+                .border(
+                    if (active) 0.85.dp else 0.6.dp,
+                    if (active) PVColors.accent.copy(alpha = 0.56f) else PVColors.borderHairline,
+                    CircleShape,
+                )
+        )
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.12f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+        )
+        Row(
+            Modifier.padding(horizontal = 15.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Glyph(
+                icon,
+                color = if (active) PVColors.accent else Color.White.copy(alpha = 0.90f),
+                size = 16.dp,
+            )
+            PVText(
+                label,
+                style =
+                    PicoTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                color = if (active) PVColors.accent else PVColors.textPrimary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BiliDetailSectionHeader(title: String, countLabel: String = "") {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 42.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PVText(
+            title,
+            style =
+                PicoTheme.typography.headlineMedium.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.2).sp,
+                ),
+        )
+        if (countLabel.isNotBlank()) {
+            PVText(
+                countLabel,
+                style = PicoTheme.typography.labelMedium.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"),
+                color = PVColors.textTertiary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BiliPartChipCard(
+    index: Int,
+    entry: Entry,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        Modifier.width(248.dp)
+            .height(66.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick(entry.name, onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(shape)
+                .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f))
+                .border(
+                    if (selected) 0.9.dp else 0.6.dp,
+                    if (selected) Color.White.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.13f),
+                    shape,
+                )
+        )
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.11f))
+                .border(0.85.dp, Color.White.copy(alpha = 0.28f), shape)
+        )
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PVText(
+                    "P$index",
+                    style = PicoTheme.typography.labelMedium.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (selected) PVColors.accent else PVColors.textTertiary,
+                )
+                if (entry.duration > 0L) {
+                    PVText(
+                        clock(entry.duration),
+                        style = PicoTheme.typography.labelSmall.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+                        color = PVColors.textTertiary,
+                    )
+                }
+            }
+            PVText(
+                entry.name.removePrefix("P$index").trim(),
+                style = PicoTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                color = Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BiliTagPill(name: String, onClick: () -> Unit) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        Modifier.height(38.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick("搜索标签 $name", onClick)
+            .spatialHoverEffect {
+                animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                    scale(if (it.isActive) 1.04f else 1f)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.065f))
+                .border(0.65.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+        )
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.13f))
+                .border(0.85.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+        )
+        PVText(
+            "# $name",
+            modifier = Modifier.padding(horizontal = 15.dp),
+            style = PicoTheme.typography.labelLarge.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+            color = Color.White.copy(alpha = 0.88f),
+        )
+    }
+}
+
+@Composable
+private fun BiliCommentPreviewCard(
+    s: SourceInstance,
+    reply: BiliReply,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        Modifier.width(292.dp)
+            .height(132.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick("${reply.uname} 的评论", onClick)
+            .spatialHoverEffect {
+                animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
+                    scale(if (it.isActive) 1.025f else 1f)
+                }
+            }
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.06f))
+                .border(0.7.dp, Color.White.copy(alpha = 0.13f), shape)
+        )
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.11f))
+                .border(1.dp, Color.White.copy(alpha = 0.30f), shape)
+        )
+        Column(
+            Modifier.fillMaxSize().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier.size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                ) {
+                    Art(s, reply.avatar, Modifier.fillMaxSize())
+                }
+                PVText(
+                    reply.uname,
+                    modifier = Modifier.weight(1f),
+                    style = PicoTheme.typography.labelLarge.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = PVColors.textPrimary,
+                )
+                if (reply.likes > 0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Glyph(PVIcons.ThumbUpSmall, color = PVColors.textTertiary, size = 12.dp)
+                        PVText(
+                            formatBiliCompactCount(reply.likes.toLong()),
+                            style = PicoTheme.typography.labelSmall.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+                            color = PVColors.textTertiary,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = reply.message,
+                color = Color.White.copy(alpha = 0.84f),
+                style = PicoTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.5.sp),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Full-Screen Spatial Comments Overlay (with nested sub-replies / 楼中楼)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun BiliDetailCommentsOverlay(
+    l: Library,
+    aid: String,
+    bvid: String,
+    initialTotal: Int,
+    initialReplies: List<BiliReply>,
+    onDismiss: () -> Unit,
+) {
+    var mode by remember { mutableIntStateOf(3) }
+    var replies by remember { mutableStateOf(initialReplies) }
+    var total by remember { mutableIntStateOf(initialTotal) }
+    var nextOffset by remember { mutableStateOf("") }
+    var isEnd by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf("") }
+    val expandedSubs = remember { mutableStateMapOf<Long, List<BiliReply>>() }
+    val subHasMore = remember { mutableStateMapOf<Long, Boolean>() }
+    val subPage = remember { mutableStateMapOf<Long, Int>() }
+    val subLoading = remember { mutableStateMapOf<Long, Boolean>() }
+    val listState = rememberLazyListState()
+
+    fun fetchPage(reset: Boolean) {
+        if (!reset && (loading || isEnd)) return
+        val targetMode = mode
+        val offset = if (reset) "" else nextOffset
+        if (reset) {
+            expandedSubs.clear()
+            subHasMore.clear()
+            subPage.clear()
+            subLoading.clear()
+            errorMsg = ""
+            isEnd = false
+            nextOffset = ""
+        }
+        loading = true
+        l.scope.launch {
+            try {
+                val res =
+                    withContext(Dispatchers.IO) {
+                        l.shelf.bili.replies(aid, bvid, mode = targetMode, nextOffset = offset)
+                    }
+                if (mode == targetMode) {
+                    total = res.totalCount.coerceAtLeast(total)
+                    replies =
+                        if (reset) res.replies
+                        else (replies + res.replies).distinctBy { it.rpid }
+                    nextOffset = res.nextOffset
+                    isEnd = res.isEnd
+                    errorMsg = ""
+                }
+            } catch (e: Exception) {
+                errorMsg = (e as? Failure)?.label ?: "评论加载失败"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun fetchSubReplies(rootRpid: Long, more: Boolean) {
+        if (subLoading[rootRpid] == true) return
+        val nextP = if (more) (subPage[rootRpid] ?: 1) + 1 else 1
+        subLoading[rootRpid] = true
+        l.scope.launch {
+            try {
+                val (items, hasMore) =
+                    withContext(Dispatchers.IO) {
+                        l.shelf.bili.subReplies(aid, bvid, rootRpid, nextP)
+                    }
+                val prev = if (more) expandedSubs[rootRpid].orEmpty() else emptyList()
+                expandedSubs[rootRpid] = (prev + items).distinctBy { it.rpid }
+                subHasMore[rootRpid] = hasMore
+                subPage[rootRpid] = nextP
+            } catch (_: Exception) {
+                // Ignore transient sub-reply errors
+            } finally {
+                subLoading[rootRpid] = false
+            }
+        }
+    }
+
+    LaunchedEffect(aid, mode) {
+        fetchPage(reset = true)
+    }
+
+    Box(
+        Modifier.fillMaxSize()
+            .background(Color(0xC8040508))
+            .silentClick("关闭评论浮层", onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.widthIn(min = 580.dp, max = 760.dp)
+                .fillMaxHeight(0.88f)
+                .silentClick(null) {}
+                .obsidianGlass(RoundedCornerShape(26.dp), PVColors.obsidianSheetGradient)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PVText(
+                        "评论",
+                        style = PicoTheme.typography.headlineMedium.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
+                    )
+                    if (total > 0) {
+                        PVText(
+                            formatBiliCompactCount(total.toLong()),
+                            style = PicoTheme.typography.labelLarge.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"),
+                            color = PVColors.textTertiary,
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ObsidianSegmentedControl(
+                        options = listOf("按热度", "按时间"),
+                        selectedIndex = if (mode == 3) 0 else 1,
+                        onSelect = { idx -> mode = if (idx == 0) 3 else 2 },
+                        modifier = Modifier.width(164.dp),
+                    )
+                    GlassIconButton(
+                        icon = icons.Close,
+                        label = "关闭评论",
+                        size = 36.dp,
+                        iconSize = 17.dp,
+                    ) {
+                        onDismiss()
+                    }
+                }
+            }
+
+            HairlineHorizontalDivider()
+
+            when {
+                loading && replies.isEmpty() -> {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        ObsidianBufferingCapsule()
+                    }
+                }
+                errorMsg.isNotBlank() && replies.isEmpty() -> {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PVText(errorMsg, color = PVColors.textSecondary)
+                            Pill("重试", icons.Refresh, compact = true) { fetchPage(reset = true) }
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        state = listState,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                    ) {
+                        items(replies, key = { "full_c_${it.rpid}" }) { reply ->
+                            BiliDetailCommentRow(
+                                s = l.s,
+                                reply = reply,
+                                expandedSubs = expandedSubs[reply.rpid],
+                                subLoading = subLoading[reply.rpid] == true,
+                                subHasMore = subHasMore[reply.rpid] == true,
+                                onExpandSubs = { fetchSubReplies(reply.rpid, more = false) },
+                                onLoadMoreSubs = { fetchSubReplies(reply.rpid, more = true) },
+                                onCollapseSubs = {
+                                    expandedSubs.remove(reply.rpid)
+                                    subHasMore.remove(reply.rpid)
+                                    subPage.remove(reply.rpid)
+                                },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            HairlineHorizontalDivider()
+                        }
+
+                        if (!isEnd) {
+                            item {
+                                Box(
+                                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (loading) {
+                                        CometSpinner(size = 18.dp)
+                                    } else {
+                                        Pill("加载更多评论", icons.Refresh, compact = true) {
+                                            fetchPage(reset = false)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BiliDetailCommentRow(
+    s: SourceInstance,
+    reply: BiliReply,
+    expandedSubs: List<BiliReply>?,
+    subLoading: Boolean,
+    subHasMore: Boolean,
+    onExpandSubs: () -> Unit,
+    onLoadMoreSubs: () -> Unit,
+    onCollapseSubs: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(32.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+            ) {
+                Art(s, reply.avatar, Modifier.fillMaxSize())
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PVText(
+                        reply.uname,
+                        style = PicoTheme.typography.titleSmall.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
+                    )
+                    if (reply.pinned) {
+                        PVText(
+                            "置顶",
+                            style = PicoTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                            color = PVColors.accent,
+                        )
+                    }
+                    if (reply.upLiked) {
+                        PVText(
+                            "UP主赞过",
+                            style = PicoTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                            color = PVColors.gold,
+                        )
+                    }
+                }
+                val meta = listOf(reply.timeDesc, reply.location).filter { it.isNotBlank() }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    PVText(meta, style = PicoTheme.typography.labelSmall.copy(fontSize = 11.sp), color = PVColors.textMuted)
+                }
+            }
+            if (reply.likes > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Glyph(PVIcons.ThumbUpSmall, color = PVColors.textTertiary, size = 13.dp)
+                    PVText(
+                        formatBiliCompactCount(reply.likes.toLong()),
+                        style = PicoTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
+                        color = PVColors.textTertiary,
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = reply.message,
+            modifier = Modifier.padding(start = 42.dp),
+            color = Color.White.copy(alpha = 0.90f),
+            style = PicoTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.5.sp),
+        )
+
+        // Nested sub-replies (`楼中楼热评缩进回复`)
+        if (expandedSubs != null) {
+            Row(
+                Modifier.padding(start = 42.dp, top = 4.dp).fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.width(1.5.dp)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.18f))
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    expandedSubs.forEach { sub ->
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PVText(
+                                    sub.uname,
+                                    style = PicoTheme.typography.labelLarge.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold),
+                                    color = PVColors.textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (sub.likes > 0) {
+                                    PVText(
+                                        formatBiliCompactCount(sub.likes.toLong()),
+                                        style = PicoTheme.typography.labelSmall.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
+                                        color = PVColors.textMuted,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = sub.message,
+                                color = Color.White.copy(alpha = 0.84f),
+                                style = PicoTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.5.sp),
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        if (subHasMore) {
+                            PVText(
+                                if (subLoading) "加载中…" else "加载更多回复",
+                                modifier = Modifier.silentClick("加载更多回复", onLoadMoreSubs).padding(vertical = 2.dp),
+                                style = PicoTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                                color = PVColors.accent,
+                            )
+                        }
+                        PVText(
+                            "收起回复",
+                            modifier = Modifier.silentClick("收起回复", onCollapseSubs).padding(vertical = 2.dp),
+                            style = PicoTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                            color = PVColors.textTertiary,
+                        )
+                    }
+                }
+            }
+        } else if (reply.replyCount > 0 || reply.previewReplies.isNotEmpty()) {
+            Column(
+                Modifier.padding(start = 42.dp, top = 2.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.045f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                reply.previewReplies.take(2).forEach { pre ->
+                    Text(
+                        text = "${pre.uname}：${pre.message}",
+                        color = PVColors.textSecondary,
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 17.5.sp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (reply.replyCount > 0) {
+                    PVText(
+                        if (subLoading) "正在展开回复…" else "查看全部 ${reply.replyCount} 条回复 ›",
+                        modifier = Modifier.silentClick("展开回复", onExpandSubs).padding(top = 2.dp),
+                        style = PicoTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        color = PVColors.accent,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -197,6 +197,37 @@ fun formatBiliViewsCount(v: Long): String =
         else -> ""
     }
 
+fun formatBiliWatchCount(v: Long): String =
+    when {
+        v >= 100_000_000L -> String.format(Locale.US, "%.1f亿观看", v / 100_000_000.0)
+        v >= 10_000L -> String.format(Locale.US, "%.1f万观看", v / 10_000.0)
+        v > 0L -> "${v}观看"
+        else -> ""
+    }
+
+fun formatBiliDanmakuCount(v: Long): String =
+    when {
+        v >= 100_000_000L -> String.format(Locale.US, "%.1f亿弹幕", v / 100_000_000.0)
+        v >= 10_000L -> String.format(Locale.US, "%.1f万弹幕", v / 10_000.0)
+        v > 0L -> "${v}弹幕"
+        else -> ""
+    }
+
+fun formatBiliWatchText(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isBlank()) return ""
+    clean.toLongOrNull()?.let { return formatBiliWatchCount(it) }
+    val stripped = clean.removeSuffix("播放").removeSuffix("观看")
+    return "${stripped}观看"
+}
+
+fun formatBiliDanmakuText(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isBlank()) return ""
+    clean.toLongOrNull()?.let { return formatBiliDanmakuCount(it) }
+    return if (clean.endsWith("弹幕")) clean else "${clean}弹幕"
+}
+
 fun formatBiliPlayText(raw: String): String {
     val clean = raw.trim()
     if (clean.isBlank()) return ""
@@ -240,7 +271,9 @@ fun parseBiliFeedCard(j: JSONObject): Entry? {
         val itemType = if (entryId.startsWith("ep:")) "bili_pgc_ep" else "bili_pgc_season"
         val pic = normalizeBiliPic(j.optString("pic").ifEmpty { j.optString("cover") })
         val badge = j.child("rcmd_reason").optString("content").ifBlank { j.optString("badge") }
-        val views = j.child("stat").optLong("view").takeIf { it > 0L } ?: j.optLong("play")
+        val stat = j.child("stat")
+        val views = stat.optLong("view").takeIf { it > 0L } ?: j.optLong("play")
+        val dm = stat.optLong("danmaku").takeIf { it > 0L } ?: j.optLong("danmaku")
         val note = listOf(badge, formatBiliViewsCount(views)).filter { it.isNotBlank() }.joinToString(" · ")
         return Entry(
             id = entryId,
@@ -249,16 +282,33 @@ fun parseBiliFeedCard(j: JSONObject): Entry? {
             note = note,
             seriesId = seasonId.orEmpty(),
             itemType = itemType,
+            viewText = formatBiliWatchCount(views),
+            danmakuText = formatBiliDanmakuCount(dm),
+            badge = badge.ifBlank { "番剧" },
         )
     }
 
     if (!bvid.startsWith("BV")) return null
     val pic = normalizeBiliPic(j.optString("pic").ifEmpty { j.optString("cover") })
+    val owner = j.child("owner")
     val who =
-        j.child("owner").optString("name").ifBlank {
+        owner.optString("name").ifBlank {
             j.child("author").optString("name").ifBlank { j.optString("author") }
         }
-    val views = j.child("stat").optLong("view").takeIf { it > 0L } ?: j.optLong("play")
+    val face =
+        normalizeBiliPic(
+            owner.optString("face").ifBlank { j.optString("upic") }
+        )
+    val mid =
+        owner.optLong("mid", 0L).takeIf { it > 0L }?.toString()
+            ?: j.optLong("mid", 0L).takeIf { it > 0L }?.toString()
+            ?: owner.optString("mid")
+    val stat = j.child("stat")
+    val views = stat.optLong("view").takeIf { it > 0L } ?: j.optLong("play")
+    val danmakuCount =
+        stat.optLong("danmaku").takeIf { it > 0L }
+            ?: j.optLong("video_review").takeIf { it > 0L }
+            ?: j.optLong("danmaku")
     val meta = listOf(who, formatBiliViewsCount(views)).filter { it.isNotBlank() }.joinToString(" · ")
     val durVal = j.opt("duration")
     val durationMs =
@@ -274,6 +324,12 @@ fun parseBiliFeedCard(j: JSONObject): Entry? {
         note = meta,
         aid = j.optString("aid", j.optString("id")),
         duration = durationMs,
+        authorName = who,
+        authorAvatar = face,
+        authorMid = mid,
+        viewText = formatBiliWatchCount(views),
+        danmakuText = formatBiliDanmakuCount(danmakuCount),
+        badge = j.child("rcmd_reason").optString("content").takeIf { it.length <= 8 }.orEmpty(),
     )
 }
 
@@ -289,12 +345,17 @@ fun parseBiliDynamicFeed(data: JSONObject): Pair<List<Entry>, String> {
             val author = mods.child("module_author")
             val major = mods.child("module_dynamic").child("major")
             val who = author.optString("name")
+            val face = normalizeBiliPic(author.optString("face"))
+            val mid = author.optLong("mid", 0L).takeIf { it > 0L }?.toString() ?: author.optString("mid")
             val pub = author.optString("pub_time")
 
             val archive = major.optJSONObject("archive")
             if (archive != null && archive.optString("bvid").startsWith("BV")) {
                 val bvid = archive.optString("bvid")
-                val play = formatBiliPlayText(archive.child("stat").optString("play"))
+                val st = archive.child("stat")
+                val playRaw = st.optString("play")
+                val dmRaw = st.optString("danmaku")
+                val play = formatBiliPlayText(playRaw)
                 val rightMeta = listOf(play, pub).filter { it.isNotBlank() }.joinToString(" · ")
                 val note = listOf(who, rightMeta).filter { it.isNotBlank() }.joinToString(" · ")
                 return@mapNotNull Entry(
@@ -304,6 +365,12 @@ fun parseBiliDynamicFeed(data: JSONObject): Pair<List<Entry>, String> {
                     note = note,
                     aid = archive.optString("aid"),
                     duration = parseBiliDurationText(archive.optString("duration_text")),
+                    authorName = who,
+                    authorAvatar = face,
+                    authorMid = mid,
+                    viewText = formatBiliWatchText(playRaw),
+                    danmakuText = formatBiliDanmakuText(dmRaw),
+                    subtitle = pub,
                 )
             }
 
@@ -315,7 +382,10 @@ fun parseBiliDynamicFeed(data: JSONObject): Pair<List<Entry>, String> {
                     epid.ifBlank { BANGUMI_EP_PATH_REGEX.find(jumpUrl)?.groupValues?.getOrNull(1).orEmpty() }
                 if (resolvedEpId.isNotBlank()) {
                     val seasonId = pgc.optLong("season_id", 0L).takeIf { it > 0L }?.toString().orEmpty()
-                    val play = formatBiliPlayText(pgc.child("stat").optString("play"))
+                    val st = pgc.child("stat")
+                    val playRaw = st.optString("play")
+                    val dmRaw = st.optString("danmaku")
+                    val play = formatBiliPlayText(playRaw)
                     val badge = pgc.child("badge").optString("text")
                     val rightMeta = listOf(badge, play, pub).filter { it.isNotBlank() }.joinToString(" · ")
                     val note = listOf(who, rightMeta).filter { it.isNotBlank() }.joinToString(" · ")
@@ -326,6 +396,13 @@ fun parseBiliDynamicFeed(data: JSONObject): Pair<List<Entry>, String> {
                         note = note,
                         seriesId = seasonId,
                         itemType = "bili_pgc_ep",
+                        authorName = who,
+                        authorAvatar = face,
+                        authorMid = mid,
+                        viewText = formatBiliWatchText(playRaw),
+                        danmakuText = formatBiliDanmakuText(dmRaw),
+                        badge = badge.ifBlank { "番剧" },
+                        subtitle = pub,
                     )
                 }
             }
@@ -386,6 +463,8 @@ fun parseBiliHistoryFeed(data: JSONObject): Pair<List<Entry>, String> {
 
             if (!bvid.startsWith("BV")) return@mapNotNull null
             val who = item.optString("author_name")
+            val face = normalizeBiliPic(item.optString("author_face"))
+            val mid = item.optLong("author_mid", 0L).takeIf { it > 0L }?.toString().orEmpty()
             val note = listOf(who, resumeLabel).filter { it.isNotBlank() }.joinToString(" · ")
             Entry(
                 id = bvid,
@@ -397,6 +476,9 @@ fun parseBiliHistoryFeed(data: JSONObject): Pair<List<Entry>, String> {
                 duration = durMs,
                 aid = hist.optString("oid").takeIf { it != "0" }.orEmpty(),
                 subtitle = resumeLabel,
+                authorName = who,
+                authorAvatar = face,
+                authorMid = mid,
             )
         }
     val cur = data.child("cursor")
@@ -434,9 +516,14 @@ fun parseBiliFavResources(data: JSONObject): Pair<List<Entry>, Boolean> {
             if (attr == 9 || title == "已失效视频") return@mapNotNull null
 
             val bvid = m.optString("bvid")
-            val who = m.child("upper").optString("name")
+            val upper = m.child("upper")
+            val who = upper.optString("name")
+            val face = normalizeBiliPic(upper.optString("face"))
+            val mid = upper.optLong("mid", 0L).takeIf { it > 0L }?.toString().orEmpty()
             val cnt = m.child("cnt_info")
-            val play = formatBiliViewsCount(cnt.optLong("play", 0L))
+            val playCount = cnt.optLong("play", 0L)
+            val dmCount = cnt.optLong("danmaku", 0L)
+            val play = formatBiliViewsCount(playCount)
             val note = listOf(who, play).filter { it.isNotBlank() }.joinToString(" · ")
 
             if (bvid.startsWith("BV")) {
@@ -447,6 +534,11 @@ fun parseBiliFavResources(data: JSONObject): Pair<List<Entry>, Boolean> {
                     note = note,
                     aid = m.optString("id"),
                     duration = m.optLong("duration", 0L) * 1000L,
+                    authorName = who,
+                    authorAvatar = face,
+                    authorMid = mid,
+                    viewText = formatBiliWatchCount(playCount),
+                    danmakuText = formatBiliDanmakuCount(dmCount),
                 )
             }
 
@@ -482,10 +574,16 @@ fun parseBiliToView(data: JSONObject): List<Entry> =
     data.rows("list").mapNotNull { item ->
         val bvid = item.optString("bvid")
         if (!bvid.startsWith("BV")) return@mapNotNull null
-        val who = item.child("owner").optString("name")
+        val owner = item.child("owner")
+        val who = owner.optString("name")
+        val face = normalizeBiliPic(owner.optString("face"))
+        val mid = owner.optLong("mid", 0L).takeIf { it > 0L }?.toString().orEmpty()
         val progSec = item.optLong("progress", 0L)
         val progMs = if (progSec > 0L) progSec * 1000L else 0L
-        val play = formatBiliViewsCount(item.child("stat").optLong("view", 0L))
+        val st = item.child("stat")
+        val views = st.optLong("view", 0L)
+        val dm = st.optLong("danmaku", 0L)
+        val play = formatBiliViewsCount(views)
         val right = if (progMs > 0L) "续播 ${formatBiliShortClock(progMs)}" else play
         val note = listOf(who, right).filter { it.isNotBlank() }.joinToString(" · ")
         Entry(
@@ -497,6 +595,12 @@ fun parseBiliToView(data: JSONObject): List<Entry> =
             progress = progMs,
             duration = item.optLong("duration", 0L) * 1000L,
             aid = item.optString("aid"),
+            authorName = who,
+            authorAvatar = face,
+            authorMid = mid,
+            viewText = formatBiliWatchCount(views),
+            danmakuText = formatBiliDanmakuCount(dm),
+            subtitle = if (progMs > 0L) "续播 ${formatBiliShortClock(progMs)}" else "",
         )
     }
 
@@ -578,8 +682,13 @@ fun parseBiliRelated(arr: JSONArray): List<Entry> =
         val j = arr.optJSONObject(idx) ?: return@mapNotNull null
         val bvid = j.optString("bvid")
         if (!bvid.startsWith("BV")) return@mapNotNull null
-        val who = j.child("owner").optString("name")
-        val views = j.child("stat").optLong("view")
+        val owner = j.child("owner")
+        val who = owner.optString("name")
+        val face = normalizeBiliPic(owner.optString("face"))
+        val mid = owner.optLong("mid", 0L).takeIf { it > 0L }?.toString().orEmpty()
+        val st = j.child("stat")
+        val views = st.optLong("view")
+        val dm = st.optLong("danmaku")
         val meta = listOf(who, formatBiliViewsCount(views)).filter { it.isNotBlank() }.joinToString(" · ")
         Entry(
             id = bvid,
@@ -589,8 +698,211 @@ fun parseBiliRelated(arr: JSONArray): List<Entry> =
             version = j.optString("cid").takeIf { it != "0" }.orEmpty(),
             aid = j.optString("aid"),
             duration = j.optLong("duration", 0L) * 1000L,
+            authorName = who,
+            authorAvatar = face,
+            authorMid = mid,
+            viewText = formatBiliWatchCount(views),
+            danmakuText = formatBiliDanmakuCount(dm),
         )
     }
+
+/**
+ * Pure JVM parser for `polymer/web-dynamic/v1/portal` (top followed UP avatar row on Dynamic tab).
+ */
+fun parseBiliDynamicPortal(data: JSONObject): List<BiliUpBrief> =
+    data.rows("up_list").mapNotNull { u ->
+        val mid = u.optLong("mid", 0L).takeIf { it > 0L }?.toString() ?: u.optString("mid")
+        val uname = u.optString("uname").trim()
+        if (mid.isBlank() || uname.isBlank()) return@mapNotNull null
+        BiliUpBrief(
+            mid = mid,
+            name = uname,
+            avatar = normalizeBiliPic(u.optString("face")),
+            hasUpdate = u.optBoolean("has_update", false),
+        )
+    }
+
+/**
+ * Pure JVM parser for `pgc/season/index/result` (Discovery Index vertical poster wall).
+ */
+fun parseBiliPgcIndexResult(data: JSONObject): Pair<List<Entry>, Boolean> {
+    val entries =
+        data.rows("list").mapNotNull { item ->
+            val sid = item.optLong("season_id", 0L)
+            if (sid <= 0L) return@mapNotNull null
+            val title = stripHtmlTags(item.optString("title"))
+            if (title.isBlank()) return@mapNotNull null
+            val cover = normalizeBiliPic(item.optString("cover"))
+            val indexShow = item.optString("index_show").trim()
+            val score = item.optString("score").trim()
+            val badge = item.optString("badge").trim()
+            val orderText = item.optString("order").trim()
+            val subtitle = listOf(indexShow, score.takeIf { it.isNotBlank() }?.let { "${it}分" })
+                .filterNotNull()
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+                .ifBlank { orderText }
+            Entry(
+                id = "ss:$sid",
+                name = title,
+                art = cover,
+                banner = cover,
+                note = subtitle,
+                subtitle = subtitle,
+                rating = score,
+                badge = badge,
+                seriesId = sid.toString(),
+                itemType = "bili_pgc_season",
+            )
+        }
+    val hasNext = data.optInt("has_next", 0) == 1
+    return entries to hasNext
+}
+
+/**
+ * Pure JVM parser extracting latest weekly series number from `x/web-interface/popular/series/list`.
+ */
+fun parseBiliWeeklyLatestNumber(data: JSONObject): Int =
+    data.rows("list").maxOfOrNull { it.optInt("number", 0) } ?: 0
+
+/**
+ * Pure JVM parser for `x/web-interface/popular`, `series/one`, `precious`, and `ranking/v2`.
+ */
+fun parseBiliPopularList(data: JSONObject): Pair<List<Entry>, Boolean> {
+    val entries = data.rows("list").mapNotNull { parseBiliFeedCard(it) }
+    val noMore = data.optBoolean("no_more", false)
+    return entries to (!noMore && entries.isNotEmpty())
+}
+
+/**
+ * Pure JVM parser for `x/tag/archive/tags`.
+ */
+fun parseBiliArchiveTags(arr: JSONArray): List<BiliTagItem> =
+    (0 until arr.length()).mapNotNull { idx ->
+        val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+        val name = obj.optString("tag_name").trim()
+        if (name.isBlank()) null
+        else BiliTagItem(id = obj.optLong("tag_id", 0L), name = name)
+    }
+
+/**
+ * Pure JVM parser for `wbi/search/type` with `search_type = media_bangumi` or `media_ft`.
+ */
+fun parseBiliSearchMediaResults(data: JSONObject): Pair<List<Entry>, Boolean> {
+    val entries =
+        data.rows("result").mapNotNull { item ->
+            val sid = item.optLong("season_id", 0L)
+            if (sid <= 0L) return@mapNotNull null
+            val title = stripHtmlTags(item.optString("title"))
+            if (title.isBlank()) return@mapNotNull null
+            val cover = normalizeBiliPic(item.optString("cover"))
+            val areas = item.optString("areas").trim()
+            val styles = item.optString("styles").trim()
+            val indexShow = item.optString("index_show").trim()
+            val score = item.child("media_score").optDouble("score", 0.0)
+            val scoreText = if (score > 0.0) String.format(Locale.US, "%.1f分", score) else ""
+            val badge =
+                item.optString("season_type_name").trim()
+                    .ifBlank { item.optJSONArray("display_info")?.optJSONObject(0)?.optString("text").orEmpty() }
+            val subtitle =
+                listOf(indexShow, scoreText, areas, styles)
+                    .filter { it.isNotBlank() }
+                    .take(2)
+                    .joinToString(" · ")
+            Entry(
+                id = "ss:$sid",
+                name = title,
+                art = cover,
+                banner = cover,
+                note = subtitle,
+                subtitle = subtitle,
+                rating = if (score > 0.0) String.format(Locale.US, "%.1f", score) else "",
+                badge = badge,
+                seriesId = sid.toString(),
+                itemType = "bili_pgc_season",
+            )
+        }
+    val page = data.optInt("page", 1)
+    val numPages = data.optInt("numPages", 1)
+    return entries to (entries.isNotEmpty() && page < numPages)
+}
+
+/**
+ * Pure JVM parser for `wbi/search/type` with `search_type = bili_user`.
+ */
+fun parseBiliSearchUserResults(data: JSONObject): Pair<List<Entry>, Boolean> {
+    val entries =
+        data.rows("result").mapNotNull { item ->
+            val mid = item.optLong("mid", 0L)
+            val uname = stripHtmlTags(item.optString("uname"))
+            if (mid <= 0L || uname.isBlank()) return@mapNotNull null
+            val face = normalizeBiliPic(item.optString("upic"))
+            val fans = item.optLong("fans", 0L)
+            val videos = item.optInt("videos", 0)
+            val usign = item.optString("usign").trim()
+            val stats =
+                listOfNotNull(
+                    if (fans > 0L) "${formatBiliCompactCount(fans)}粉丝" else null,
+                    if (videos > 0) "${videos}投稿" else null,
+                ).joinToString(" · ")
+            Entry(
+                id = "up:$mid",
+                name = uname,
+                art = face,
+                banner = face,
+                note = usign,
+                subtitle = stats,
+                folder = true,
+                authorName = uname,
+                authorAvatar = face,
+                authorMid = mid.toString(),
+                itemType = "bili_up",
+            )
+        }
+    val page = data.optInt("page", 1)
+    val numPages = data.optInt("numPages", 1)
+    return entries to (entries.isNotEmpty() && page < numPages)
+}
+
+/**
+ * Pure JVM parser for `wbi/search/all/v2` (综合 multi-section search results):
+ * Combines `media_bangumi` + `media_ft` (vertical posters row), `bili_user` (creators row),
+ * and `video` (main 16:9 video grid).
+ */
+fun parseBiliSearchAllV2(data: JSONObject): List<Section> {
+    val groups = data.rows("result")
+    val mediaEntries = mutableListOf<Entry>()
+    val userEntries = mutableListOf<Entry>()
+    val videoEntries = mutableListOf<Entry>()
+
+    for (g in groups) {
+        val type = g.optString("result_type")
+        val innerData = g.optJSONArray("data") ?: continue
+        val wrapper = JSONObject().put("result", innerData)
+        when (type) {
+            "media_bangumi",
+            "media_ft" -> mediaEntries += parseBiliSearchMediaResults(wrapper).first
+            "bili_user" -> userEntries += parseBiliSearchUserResults(wrapper).first
+            "video" -> {
+                for (i in 0 until innerData.length()) {
+                    innerData.optJSONObject(i)?.let { parseBiliFeedCard(it) }?.let { videoEntries += it }
+                }
+            }
+        }
+    }
+
+    return buildList {
+        if (mediaEntries.isNotEmpty()) {
+            add(Section("番剧与影视", mediaEntries.distinctBy { it.id }, wide = false, action = "detail", grid = false))
+        }
+        if (userEntries.isNotEmpty()) {
+            add(Section("相关 UP 主", userEntries.distinctBy { it.id }, wide = true, action = "detail", grid = false))
+        }
+        if (videoEntries.isNotEmpty()) {
+            add(Section("相关视频", videoEntries.distinctBy { it.id }, wide = true, action = "detail", grid = true))
+        }
+    }
+}
 
 /**
  * Pure JVM parser for direct Bilibili IDs and canonical web URLs (UGC BV/av + PGC ep/ss).

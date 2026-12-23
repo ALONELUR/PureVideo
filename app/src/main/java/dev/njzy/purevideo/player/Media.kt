@@ -7,6 +7,7 @@ import androidx.media3.common.util.*
 import androidx.media3.datasource.*
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.*
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.*
 import androidx.media3.extractor.*
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
@@ -97,6 +98,8 @@ fun refreshPlaybackTarget(
                 chunkedRange = current.chunkedRange,
                 isPreview = current.isPreview,
                 previewNotice = current.previewNotice,
+                isLive = current.isLive,
+                liveRoomId = current.liveRoomId,
             )
     }
 
@@ -234,10 +237,27 @@ fun media(
             .setDefaultRequestProperties(if (isLocalFile) emptyMap() else t.headers)
             .apply { if (transferListener != null) setTransferListener(transferListener) }
 
+    // Live HLS stream path (e.g. Bilibili Live `http_hls` fmp4 / ts): uses HlsMediaSource directly
+    // with full Referer / Origin / UA / Cookie headers and zero Range chunk wrapping.
+    if (t.isLive && !isLocalFile) {
+        val cleanPath = t.url.substringBefore('?').lowercase()
+        return if (".m3u8" in cleanPath || ".flv" !in cleanPath) {
+            HlsMediaSource.Factory(http)
+                .setAllowChunklessPreparation(true)
+                .createMediaSource(MediaItem.fromUri(t.url))
+        } else {
+            val baseExt = DefaultExtractorsFactory().experimentalSetTextTrackTranscodingEnabled(false)
+            DefaultMediaSourceFactory(http, baseExt)
+                .experimentalParseSubtitlesDuringExtraction(false)
+                .createMediaSource(MediaItem.fromUri(t.url))
+        }
+    }
+
     // Protocol-agnostic per-track candidate routing so video, audio, and multi-segment tracks
     // maintain isolated backup_url failover queues and sticky healthy node indices.
     val useResilientChunked =
         !isLocalFile &&
+            !t.isLive &&
             t.source.kind != Kind.SMB &&
             (t.chunkedRange ||
                 t.videoUrls.size > 1 ||
