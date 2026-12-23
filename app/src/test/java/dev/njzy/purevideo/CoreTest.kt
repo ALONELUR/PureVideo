@@ -8739,6 +8739,8 @@ class CoreTest {
         assertEquals(20, keys.distinct().size)
         val icons = keys.map { BiliSpatialIcons.iconForZone(it) }
         assertEquals(20, icons.map { it.name }.distinct().size)
+        val colorIcons = keys.map { dev.njzy.purevideo.ui.BiliDiscoverColorIcons.iconForZone(it) }
+        assertEquals(20, colorIcons.map { it.name }.distinct().size)
     }
 
     @Test
