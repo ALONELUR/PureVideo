@@ -1473,11 +1473,16 @@ fun Hero(
                             )
                         }
                         val favGroup = remember { SpatialHoverEffectGroup.obtain() }
-                        val favLabel = if (e.fav) "已收藏" else "收藏"
+                        var localFav by remember(e.id, e.fav) { mutableStateOf(e.fav) }
+                        var favBurstSeq by remember(e.id) { mutableIntStateOf(0) }
+                        val favLabel = if (localFav) "已收藏" else "收藏"
                         Box(
                             Modifier.height(38.dp)
                                 .spatialHoverEffectGroup(favGroup)
                                 .silentClick(favLabel) {
+                                    val nextFav = !localFav
+                                    localFav = nextFav
+                                    if (nextFav) favBurstSeq++
                                     l.task({ Emby(src).favorite(e) }) { l.load() }
                                 },
                             contentAlignment = Alignment.Center,
@@ -1486,7 +1491,9 @@ fun Hero(
                                 Modifier.matchParentSize()
                                     .obsidianGlass(CircleShape)
                                     .let {
-                                        if (e.fav) it.background(Color.White.copy(alpha = 0.14f), CircleShape)
+                                        if (localFav)
+                                            it.background(Color(0x38FF5E7E), CircleShape)
+                                                .border(0.85.dp, Color(0x88FF7A96), CircleShape)
                                         else it
                                     }
                             )
@@ -1505,20 +1512,27 @@ fun Hero(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Glyph(
-                                    if (e.fav) icons.Favorite else icons.FavoriteBorder,
-                                    color = if (e.fav) Color.White else Color.White.copy(alpha = 0.92f),
+                                SpatialActionIcon(
+                                    icon = if (localFav) icons.Favorite else icons.FavoriteBorder,
+                                    color = if (localFav) Color(0xFFFF6E8F) else Color.White.copy(alpha = 0.92f),
                                     size = 16.dp,
+                                    kind = SpatialActionKind.FAVORITE_HEART,
+                                    triggerSeq = favBurstSeq,
                                 )
                                 PVText(
                                     favLabel,
                                     style =
                                         PicoTheme.typography.labelLarge.copy(
                                             fontSize = 13.5.sp,
-                                            fontWeight = if (e.fav) FontWeight.SemiBold else FontWeight.Medium,
+                                            fontWeight = if (localFav) FontWeight.SemiBold else FontWeight.Medium,
                                         ),
+                                    color = if (localFav) Color(0xFFFFD6DF) else PVColors.textPrimary,
                                 )
                             }
+                            SpatialActionBurstLayer(
+                                kind = SpatialActionKind.FAVORITE_HEART,
+                                triggerSeq = favBurstSeq,
+                            )
                         }
                     }
                 }

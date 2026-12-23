@@ -8816,4 +8816,56 @@ class CoreTest {
         assertFalse(shouldUseInlineEmptyPageError(Kind.BILI, isDetail = false, hasPageContent = true))
         assertFalse(shouldUseInlineEmptyPageError(Kind.EMBY, isDetail = false, hasPageContent = false))
     }
+
+    @Test
+    fun smbBlockCacheResetPrefetchStreakKeepsWarmLru() {
+        val cache = dev.njzy.purevideo.player.SmbBlockCache(blockSize = 1024, maxSlots = 8, prefetchBlocks = 2)
+        val out = ByteArray(1024)
+        var prefetched = 0
+        val fetch: (Long, Long, Int) -> ByteArray = { idx, _, len -> ByteArray(len) { idx.toByte() } }
+        cache.readRange(0L, 8192L, out, 1024, fetch) { idx, _, _, fut ->
+            prefetched++
+            cache.completeInFlight(idx, fut, ByteArray(1024))
+        }
+        cache.readRange(1024L, 8192L, out, 1024, fetch) { idx, _, _, fut ->
+            prefetched++
+            cache.completeInFlight(idx, fut, ByteArray(1024))
+        }
+        assertTrue("Sequential read should trigger prefetch", prefetched > 0)
+        assertTrue("Warm LRU must contain cached blocks", cache.cachedBlockCount() >= 2)
+
+        // Resetting prefetch streak on Seek must NOT wipe warm UDF/MPLS metadata blocks in LRU
+        val beforeCount = cache.cachedBlockCount()
+        cache.resetPrefetchStreak()
+        assertEquals(beforeCount, cache.cachedBlockCount())
+
+        // First probe at a new random seek offset should NOT immediately fire sequential prefetch
+        prefetched = 0
+        cache.readRange(6144L, 8192L, out, 1024, fetch) { idx, _, _, fut ->
+            prefetched++
+            cache.completeInFlight(idx, fut, ByteArray(1024))
+        }
+        assertEquals(0, prefetched)
+    }
+
+    @Test
+    fun spatialFeedbackKinematicsCurvesAndBounds() {
+        assertEquals(0f, dev.njzy.purevideo.ui.computeSpatialZPopDp(0f, 30f), 0.001f)
+        assertEquals(0f, dev.njzy.purevideo.ui.computeSpatialZPopDp(1f, 30f), 0.001f)
+        assertTrue(dev.njzy.purevideo.ui.computeSpatialZPopDp(0.34f, 30f) > 29.5f)
+        assertTrue(dev.njzy.purevideo.ui.computeSpatialIconScale(0.30f, 1.32f) >= 1.30f)
+        assertEquals(1f, dev.njzy.purevideo.ui.computeSpatialIconScale(1f, 1.32f), 0.001f)
+
+        val midCoin = dev.njzy.purevideo.ui.computeSpatialCoinArc(0.5f, peakYDp = 44f, peakZDp = 42f)
+        assertTrue(midCoin.offsetYDp < -40f)
+        assertTrue(midCoin.zDp > 40f)
+        assertTrue(midCoin.rotationYDeg in 350f..450f)
+        assertEquals(1f, midCoin.alpha, 0.01f)
+        assertEquals(0f, dev.njzy.purevideo.ui.computeSpatialCoinArc(1f).alpha, 0.001f)
+
+        val p0 = dev.njzy.purevideo.ui.computeSpatialParticlePose(0.5f, 0, 8, 60f)
+        val p4 = dev.njzy.purevideo.ui.computeSpatialParticlePose(0.5f, 4, 8, 60f)
+        assertTrue(p0.alpha > 0.8f && p4.alpha > 0.8f)
+        assertTrue(kotlin.math.abs(p0.offsetYPx - p4.offsetYPx) > 40f)
+    }
 }

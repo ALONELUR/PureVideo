@@ -406,10 +406,23 @@ fun BiliInteractionPill(
     active: Boolean,
     height: Dp = 44.dp,
     enabled: Boolean = true,
+    spatialKind: SpatialActionKind? = null,
+    spatialTriggerSeq: Int = 0,
+    spatialCoinCount: Int = 1,
+    spatialDelayMs: Long = 0L,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val group = remember { SpatialHoverEffectGroup.obtain() }
+    val activeAccent =
+        when (spatialKind) {
+            SpatialActionKind.FAVORITE_HEART,
+            SpatialActionKind.LIKE_THUMB,
+            SpatialActionKind.TRIPLE_COMBO -> Color(0xFFFF6E9B)
+            SpatialActionKind.COIN_GOLD,
+            SpatialActionKind.STAR_COLLECT -> Color(0xFFFFCA45)
+            null -> PVColors.accent
+        }
     Box(
         Modifier.height(height)
             .alpha(if (enabled) 1f else 0.56f)
@@ -428,10 +441,10 @@ fun BiliInteractionPill(
         Box(
             Modifier.matchParentSize()
                 .clip(CircleShape)
-                .background(if (active) PVColors.accent.copy(alpha = 0.20f) else PVColors.pillDefault)
+                .background(if (active) activeAccent.copy(alpha = 0.20f) else PVColors.pillDefault)
                 .border(
                     if (active) 0.85.dp else 0.6.dp,
-                    if (active) PVColors.accent.copy(alpha = 0.56f) else PVColors.borderHairline,
+                    if (active) activeAccent.copy(alpha = 0.56f) else PVColors.borderHairline,
                     CircleShape,
                 )
         )
@@ -451,11 +464,22 @@ fun BiliInteractionPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Glyph(
-                icon,
-                color = if (active) PVColors.accent else Color.White.copy(alpha = 0.90f),
-                size = 16.dp,
-            )
+            if (spatialKind != null) {
+                SpatialActionIcon(
+                    icon = icon,
+                    color = if (active) activeAccent else Color.White.copy(alpha = 0.90f),
+                    size = 16.dp,
+                    kind = spatialKind,
+                    triggerSeq = spatialTriggerSeq,
+                    delayMs = spatialDelayMs,
+                )
+            } else {
+                Glyph(
+                    icon,
+                    color = if (active) activeAccent else Color.White.copy(alpha = 0.90f),
+                    size = 16.dp,
+                )
+            }
             PVText(
                 label,
                 style =
@@ -464,7 +488,15 @@ fun BiliInteractionPill(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         fontFeatureSettings = "tnum",
                     ),
-                color = if (active) PVColors.accent else PVColors.textPrimary,
+                color = if (active) activeAccent else PVColors.textPrimary,
+            )
+        }
+        if (spatialKind != null) {
+            SpatialActionBurstLayer(
+                kind = spatialKind,
+                triggerSeq = spatialTriggerSeq,
+                coinCount = spatialCoinCount,
+                delayMs = spatialDelayMs,
             )
         }
     }
@@ -486,34 +518,108 @@ fun BiliDetailInteractionPills(
     onToViewClick: () -> Unit,
 ) {
     val allTripled = state.liked && state.coined && state.favorited
+    var userArmedAtMs by remember { mutableLongStateOf(0L) }
+    var prevLiked by remember { mutableStateOf(state.liked) }
+    var prevCoins by remember { mutableIntStateOf(state.coins) }
+    var prevFav by remember { mutableStateOf(state.favorited) }
+    var prevTripled by remember { mutableStateOf(allTripled) }
+
+    var likeSeq by remember { mutableIntStateOf(0) }
+    var coinSeq by remember { mutableIntStateOf(0) }
+    var lastCoinDelta by remember { mutableIntStateOf(1) }
+    var favSeq by remember { mutableIntStateOf(0) }
+    var tripleSeq by remember { mutableIntStateOf(0) }
+    var cascadeActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.liked, state.coins, state.favorited) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val armed = userArmedAtMs > 0L && (now - userArmedAtMs) <= 15_000L
+        if (armed) {
+            val gainedLike = !prevLiked && state.liked
+            val gainedCoins = (state.coins - prevCoins).coerceAtLeast(0)
+            val gainedFav = !prevFav && state.favorited
+            val simultaneousMulti = listOf(gainedLike, gainedCoins > 0, gainedFav).count { it } >= 2
+            if (!prevTripled && allTripled && simultaneousMulti) {
+                cascadeActive = true
+                lastCoinDelta = gainedCoins.coerceIn(1, 2)
+                likeSeq++
+                coinSeq++
+                favSeq++
+                tripleSeq++
+            } else {
+                cascadeActive = false
+                if (gainedLike) likeSeq++
+                if (gainedCoins > 0) {
+                    lastCoinDelta = gainedCoins.coerceIn(1, 2)
+                    coinSeq++
+                }
+                if (gainedFav) favSeq++
+            }
+        }
+        prevLiked = state.liked
+        prevCoins = state.coins
+        prevFav = state.favorited
+        prevTripled = allTripled
+    }
+
+    fun armUserAction() {
+        userArmedAtMs = android.os.SystemClock.elapsedRealtime()
+    }
+
     BiliInteractionPill(
         icon = PVIcons.ThumbUpSmall,
         label = if (state.likeCount > 0L) formatBiliCompactCount(state.likeCount) else "点赞",
         active = state.liked,
         enabled = !busy,
-        onLongClick = onTripleClick,
-        onClick = onLikeClick,
+        spatialKind = SpatialActionKind.LIKE_THUMB,
+        spatialTriggerSeq = likeSeq,
+        onLongClick = {
+            armUserAction()
+            onTripleClick()
+        },
+        onClick = {
+            armUserAction()
+            onLikeClick()
+        },
     )
     BiliInteractionPill(
         icon = BiliSpatialIcons.Coin,
         label = if (state.coinCount > 0L) formatBiliCompactCount(state.coinCount) else "投币",
         active = state.coined,
         enabled = !busy,
-        onClick = onCoinClick,
+        spatialKind = SpatialActionKind.COIN_GOLD,
+        spatialTriggerSeq = coinSeq,
+        spatialCoinCount = lastCoinDelta,
+        spatialDelayMs = if (cascadeActive) 75L else 0L,
+        onClick = {
+            armUserAction()
+            onCoinClick()
+        },
     )
     BiliInteractionPill(
         icon = BiliSpatialIcons.Bookmark,
         label = if (state.favCount > 0L) formatBiliCompactCount(state.favCount) else "收藏",
         active = state.favorited,
         enabled = !busy,
-        onClick = onFavClick,
+        spatialKind = SpatialActionKind.STAR_COLLECT,
+        spatialTriggerSeq = favSeq,
+        spatialDelayMs = if (cascadeActive) 150L else 0L,
+        onClick = {
+            armUserAction()
+            onFavClick()
+        },
     )
     BiliInteractionPill(
         icon = BiliSpatialIcons.Sparkle,
         label = if (allTripled) "已三连" else "三连",
         active = allTripled,
         enabled = !busy,
-        onClick = onTripleClick,
+        spatialKind = SpatialActionKind.TRIPLE_COMBO,
+        spatialTriggerSeq = tripleSeq,
+        onClick = {
+            armUserAction()
+            onTripleClick()
+        },
     )
     BiliInteractionPill(
         icon = if (inToView) icons.Check else BiliSpatialIcons.Clock,
@@ -604,6 +710,7 @@ fun BiliPgcFollowButton(
 ) {
     val cleanSid = seasonId.removePrefix("ss:").trim()
     var followed by remember(cleanSid, initialFollowed) { mutableStateOf(initialFollowed) }
+    var followBurstSeq by remember(cleanSid) { mutableIntStateOf(0) }
     var busy by remember(cleanSid) { mutableStateOf(false) }
     var feedback by remember(cleanSid) { mutableStateOf("") }
 
@@ -619,11 +726,13 @@ fun BiliPgcFollowButton(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         BiliInteractionPill(
-            icon = if (followed) icons.Check else icons.FavoriteBorder,
+            icon = if (followed) icons.Favorite else icons.FavoriteBorder,
             label = if (followed) "已追番" else "追番",
             active = followed,
             height = 44.dp,
             enabled = !busy,
+            spatialKind = SpatialActionKind.FAVORITE_HEART,
+            spatialTriggerSeq = followBurstSeq,
         ) {
             if (!l.s.isLoggedInBili) {
                 feedback = "请先扫码登录哔哩哔哩账号"
@@ -633,6 +742,7 @@ fun BiliPgcFollowButton(
             val prev = followed
             val next = !prev
             followed = next
+            if (next) followBurstSeq++
             busy = true
             l.scope.launch {
                 val res =
@@ -681,6 +791,54 @@ fun BiliWingInteractionBar(
     val state = a.biliInteraction
     val allTripled = state.liked && state.coined && state.favorited
 
+    var userArmedAtMs by remember(a.t.item.id) { mutableLongStateOf(0L) }
+    var prevLiked by remember(a.t.item.id) { mutableStateOf(state.liked) }
+    var prevCoins by remember(a.t.item.id) { mutableIntStateOf(state.coins) }
+    var prevFav by remember(a.t.item.id) { mutableStateOf(state.favorited) }
+    var prevTripled by remember(a.t.item.id) { mutableStateOf(allTripled) }
+
+    var likeSeq by remember(a.t.item.id) { mutableIntStateOf(0) }
+    var coinSeq by remember(a.t.item.id) { mutableIntStateOf(0) }
+    var lastCoinDelta by remember(a.t.item.id) { mutableIntStateOf(1) }
+    var favSeq by remember(a.t.item.id) { mutableIntStateOf(0) }
+    var tripleSeq by remember(a.t.item.id) { mutableIntStateOf(0) }
+    var cascadeActive by remember(a.t.item.id) { mutableStateOf(false) }
+
+    LaunchedEffect(state.liked, state.coins, state.favorited) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val armed = userArmedAtMs > 0L && (now - userArmedAtMs) <= 15_000L
+        if (armed) {
+            val gainedLike = !prevLiked && state.liked
+            val gainedCoins = (state.coins - prevCoins).coerceAtLeast(0)
+            val gainedFav = !prevFav && state.favorited
+            val simultaneousMulti = listOf(gainedLike, gainedCoins > 0, gainedFav).count { it } >= 2
+            if (!prevTripled && allTripled && simultaneousMulti) {
+                cascadeActive = true
+                lastCoinDelta = gainedCoins.coerceIn(1, 2)
+                likeSeq++
+                coinSeq++
+                favSeq++
+                tripleSeq++
+            } else {
+                cascadeActive = false
+                if (gainedLike) likeSeq++
+                if (gainedCoins > 0) {
+                    lastCoinDelta = gainedCoins.coerceIn(1, 2)
+                    coinSeq++
+                }
+                if (gainedFav) favSeq++
+            }
+        }
+        prevLiked = state.liked
+        prevCoins = state.coins
+        prevFav = state.favorited
+        prevTripled = allTripled
+    }
+
+    fun armUserAction() {
+        userArmedAtMs = android.os.SystemClock.elapsedRealtime()
+    }
+
     Row(
         modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -691,33 +849,59 @@ fun BiliWingInteractionBar(
             label = "赞",
             active = state.liked,
             enabled = !a.biliInteractionBusy,
+            spatialKind = SpatialActionKind.LIKE_THUMB,
+            spatialTriggerSeq = likeSeq,
             modifier = Modifier.weight(1f),
-            onLongClick = { a.performBiliTriple() },
-            onClick = { a.performBiliLike() },
+            onLongClick = {
+                armUserAction()
+                a.performBiliTriple()
+            },
+            onClick = {
+                armUserAction()
+                a.performBiliLike()
+            },
         )
         WingInteractionButton(
             icon = BiliSpatialIcons.Coin,
             label = if (state.coins > 0) "币${state.coins}" else "币",
             active = state.coined,
             enabled = !a.biliInteractionBusy,
+            spatialKind = SpatialActionKind.COIN_GOLD,
+            spatialTriggerSeq = coinSeq,
+            spatialCoinCount = lastCoinDelta,
+            spatialDelayMs = if (cascadeActive) 75L else 0L,
             modifier = Modifier.weight(1f),
-            onClick = { a.openBiliCoinPicker() },
+            onClick = {
+                armUserAction()
+                a.openBiliCoinPicker()
+            },
         )
         WingInteractionButton(
             icon = BiliSpatialIcons.Bookmark,
             label = "藏",
             active = state.favorited,
             enabled = !a.biliInteractionBusy,
+            spatialKind = SpatialActionKind.STAR_COLLECT,
+            spatialTriggerSeq = favSeq,
+            spatialDelayMs = if (cascadeActive) 150L else 0L,
             modifier = Modifier.weight(1f),
-            onClick = { a.openBiliFavoriteSheet() },
+            onClick = {
+                armUserAction()
+                a.openBiliFavoriteSheet()
+            },
         )
         WingInteractionButton(
             icon = BiliSpatialIcons.Sparkle,
             label = "三连",
             active = allTripled,
             enabled = !a.biliInteractionBusy,
+            spatialKind = SpatialActionKind.TRIPLE_COMBO,
+            spatialTriggerSeq = tripleSeq,
             modifier = Modifier.weight(1f),
-            onClick = { a.performBiliTriple() },
+            onClick = {
+                armUserAction()
+                a.performBiliTriple()
+            },
         )
     }
 }
@@ -728,12 +912,24 @@ private fun WingInteractionButton(
     label: String,
     active: Boolean,
     enabled: Boolean,
+    spatialKind: SpatialActionKind,
+    spatialTriggerSeq: Int,
+    spatialCoinCount: Int = 1,
+    spatialDelayMs: Long = 0L,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val group = remember { SpatialHoverEffectGroup.obtain() }
     val shape = RoundedCornerShape(12.dp)
+    val activeAccent =
+        when (spatialKind) {
+            SpatialActionKind.FAVORITE_HEART,
+            SpatialActionKind.LIKE_THUMB,
+            SpatialActionKind.TRIPLE_COMBO -> Color(0xFFFF6E9B)
+            SpatialActionKind.COIN_GOLD,
+            SpatialActionKind.STAR_COLLECT -> Color(0xFFFFCA45)
+        }
     Box(
         modifier
             .height(44.dp)
@@ -749,12 +945,12 @@ private fun WingInteractionButton(
             Modifier.matchParentSize()
                 .clip(shape)
                 .background(
-                    if (active) PVColors.accent.copy(alpha = 0.20f)
+                    if (active) activeAccent.copy(alpha = 0.20f)
                     else Color.White.copy(alpha = 0.065f)
                 )
                 .border(
                     if (active) 0.9.dp else 0.6.dp,
-                    if (active) PVColors.accent.copy(alpha = 0.54f) else Color.White.copy(alpha = 0.13f),
+                    if (active) activeAccent.copy(alpha = 0.54f) else Color.White.copy(alpha = 0.13f),
                     shape,
                 )
         )
@@ -773,10 +969,13 @@ private fun WingInteractionButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Glyph(
-                icon,
-                color = if (active) PVColors.accent else Color.White.copy(alpha = 0.88f),
+            SpatialActionIcon(
+                icon = icon,
+                color = if (active) activeAccent else Color.White.copy(alpha = 0.88f),
                 size = 14.dp,
+                kind = spatialKind,
+                triggerSeq = spatialTriggerSeq,
+                delayMs = spatialDelayMs,
             )
             PVText(
                 label,
@@ -786,9 +985,16 @@ private fun WingInteractionButton(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         fontFeatureSettings = "tnum",
                     ),
-                color = if (active) PVColors.accent else PVColors.textPrimary,
+                color = if (active) activeAccent else PVColors.textPrimary,
             )
         }
+        SpatialActionBurstLayer(
+            kind = spatialKind,
+            triggerSeq = spatialTriggerSeq,
+            coinCount = spatialCoinCount,
+            delayMs = spatialDelayMs,
+            compact = true,
+        )
     }
 }
 
@@ -805,6 +1011,13 @@ fun BiliReplyLikeButton(
 ) {
     val group = remember { SpatialHoverEffectGroup.obtain() }
     val shape = CircleShape
+    var prevLiked by remember { mutableStateOf(liked) }
+    var burstSeq by remember { mutableIntStateOf(0) }
+    LaunchedEffect(liked) {
+        if (!prevLiked && liked) burstSeq++
+        prevLiked = liked
+    }
+    val likeTint = Color(0xFFFF6E9B)
     Box(
         Modifier.heightIn(min = if (compact) 28.dp else 32.dp)
             .spatialHoverEffectGroup(group)
@@ -815,12 +1028,12 @@ fun BiliReplyLikeButton(
             Modifier.matchParentSize()
                 .clip(shape)
                 .background(
-                    if (liked) PVColors.accent.copy(alpha = 0.18f)
+                    if (liked) likeTint.copy(alpha = 0.18f)
                     else Color.White.copy(alpha = 0.04f)
                 )
                 .border(
                     if (liked) 0.75.dp else 0.5.dp,
-                    if (liked) PVColors.accent.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.10f),
+                    if (liked) likeTint.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.10f),
                     shape,
                 )
         )
@@ -840,10 +1053,12 @@ fun BiliReplyLikeButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Glyph(
-                PVIcons.ThumbUpSmall,
-                color = if (liked) PVColors.accent else PVColors.textTertiary,
+            SpatialActionIcon(
+                icon = PVIcons.ThumbUpSmall,
+                color = if (liked) likeTint else PVColors.textTertiary,
                 size = if (compact) 12.dp else 13.dp,
+                kind = SpatialActionKind.LIKE_THUMB,
+                triggerSeq = burstSeq,
             )
             if (likes > 0 || liked) {
                 PVText(
@@ -854,9 +1069,14 @@ fun BiliReplyLikeButton(
                             fontWeight = if (liked) FontWeight.SemiBold else FontWeight.Normal,
                             fontFeatureSettings = "tnum",
                         ),
-                    color = if (liked) PVColors.accent else PVColors.textTertiary,
+                    color = if (liked) likeTint else PVColors.textTertiary,
                 )
             }
         }
+        SpatialActionBurstLayer(
+            kind = SpatialActionKind.LIKE_THUMB,
+            triggerSeq = burstSeq,
+            compact = true,
+        )
     }
 }
