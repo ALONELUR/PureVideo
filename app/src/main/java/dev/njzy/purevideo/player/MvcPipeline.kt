@@ -1404,6 +1404,7 @@ class MvcPlaybackSession(
                     lastVideoPtsUs = -1L
                     eng.setAudioClockUs(-1L)
                     (blockSource as? AuthReaderMvcBlockSource)?.cancelPending()
+                    (blockSource as? SmbMvcBlockSource)?.cancelPrefetchOnSeek()
                     audioPipeline.flush()
                     pgsPipeline.clear()
                     eng.seekToChapter(chIdx)
@@ -1416,6 +1417,7 @@ class MvcPlaybackSession(
                     lastVideoPtsUs = -1L
                     eng.setAudioClockUs(-1L)
                     (blockSource as? AuthReaderMvcBlockSource)?.cancelPending()
+                    (blockSource as? SmbMvcBlockSource)?.cancelPrefetchOnSeek()
                     audioPipeline.flush()
                     pgsPipeline.clear()
                     eng.seekToMs(seekMsReq)

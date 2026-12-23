@@ -331,6 +331,13 @@ class SmbBlockCache(
         fut.complete(data)
     }
 
+    fun resetPrefetchStreak() {
+        synchronized(cacheLock) {
+            lastBlockIdx = Long.MIN_VALUE
+            seqStreak = 0
+        }
+    }
+
     fun clear() {
         val pending: List<CompletableFuture<ByteArray?>>
         synchronized(cacheLock) {
@@ -461,6 +468,7 @@ class SmbMvcBlockSource(
         private set
     private val speedMeter = TransferSpeedMeter()
     private val smbRequests = AtomicLong(0L)
+    private val seekGeneration = AtomicLong(0L)
 
     init {
         val handle = openSmbShare(source, smbUrl)
@@ -493,7 +501,17 @@ class SmbMvcBlockSource(
             totalBytesRead = speedMeter.totalBytes(),
         )
 
+    /**
+     * Drops stale sequential SMB prefetch tasks queued before a Seek while preserving the warm
+     * 32 MiB LRU cache (so UDF/MPLS/CLPI metadata & nearby blocks remain instant).
+     */
+    fun cancelPrefetchOnSeek() {
+        seekGeneration.incrementAndGet()
+        cache.resetPrefetchStreak()
+    }
+
     fun cancelPending() {
+        seekGeneration.incrementAndGet()
         cache.clear()
     }
 
@@ -537,15 +555,20 @@ class SmbMvcBlockSource(
                 if (closed || prefetchExecutor.isShutdown) {
                     cache.completeInFlight(blockIdx, fut, null)
                 } else {
+                    val gen = seekGeneration.get()
                     runCatching {
                         prefetchExecutor.execute {
                             var data: ByteArray? = null
                             try {
-                                if (!closed && !cache.hasBlock(blockIdx)) {
+                                if (!closed && seekGeneration.get() == gen && !cache.hasBlock(blockIdx)) {
                                     data = readBlockFromSmb(blockStart, blockLen)
                                 }
                             } finally {
-                                cache.completeInFlight(blockIdx, fut, if (closed) null else data)
+                                cache.completeInFlight(
+                                    blockIdx,
+                                    fut,
+                                    if (closed || seekGeneration.get() != gen) null else data,
+                                )
                             }
                         }
                     }.onFailure { cache.completeInFlight(blockIdx, fut, null) }
