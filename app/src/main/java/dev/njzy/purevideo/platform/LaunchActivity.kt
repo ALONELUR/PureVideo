@@ -3,11 +3,13 @@ package dev.njzy.purevideo.platform
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
+import android.view.KeyEvent
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
 import dev.njzy.purevideo.core.offline.EXTRA_OFFLINE_TASK_ID
 import dev.njzy.purevideo.core.offline.EXTRA_OPEN_OFFLINE_DOWNLOADS
 import dev.njzy.purevideo.core.offline.OfflineDownloadManager
 import dev.njzy.purevideo.core.offline.parseOfflineDeepLink
+import dev.njzy.purevideo.ui.KeyboardShortcutRegistry
 
 class LaunchActivity : SpatialLaunchActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,6 +27,35 @@ class LaunchActivity : SpatialLaunchActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleOfflineDeepLinkIntent(intent)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!hasWindowFocus()) {
+            KeyboardShortcutRegistry.clearConsumedKeys()
+            return super.dispatchKeyEvent(event)
+        }
+        if (
+            KeyboardShortcutRegistry.dispatch(
+                event = event,
+                hostTextEditorFocused = isHostTextInputFocused(),
+                hasWindowFocus = true,
+            )
+        ) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            KeyboardShortcutRegistry.clearConsumedKeys()
+        }
+    }
+
+    private fun isHostTextInputFocused(): Boolean {
+        val focused = currentFocus ?: return false
+        return focused.onCheckIsTextEditor()
     }
 
     private fun handleOfflineDeepLinkIntent(intent: Intent?) {

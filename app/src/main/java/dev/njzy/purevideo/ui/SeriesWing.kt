@@ -69,6 +69,7 @@ fun SeriesEpisodeLeftWing(a: Session, offsets: PlayerAugmentOffsets) {
         cornerRadius = 26.dp,
         enableMaterialBackground = true,
     ) {
+        AttachKeyboardShortcutWindowBridge()
         Column(
             Modifier.width(304.dp)
                 .height(offsets.sidePanelHeight.dp)

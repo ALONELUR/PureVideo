@@ -1,6 +1,6 @@
 # 播放引擎、HDR/杜比视界、3D MVC、多源流媒体与字幕（`docs/PLAYBACK_AND_MEDIA.md`）
 
-本文档详述 PureVideo **`v1.0.38`** 的双播放引擎调度、B3110 真机 HDR 零拷贝与 `RGBA16F` 浮点特效管线、杜比视界 DM v4.0 实证红线、2D & 3D MVC 自动去黑边防抖锁死、分辨率单一真相来源、摘下头显自动暂停、3D 蓝光 MVC 秒开架构、多协议媒体源与原生 `libpureass.so` 字幕系统。
+本文档详述 PureVideo **`v1.0.39`** 的双播放引擎调度、B3110 真机 HDR 零拷贝与 `RGBA16F` 浮点特效管线、杜比视界 DM v4.0 实证红线、2D & 3D MVC 自动去黑边防抖锁死、分辨率单一真相来源、摘下头显自动暂停、3D 蓝光 MVC 秒开架构、多协议媒体源、原生 `libpureass.so` 字幕系统与 B 站 90 Hz VSync 弹幕渲染引擎。
 
 ---
 
@@ -123,3 +123,18 @@
 - **内嵌字体与系统字体回退（`MkvFontScanner.kt`）**：异步扫描 MKV EBML 附件提取 `.ttf/.otf/.ttc` 字体注入 `libass`，缺失时自动回退 PICO `PICOSansSC` / `NotoSansCJK`。
 - **字幕编码自动转码（`SubtitleCharset.kt`）**：`SubtitleTranscodingDataSource` 自动识别并无损转码 UTF-8 BOM、UTF-16 LE/BE、GB18030/GBK、Big5、Shift_JIS、EUC-KR 至 UTF-8。
 - **PGS 图形字幕与黑边坐标重映射（`PgsCueCache.kt` + `OverlayLayout.kt`）**：`PgsCueCache` 在拖进度落入已见 PGS 区间时即时恢复显示；`computePgsCueRect()` 根据黑边裁切比例自动重映射并钳位在有效画布内。
+
+---
+
+## 6. B 站 90 Hz VSync 丝滑弹幕引擎与离屏精灵缓存（`ui/DanmakuEngine.kt` / `ui/Cinema.kt` / `ui/BiliWings.kt`，`v1.0.39`）
+
+1. **隔断 `Cinema()` 根部 15 Hz 重组风暴**：
+   - 将 `Cinema()` 顶层直接读取 `a.time` 的派生状态（`biliDanmakuPlan`、`toastReady`、`skipSeg`）统一收敛至 `derivedStateOf`，杜绝每 65 ms 轮询更新 `a.time` 时触发整棵播放器 Compose UI 树重组。
+2. **VSync `withFrameNanos` 单调锁相插值时钟（`DanmakuPlayheadClock`）**：
+   - `BiliDanmakuOverlay` 独立承载画内弹幕 `Canvas`，仅在 Draw 阶段读取 `withFrameNanos` 帧时钟（跳过 Compose 重组与布局阶段），以 `snapshotFlow` 锚定 `(reportedPosMs, monoNs, isPlaying, playbackSpeed)`：播放态按单调时钟乘以倍速连续平滑推进（90 Hz 逐帧丝滑移动），暂停零 CPU 冻结，Seek 或漂移 `>= 160 ms` 瞬时硬锁相，微小抖动柔和 PLL 收敛。
+3. **二分游标活跃窗口 + 有状态不追尾分轨 + 并发上限（`DanmakuScheduler`）**：
+   - 摒弃每帧 `O(N)` 全量遍历与无状态重排；每条入场弹幕经入口间隙 + 追尾公式（确保高速/长弹幕绝不在退出前追上前车尾端）锁定稳定轨道直至离屏，彻底消除半路跳轨/闪现；强制同屏硬上限（滚动 `52` 条、顶/底居中各 `7` 条），超载即丢弃免疫高能刷屏爆帧。
+4. **离屏 `Bitmap` 精灵缓存（`DanmakuSpriteCache`）**：
+   - `96` 条 `LruCache` 为每条入场弹幕仅首次离屏光栅化一次清晰黑色圆角描边（`Paint.Style.STROKE`）+ 主色填充文字，彻底移除每帧 `setShadowLayer` CPU 高斯模糊与 `measureText`；绘制阶段仅执行像素对齐 `drawBitmap` 并通过双帧延迟回收避免硬件绘制列表竞态，退出播放时完整释放。
+5. **跨 6 分钟分片预拉与左翼零冗余折叠**：
+   - `resolveDanmakuSegmentPlan()` 在每 6 分钟分片结束前 `18s` 预拉 `seg + 1`，由 `mergeDanmakuSegments()` 去重合并并保留上一分片末尾 `10s` 活跃弹幕，消除跨分片满屏蒸发；左翼 `BiliDanmakuStreamTab` 先通过 `O(log N)` `computeDanmakuStreamWindowSignature()` 校验 `(startIdx, endExclusive, activeIdx)`，未变化时直接跳过 `foldDanmakuStream()` 正则折叠。

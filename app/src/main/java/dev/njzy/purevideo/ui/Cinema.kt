@@ -281,6 +281,9 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     )
     var volumePopoverOpen by mutableStateOf(false)
     var hasBottomPopoverOpen by mutableStateOf(false)
+    internal var activePopover by mutableStateOf(BottomPopover.NONE)
+    var shortcutHudText by mutableStateOf("")
+    var shortcutHudSeq by mutableIntStateOf(0)
     private var lastLocalVolumeWriteAtMs = 0L
     var last = elapsedRealtime()
     var w by mutableIntStateOf(1920)
@@ -1104,6 +1107,147 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
         touch()
     }
 
+    fun flashShortcutHud(text: String) {
+        shortcutHudText = text
+        shortcutHudSeq++
+    }
+
+    fun handleKeyboardShortcut(
+        input: ShortcutKeyInput,
+        textInputFocused: Boolean,
+        seekGate: RepeatThrottleGate,
+        volumeGate: RepeatThrottleGate,
+    ): ShortcutDispatchOutcome {
+        val ctx =
+            PlayerShortcutContext(
+                isTextInputFocused = textInputFocused,
+                hasErrorDialog = error.isNotEmpty(),
+                hasBottomPopover = activePopover != BottomPopover.NONE,
+                hasRightPanel = panel.isNotEmpty(),
+                hasLeftPanel = leftPanel.isNotEmpty(),
+                isLocked = locked,
+                isRetrying = retrying,
+            )
+        val action = mapPlayerShortcut(input, ctx)
+        if (action == null) {
+            return if (input.repeatCount > 0) ShortcutDispatchOutcome.IGNORED_REPEAT
+            else ShortcutDispatchOutcome.PASS_THROUGH
+        }
+        val nowMs = elapsedRealtime()
+        when (action) {
+            PlayerShortcutAction.TogglePlayPause -> {
+                val nextPlay = !playing
+                setPlayingState(nextPlay)
+                flashShortcutHud(if (nextPlay) "继续播放" else "已暂停")
+                android.util.Log.i("PureVideoKey", "Player shortcut: TogglePlayPause -> playing=$nextPlay")
+            }
+            PlayerShortcutAction.Play -> {
+                setPlayingState(true)
+                flashShortcutHud("继续播放")
+                android.util.Log.i("PureVideoKey", "Player shortcut: Play")
+            }
+            PlayerShortcutAction.Pause -> {
+                setPlayingState(false)
+                flashShortcutHud("已暂停")
+                android.util.Log.i("PureVideoKey", "Player shortcut: Pause")
+            }
+            is PlayerShortcutAction.SeekRelative -> {
+                if (!seekGate.shouldAccept(input.repeatCount, nowMs)) {
+                    return ShortcutDispatchOutcome.CONSUMED
+                }
+                shortcutHudText = ""
+                tap(action.deltaMs)
+                android.util.Log.i(
+                    "PureVideoKey",
+                    "Player shortcut: SeekRelative deltaMs=${action.deltaMs} pendingSkip=$skip",
+                )
+            }
+            is PlayerShortcutAction.VolumeStep -> {
+                if (!volumeGate.shouldAccept(input.repeatCount, nowMs)) {
+                    return ShortcutDispatchOutcome.CONSUMED
+                }
+                stepSystemVolume(action.delta)
+                val pct = (volume * 100f + 0.5f).toInt().coerceIn(0, 100)
+                flashShortcutHud(if (systemMuted || pct == 0) "已静音" else "音量 $pct%")
+                android.util.Log.i(
+                    "PureVideoKey",
+                    "Player shortcut: VolumeStep delta=${action.delta} step=$systemVolumeStep/$systemMaxVolumeStep ($pct%)",
+                )
+            }
+            PlayerShortcutAction.ToggleMute -> {
+                toggleSystemMute()
+                val pct = (volume * 100f + 0.5f).toInt().coerceIn(0, 100)
+                flashShortcutHud(if (systemMuted || pct == 0) "已静音" else "音量 $pct%")
+                android.util.Log.i(
+                    "PureVideoKey",
+                    "Player shortcut: ToggleMute muted=$systemMuted step=$systemVolumeStep ($pct%)",
+                )
+            }
+            is PlayerShortcutAction.SpeedStep -> {
+                if (isMvc3d) {
+                    touch()
+                    flashShortcutHud("3D 原盘固定 1.0×")
+                    android.util.Log.i("PureVideoKey", "Player shortcut: SpeedStep ignored in 3D MVC")
+                } else {
+                    val nextSpeed = stepPlaybackSpeed(p.playSpeed, action.delta)
+                    setPlaybackSpeed(nextSpeed)
+                    flashShortcutHud("倍速 ${formatShortcutSpeedLabel(nextSpeed)}")
+                    android.util.Log.i(
+                        "PureVideoKey",
+                        "Player shortcut: SpeedStep delta=${action.delta} speed=$nextSpeed",
+                    )
+                }
+            }
+            PlayerShortcutAction.PreviousEpisode -> {
+                val prev = t.prevEpisode
+                if (prev != null) {
+                    android.util.Log.i("PureVideoKey", "Player shortcut: PreviousEpisode -> ${prev.name}")
+                    playPrevEpisode()
+                } else {
+                    android.util.Log.i("PureVideoKey", "Player shortcut: PreviousEpisode no-op")
+                }
+            }
+            PlayerShortcutAction.NextEpisode -> {
+                val next = t.nextEpisode
+                if (next != null) {
+                    android.util.Log.i("PureVideoKey", "Player shortcut: NextEpisode -> ${next.name}")
+                    playNextEpisode()
+                } else {
+                    android.util.Log.i("PureVideoKey", "Player shortcut: NextEpisode no-op")
+                }
+            }
+            PlayerShortcutAction.Escape -> {
+                val step = resolvePlayerEscapeStep(ctx)
+                android.util.Log.i("PureVideoKey", "Player shortcut: Escape -> $step")
+                when (step) {
+                    PlayerEscapeStep.DISMISS_ERROR -> error = ""
+                    PlayerEscapeStep.CLOSE_BOTTOM_POPOVER -> {
+                        activePopover = BottomPopover.NONE
+                        touch()
+                    }
+                    PlayerEscapeStep.CLOSE_RIGHT_PANEL -> {
+                        panel = ""
+                        touch()
+                    }
+                    PlayerEscapeStep.CLOSE_LEFT_PANEL -> {
+                        leftPanel = ""
+                        touch()
+                    }
+                    PlayerEscapeStep.UNLOCK_CONTROLS -> {
+                        locked = false
+                        touch()
+                    }
+                    PlayerEscapeStep.CANCEL_RETRY_AND_EXIT -> {
+                        cancelRetry()
+                        l.target = null
+                    }
+                    PlayerEscapeStep.EXIT_PLAYER -> l.target = null
+                }
+            }
+        }
+        return ShortcutDispatchOutcome.CONSUMED
+    }
+
     val parent =
         if (t.source.caps.files)
             l.historyParent ?: l.frame.node.id.takeUnless { it == "home" } ?: t.source.root
@@ -1760,25 +1904,62 @@ fun Cinema(l: Library, t: PlaybackTarget) {
             delay(33L)
         }
     }
-    // Shared Bilibili danmaku loader for both center screen overlay and left-wing danmaku stream
-    val biliDanmakuSeg = if (a.t.source.kind == Kind.BILI) (a.time / 360_000L + 1L).coerceAtLeast(1L) else 0L
+    // Shared Bilibili danmaku loader with derivedStateOf isolation (prevents 15 Hz Cinema() root
+    // recomposition) + 18s ahead next-segment prefetch & 10s boundary tail retention.
+    val biliDanmakuPlan by
+        remember(a, a.t.source.kind) {
+            derivedStateOf {
+                if (a.t.source.kind == Kind.BILI) resolveDanmakuSegmentPlan(a.time) else (0L to null)
+            }
+        }
+    val biliDanmakuSeg = biliDanmakuPlan.first
+    val biliDanmakuPrefetchSeg = biliDanmakuPlan.second
     val needBiliDanmaku =
         a.t.source.kind == Kind.BILI && (a.p.dm || a.leftPanel == "弹幕流")
-    LaunchedEffect(needBiliDanmaku, a.t.item.id, a.t.item.version, biliDanmakuSeg) {
+    val danmakuSegCache = remember(a.t.item.id, a.t.item.version) { mutableMapOf<Long, List<Dan>>() }
+    LaunchedEffect(needBiliDanmaku, a.t.item.id, a.t.item.version, biliDanmakuSeg, biliDanmakuPrefetchSeg) {
         if (!needBiliDanmaku || biliDanmakuSeg <= 0L) return@LaunchedEffect
-        a.danmakuLoading = true
-        val loaded =
-            withContext(Dispatchers.IO) {
-                runCatching {
-                        val b =
-                            if (l.shelf.source.id == a.t.source.id) l.shelf.bili
-                            else Bili(a.t.source)
-                        b.comments(a.t.item, biliDanmakuSeg)
-                    }
-                    .getOrDefault(emptyList())
+        suspend fun fetchSegment(seg: Long): List<Dan> {
+            danmakuSegCache[seg]?.let { return it }
+            val loaded =
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                            val b =
+                                if (l.shelf.source.id == a.t.source.id) l.shelf.bili
+                                else Bili(a.t.source)
+                            b.comments(a.t.item, seg)
+                        }
+                        .getOrDefault(emptyList())
+                }
+            danmakuSegCache[seg] = loaded
+            return loaded
+        }
+        val needInitialFetch = !danmakuSegCache.containsKey(biliDanmakuSeg)
+        if (needInitialFetch && a.danmakuList.isEmpty()) a.danmakuLoading = true
+        val curList = fetchSegment(biliDanmakuSeg)
+        val prevTailList =
+            if (biliDanmakuSeg > 1L) danmakuSegCache[biliDanmakuSeg - 1L].orEmpty()
+            else emptyList()
+        val prevTailMinAt =
+            ((biliDanmakuSeg - 1L) * DANMAKU_SEGMENT_DURATION_MS - DANMAKU_BOUNDARY_RETAIN_TAIL_MS)
+                .coerceAtLeast(0L)
+        var merged =
+            if (prevTailList.isNotEmpty()) {
+                mergeDanmakuSegments(prevTailList, curList, retainPrimaryMinAtMs = prevTailMinAt)
+            } else {
+                curList
             }
-        a.danmakuList = loaded
+        a.danmakuList = merged
         a.danmakuLoading = false
+
+        // Prefetch seg + 1 ~18s before the 6-minute boundary and merge smoothly
+        if (biliDanmakuPrefetchSeg != null && biliDanmakuPrefetchSeg > biliDanmakuSeg) {
+            val nextList = fetchSegment(biliDanmakuPrefetchSeg)
+            if (nextList.isNotEmpty()) {
+                merged = mergeDanmakuSegments(merged, nextList)
+                a.danmakuList = merged
+            }
+        }
     }
     // Sync PICO OS 6 bottom CaptionBar / App Icon visibility cleanly with player controls & overlays
     val captionBarTargetVisible =
@@ -1807,8 +1988,21 @@ fun Cinema(l: Library, t: PlaybackTarget) {
         l.playerControlsVisible = captionBarTargetVisible
     }
     DisposableEffect(a) {
+        val shortcutToken = Any()
+        val seekGate = RepeatThrottleGate(120L)
+        val volumeGate = RepeatThrottleGate(90L)
+        KeyboardShortcutRegistry.register(shortcutToken, "Cinema") { input, textFocused ->
+            a.handleKeyboardShortcut(input, textFocused, seekGate, volumeGate)
+        }
         onDispose {
+            KeyboardShortcutRegistry.unregister(shortcutToken)
             l.playerControlsVisible = true
+        }
+    }
+    LaunchedEffect(a.shortcutHudSeq) {
+        if (a.shortcutHudText.isNotEmpty()) {
+            delay(1_200L)
+            a.shortcutHudText = ""
         }
     }
 
@@ -1819,6 +2013,7 @@ fun Cinema(l: Library, t: PlaybackTarget) {
                 l.target = null
             }
             a.error != "" -> a.error = ""
+            a.activePopover != BottomPopover.NONE -> a.activePopover = BottomPopover.NONE
             a.panel != "" -> a.panel = ""
             a.leftPanel != "" -> a.leftPanel = ""
             a.locked -> a.locked = false
@@ -1953,7 +2148,10 @@ fun Cinema(l: Library, t: PlaybackTarget) {
                 hasAtmos = a.hasActiveAtmos,
                 isMvc3d = a.isMvc3d,
             )
-        val toastReady = !a.loading && (a.started || a.w > 0 || a.time > 0L)
+        val toastReady by
+            remember(a) {
+                derivedStateOf { !a.loading && (a.started || a.w > 0 || a.time > 0L) }
+            }
         var lastShownToastSig by remember(a.t.key) { mutableStateOf("") }
         var showActivationToast by remember(a.t.key) { mutableStateOf(false) }
         var activeToastSpec by remember(a.t.key) { mutableStateOf<PlaybackActivationToast?>(null) }
@@ -1980,12 +2178,16 @@ fun Cinema(l: Library, t: PlaybackTarget) {
                 label = "cinemaActivationToastAlpha",
             )
 
-        // Intro / Credits skip micro-capsule from Emby / MKV chapter markers
+        // Intro / Credits skip micro-capsule from Emby / MKV chapter markers (derivedStateOf isolates a.time)
         val activeChapters = a.t.title?.chapters ?: a.t.item.chapters
-        val skipSeg =
-            if (a.error.isEmpty() && !a.loading && a.autoNextCountdownSec <= 0) {
-                detectActiveSkipSegment(a.time, a.duration, activeChapters)
-            } else null
+        val skipSeg by
+            remember(a, activeChapters) {
+                derivedStateOf {
+                    if (a.error.isEmpty() && !a.loading && a.autoNextCountdownSec <= 0) {
+                        detectActiveSkipSegment(a.time, a.duration, activeChapters)
+                    } else null
+                }
+            }
         var dismissedSkipId by remember(a.t.key) { mutableStateOf("") }
         val visibleSkipSeg = skipSeg?.takeIf { it.id != dismissedSkipId }
 
@@ -2051,6 +2253,12 @@ fun Cinema(l: Library, t: PlaybackTarget) {
         if (a.skip != 0L) {
             ObsidianSkipCapsule(
                 text = (if (a.skip > 0) "+" else "") + "${a.skip / 1000}s",
+                frosted = true,
+                modifier = Modifier.align(Alignment.Center).zOffset { 14.dp.toPx() },
+            )
+        } else if (a.shortcutHudText.isNotEmpty()) {
+            ObsidianSkipCapsule(
+                text = a.shortcutHudText,
                 frosted = true,
                 modifier = Modifier.align(Alignment.Center).zOffset { 14.dp.toPx() },
             )
@@ -2257,67 +2465,5 @@ fun Captions(
             }
         }
     }
-    val dmMode = DanmakuDisplayMode.fromPref(p.dmMode)
-    val showOverlayDanmaku =
-        p.dm && a.t.source.kind == Kind.BILI && dmMode != DanmakuDisplayMode.SIDEBAR
-    if (showOverlayDanmaku) {
-        val comments = a.danmakuList
-        val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
-        Canvas(
-            Modifier.fillMaxSize()
-                .clipToBounds()
-                .zOffset { (4f + p.depth).coerceAtLeast(1f).dp.toPx() }
-        ) {
-            val scrollLaneRightEdge = HashMap<Int, Float>()
-            val centeredLaneUsed = HashSet<Int>()
-            val minGapPx = 36f
-            comments.forEachIndexed { i, d ->
-                val f = (a.time - d.at) * p.speed / 8000f
-                if (f in 0f..1f) {
-                    val placement =
-                        computeDanmakuPlacement(
-                            videoW = size.width,
-                            videoH = size.height,
-                            mode = d.mode,
-                            danSize = d.size,
-                            index = i,
-                            progress = f,
-                            areaRatio = p.area,
-                            measureWidthAtFontPx = { fontPx ->
-                                paint.textSize = fontPx
-                                paint.measureText(d.text)
-                            },
-                            dmScale = p.dmScale,
-                        )
-                    val laneKey = (placement.topY / placement.laneHeight.coerceAtLeast(1f)).toInt()
-                    val isCentered = d.mode == 4 || d.mode == 5
-                    if (isCentered) {
-                        val key = if (d.mode == 4) -1 - laneKey else laneKey
-                        if (!centeredLaneUsed.add(key)) return@forEachIndexed
-                    } else {
-                        val prevRight = scrollLaneRightEdge[laneKey]
-                        if (prevRight != null && placement.x < prevRight + minGapPx) {
-                            return@forEachIndexed
-                        }
-                        scrollLaneRightEdge[laneKey] = placement.x + placement.measuredWidthPx
-                    }
-                    paint.textSize = placement.fontSizePx
-                    paint.color =
-                        android.graphics.Color.argb(
-                            (p.dmAlpha * 255).toInt().coerceIn(0, 255),
-                            ((d.color shr 16) and 255) * (p.dmDim * 255).toInt() / 255,
-                            ((d.color shr 8) and 255) * (p.dmDim * 255).toInt() / 255,
-                            (d.color and 255) * (p.dmDim * 255).toInt() / 255,
-                        )
-                    paint.setShadowLayer(3f, 1f, 1f, android.graphics.Color.BLACK)
-                    drawContext.canvas.nativeCanvas.drawText(
-                        d.text,
-                        placement.x,
-                        placement.baselineY,
-                        paint,
-                    )
-                }
-            }
-        }
-    }
+    BiliDanmakuOverlay(a = a)
 }

@@ -14,6 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -44,10 +47,22 @@ fun Field(
     secret: Boolean = false,
     imeAction: ImeAction = ImeAction.Default,
     onImeAction: (() -> Unit)? = null,
+    autoFocus: Boolean = false,
     change: (String) -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
     val group = remember { SpatialHoverEffectGroup.obtain() }
+    val focusToken = remember { Any() }
+    val focusRequester = remember { FocusRequester() }
+    DisposableEffect(focusToken) {
+        onDispose { KeyboardShortcutRegistry.setTextInputFocused(focusToken, false) }
+    }
+    LaunchedEffect(autoFocus) {
+        if (autoFocus) {
+            delay(60L)
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
     Box(
         Modifier.fillMaxWidth()
             .heightIn(min = 48.dp)
@@ -74,7 +89,16 @@ fun Field(
         BasicTextField(
             value = value,
             onValueChange = change,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            modifier =
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { focusState ->
+                        KeyboardShortcutRegistry.setTextInputFocused(
+                            focusToken,
+                            focusState.isFocused,
+                        )
+                    },
             singleLine = true,
             textStyle = TextStyle(color = PVColors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium),
             cursorBrush = SolidColor(PVColors.accent),
@@ -430,7 +454,7 @@ fun Dialogs(l: Library, local: () -> Unit) {
                                     }
                                     .getOrNull()
                                     ?.takeIf { it.isNotBlank() }
-                                    ?: "1.0.38"
+                                    ?: "1.0.39"
                             }
                         // Quick Tools (frameless hairline rows)
                         ObsidianSectionHeader("快捷工具")
@@ -695,6 +719,7 @@ fun Dialogs(l: Library, local: () -> Unit) {
                             secret = false,
                             imeAction = if (isSearch) ImeAction.Search else ImeAction.Go,
                             onImeAction = { submitNow(input) },
+                            autoFocus = true,
                         ) {
                             input = it
                         }

@@ -54,7 +54,7 @@ import dev.njzy.purevideo.player.formatVideoResolutionBadge
 import dev.njzy.purevideo.player.tracks
 import java.util.Locale
 
-private enum class BottomPopover {
+internal enum class BottomPopover {
     NONE,
     VOLUME,
     SPEED,
@@ -99,7 +99,7 @@ private fun formatSpeedLabel(spd: Float): String =
 fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
     val barWidth = (windowWidth - 80.dp).coerceIn(600.dp, 696.dp)
     val hasChapters = a.t.title != null || a.t.item.chapters.isNotEmpty()
-    var activePopover by remember { mutableStateOf(BottomPopover.NONE) }
+    val activePopover = a.activePopover
     var rememberedDim by remember {
         mutableFloatStateOf(if (a.p.envDim > 0.05f) a.p.envDim else 0.60f)
     }
@@ -115,8 +115,8 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
         )
 
     fun togglePopover(target: BottomPopover) {
-        val next = if (activePopover == target) BottomPopover.NONE else target
-        activePopover = next
+        val next = if (a.activePopover == target) BottomPopover.NONE else target
+        a.activePopover = next
         if (next == BottomPopover.VOLUME) a.syncVolumeFromSystem(force = true)
         a.touch()
     }
@@ -131,13 +131,14 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
 
     DisposableEffect(Unit) {
         onDispose {
+            a.activePopover = BottomPopover.NONE
             a.volumePopoverOpen = false
             a.hasBottomPopoverOpen = false
         }
     }
 
     LaunchedEffect(a.locked, a.visible, a.panel) {
-        if (a.locked || !a.visible || a.panel.isNotEmpty()) activePopover = BottomPopover.NONE
+        if (a.locked || !a.visible || a.panel.isNotEmpty()) a.activePopover = BottomPopover.NONE
     }
 
     var tapPreviewMs by remember { mutableStateOf<Long?>(null) }
@@ -171,6 +172,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
         cornerRadius = if (a.locked) 24.dp else 26.dp,
         enableMaterialBackground = a.locked,
     ) {
+        AttachKeyboardShortcutWindowBridge()
         if (a.locked) {
             Box(Modifier.obsidianAugment(24.dp).padding(5.dp)) {
                 Pill("解锁控制", icons.LockOpen, compact = true) {
@@ -250,7 +252,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                 Modifier.height(18.dp)
                                     .spatialHoverEffectGroup(qGroup)
                                     .silentClick("切换画质 $resTag") {
-                                        activePopover = BottomPopover.NONE
+                                        a.activePopover = BottomPopover.NONE
                                         a.panel("画质")
                                     },
                                 contentAlignment = Alignment.Center,
@@ -456,7 +458,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                 active = a.leftPanel.isNotEmpty(),
                                 subtle = a.leftPanel.isEmpty(),
                             ) {
-                                activePopover = BottomPopover.NONE
+                                a.activePopover = BottomPopover.NONE
                                 a.leftWing(if (a.leftPanel.isEmpty()) "弹幕流" else "")
                             }
                             GlassIconButton(
@@ -467,7 +469,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                 active = a.panel == "评论",
                                 subtle = a.panel != "评论",
                             ) {
-                                activePopover = BottomPopover.NONE
+                                a.activePopover = BottomPopover.NONE
                                 a.panel("评论")
                             }
                             GlassIconButton(
@@ -498,7 +500,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                 active = a.panel == "字幕",
                                 subtle = a.panel != "字幕",
                             ) {
-                                activePopover = BottomPopover.NONE
+                                a.activePopover = BottomPopover.NONE
                                 a.panel("字幕")
                             }
                             GlassIconButton(
@@ -509,7 +511,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                 active = a.panel == "音轨",
                                 subtle = a.panel != "音轨",
                             ) {
-                                activePopover = BottomPopover.NONE
+                                a.activePopover = BottomPopover.NONE
                                 a.panel("音轨")
                             }
                             if (
@@ -524,7 +526,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                     active = a.leftPanel == "选集",
                                     subtle = a.leftPanel != "选集",
                                 ) {
-                                    activePopover = BottomPopover.NONE
+                                    a.activePopover = BottomPopover.NONE
                                     a.leftWing("选集")
                                 }
                             } else if (hasChapters) {
@@ -536,7 +538,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                     active = a.panel == "章节",
                                     subtle = a.panel != "章节",
                                 ) {
-                                    activePopover = BottomPopover.NONE
+                                    a.activePopover = BottomPopover.NONE
                                     a.panel("章节")
                                 }
                             }
@@ -647,7 +649,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                             iconSize = 18.dp,
                             subtle = true,
                         ) {
-                            activePopover = BottomPopover.NONE
+                            a.activePopover = BottomPopover.NONE
                             a.locked = true
                             a.panel = ""
                         }
@@ -659,7 +661,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                             active = a.panel.isNotEmpty(),
                             subtle = a.panel.isEmpty(),
                         ) {
-                            activePopover = BottomPopover.NONE
+                            a.activePopover = BottomPopover.NONE
                             a.panel(if (a.panel.isEmpty()) "银幕" else "")
                         }
                     }
@@ -701,6 +703,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                     cornerRadius = 26.dp,
                     enableMaterialBackground = true,
                 ) {
+                    AttachKeyboardShortcutWindowBridge()
                     Row(
                         Modifier.width(348.dp)
                             .height(58.dp)
@@ -770,6 +773,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                     cornerRadius = 22.dp,
                     enableMaterialBackground = true,
                 ) {
+                    AttachKeyboardShortcutWindowBridge()
                     Row(
                         Modifier.width(348.dp)
                             .height(52.dp)
@@ -844,6 +848,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                     cornerRadius = 24.dp,
                     enableMaterialBackground = true,
                 ) {
+                    AttachKeyboardShortcutWindowBridge()
                     Column(
                         Modifier.width(348.dp)
                             .obsidianAugment(24.dp)
@@ -1037,6 +1042,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
         cornerRadius = 26.dp,
         enableMaterialBackground = true,
     ) {
+        AttachKeyboardShortcutWindowBridge()
         Column(
             Modifier.width(338.dp)
                 .height(offsets.sidePanelHeight.dp)

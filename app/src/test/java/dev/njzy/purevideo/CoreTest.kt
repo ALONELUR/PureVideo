@@ -150,6 +150,38 @@ import dev.njzy.purevideo.ui.resolveUnmuteVolumeStep
 import dev.njzy.purevideo.ui.serializeSearchHistoryPref
 import dev.njzy.purevideo.ui.shouldAcceptScreenTap
 import dev.njzy.purevideo.ui.shouldTriggerAutoLoadMore
+import dev.njzy.purevideo.ui.BrowseEscapeStep
+import dev.njzy.purevideo.ui.BrowseShortcutAction
+import dev.njzy.purevideo.ui.BrowseShortcutContext
+import dev.njzy.purevideo.ui.BROWSE_LINE_SCROLL_PX
+import dev.njzy.purevideo.ui.DANMAKU_SEGMENT_DURATION_MS
+import dev.njzy.purevideo.ui.DanmakuPlayheadClock
+import dev.njzy.purevideo.ui.DanmakuScheduler
+import dev.njzy.purevideo.ui.DanmakuStreamWindowSignature
+import dev.njzy.purevideo.ui.KeyboardShortcutDispatcher
+import dev.njzy.purevideo.ui.PLAYER_SHORTCUT_SEEK_SHIFT_STEP_MS
+import dev.njzy.purevideo.ui.PLAYER_SHORTCUT_SEEK_STEP_MS
+import dev.njzy.purevideo.ui.PlayerEscapeStep
+import dev.njzy.purevideo.ui.PlayerShortcutAction
+import dev.njzy.purevideo.ui.PlayerShortcutContext
+import dev.njzy.purevideo.ui.RepeatThrottleGate
+import dev.njzy.purevideo.ui.ShortcutDispatchOutcome
+import dev.njzy.purevideo.ui.ShortcutKeyCodes
+import dev.njzy.purevideo.ui.ShortcutKeyInput
+import dev.njzy.purevideo.ui.buildAllBrowseNavTabs
+import dev.njzy.purevideo.ui.computeBrowseScrollDeltaPx
+import dev.njzy.purevideo.ui.computeDanmakuStreamWindowSignature
+import dev.njzy.purevideo.ui.formatShortcutSpeedLabel
+import dev.njzy.purevideo.ui.isTextInputSheet
+import dev.njzy.purevideo.ui.mapBrowseShortcut
+import dev.njzy.purevideo.ui.mapPlayerShortcut
+import dev.njzy.purevideo.ui.mergeDanmakuSegments
+import dev.njzy.purevideo.ui.resolveBrowseEscapeStep
+import dev.njzy.purevideo.ui.resolveDanmakuSegmentPlan
+import dev.njzy.purevideo.ui.resolvePlayerEscapeStep
+import dev.njzy.purevideo.ui.stepClampedIndex
+import dev.njzy.purevideo.ui.stepNavTabIndex
+import dev.njzy.purevideo.ui.stepPlaybackSpeed
 import dev.njzy.purevideo.ui.systemVolumeStepToFraction
 import java.net.ServerSocket
 import org.json.JSONObject
@@ -6076,5 +6108,561 @@ class CoreTest {
         tracker.reset(seedSourceW = 1280, seedSourceH = 720)
         assertEquals("720P", tracker.resolutionBadge(biliShortLabel = "720P"))
         assertEquals("1280 × 720 · SDR · BT.709", tracker.sourceInfo("SDR · BT.709"))
+    }
+
+    @Test
+    fun playerKeyboardShortcutsFullMatrixAndEscapeLayering() {
+        fun down(
+            code: Int,
+            repeat: Int = 0,
+            shift: Boolean = false,
+            ctrl: Boolean = false,
+            meta: Boolean = false,
+            alt: Boolean = false,
+        ) =
+            ShortcutKeyInput(
+                keyCode = code,
+                isActionDown = true,
+                repeatCount = repeat,
+                shiftPressed = shift,
+                ctrlPressed = ctrl,
+                metaPressed = meta,
+                altPressed = alt,
+            )
+
+        // 1. Play / Pause variants (ignore repeatCount > 0 and ignore ACTION_UP)
+        for (code in listOf(
+            ShortcutKeyCodes.SPACE,
+            ShortcutKeyCodes.ENTER,
+            ShortcutKeyCodes.NUMPAD_ENTER,
+            ShortcutKeyCodes.DPAD_CENTER,
+            ShortcutKeyCodes.MEDIA_PLAY_PAUSE,
+        )) {
+            assertEquals(PlayerShortcutAction.TogglePlayPause, mapPlayerShortcut(down(code)))
+            assertNull(mapPlayerShortcut(down(code, repeat = 1)))
+            assertNull(mapPlayerShortcut(ShortcutKeyInput(code, isActionDown = false)))
+        }
+        assertEquals(PlayerShortcutAction.Play, mapPlayerShortcut(down(ShortcutKeyCodes.MEDIA_PLAY)))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.MEDIA_PLAY, repeat = 1)))
+        assertEquals(PlayerShortcutAction.Pause, mapPlayerShortcut(down(ShortcutKeyCodes.MEDIA_PAUSE)))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.MEDIA_PAUSE, repeat = 2)))
+
+        // 2. Seek ±10s default, ±30s with Shift, continuous repeats permitted
+        assertEquals(
+            PlayerShortcutAction.SeekRelative(-PLAYER_SHORTCUT_SEEK_STEP_MS),
+            mapPlayerShortcut(down(ShortcutKeyCodes.DPAD_LEFT)),
+        )
+        assertEquals(
+            PlayerShortcutAction.SeekRelative(PLAYER_SHORTCUT_SEEK_STEP_MS),
+            mapPlayerShortcut(down(ShortcutKeyCodes.DPAD_RIGHT)),
+        )
+        assertEquals(
+            PlayerShortcutAction.SeekRelative(-PLAYER_SHORTCUT_SEEK_SHIFT_STEP_MS),
+            mapPlayerShortcut(down(ShortcutKeyCodes.DPAD_LEFT, shift = true)),
+        )
+        assertEquals(
+            PlayerShortcutAction.SeekRelative(PLAYER_SHORTCUT_SEEK_SHIFT_STEP_MS),
+            mapPlayerShortcut(down(ShortcutKeyCodes.DPAD_RIGHT, shift = true)),
+        )
+        assertEquals(
+            PlayerShortcutAction.SeekRelative(-PLAYER_SHORTCUT_SEEK_STEP_MS),
+            mapPlayerShortcut(down(ShortcutKeyCodes.MEDIA_REWIND, repeat = 3)),
+        )
+        assertEquals(
+            PlayerShortcutAction.SeekRelative(PLAYER_SHORTCUT_SEEK_SHIFT_STEP_MS),
+            mapPlayerShortcut(down(ShortcutKeyCodes.MEDIA_FAST_FORWARD, repeat = 2, shift = true)),
+        )
+
+        // 3. System volume step + Mute toggle (with unmute step memory)
+        assertEquals(
+            PlayerShortcutAction.VolumeStep(+1),
+            mapPlayerShortcut(down(ShortcutKeyCodes.DPAD_UP, repeat = 2)),
+        )
+        assertEquals(
+            PlayerShortcutAction.VolumeStep(-1),
+            mapPlayerShortcut(down(ShortcutKeyCodes.DPAD_DOWN, repeat = 1)),
+        )
+        assertEquals(PlayerShortcutAction.ToggleMute, mapPlayerShortcut(down(ShortcutKeyCodes.M)))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.M, repeat = 1)))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.M, ctrl = true)))
+        // Verify unmute memory helper restores prior non-zero volume step cleanly
+        val savedStepBeforeMute = 11
+        assertEquals(0, computeEffectiveVolumeStep(savedStepBeforeMute, isMuted = true, minStep = 0, maxStep = 15))
+        assertEquals(11, resolveUnmuteVolumeStep(savedStepBeforeMute, maxStep = 15, minStep = 0))
+
+        // 4. Playback speed presets stepping & lower/upper bounds ([ / ])
+        assertEquals(PlayerShortcutAction.SpeedStep(-1), mapPlayerShortcut(down(ShortcutKeyCodes.LEFT_BRACKET)))
+        assertEquals(PlayerShortcutAction.SpeedStep(+1), mapPlayerShortcut(down(ShortcutKeyCodes.RIGHT_BRACKET)))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.LEFT_BRACKET, repeat = 1)))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.RIGHT_BRACKET, shift = true)))
+        assertEquals(0.75f, stepPlaybackSpeed(1.0f, -1), 1e-4f)
+        assertEquals(0.75f, stepPlaybackSpeed(0.75f, -1), 1e-4f)
+        assertEquals(1.25f, stepPlaybackSpeed(1.0f, +1), 1e-4f)
+        assertEquals(1.5f, stepPlaybackSpeed(1.25f, +1), 1e-4f)
+        assertEquals(2.0f, stepPlaybackSpeed(1.5f, +1), 1e-4f)
+        assertEquals(2.0f, stepPlaybackSpeed(2.0f, +1), 1e-4f)
+        assertEquals("1.0×", formatShortcutSpeedLabel(1.0f))
+        assertEquals("1.25×", formatShortcutSpeedLabel(1.25f))
+        assertEquals("2.0×", formatShortcutSpeedLabel(2.0f))
+
+        // 5. Previous / Next episode (P / N / media prev/next)
+        assertEquals(PlayerShortcutAction.PreviousEpisode, mapPlayerShortcut(down(ShortcutKeyCodes.P)))
+        assertEquals(PlayerShortcutAction.PreviousEpisode, mapPlayerShortcut(down(ShortcutKeyCodes.MEDIA_PREVIOUS)))
+        assertEquals(PlayerShortcutAction.NextEpisode, mapPlayerShortcut(down(ShortcutKeyCodes.N)))
+        assertEquals(PlayerShortcutAction.NextEpisode, mapPlayerShortcut(down(ShortcutKeyCodes.MEDIA_NEXT)))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.N, repeat = 1)))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.P, meta = true)))
+
+        // 6. Layered Escape resolution: Error -> BottomPopover -> RightPanel -> LeftPanel -> Lock -> Retry -> Exit
+        assertEquals(PlayerShortcutAction.Escape, mapPlayerShortcut(down(ShortcutKeyCodes.ESCAPE)))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.ESCAPE, repeat = 1)))
+        assertEquals(
+            PlayerEscapeStep.DISMISS_ERROR,
+            resolvePlayerEscapeStep(
+                PlayerShortcutContext(
+                    hasErrorDialog = true,
+                    hasBottomPopover = true,
+                    hasRightPanel = true,
+                    hasLeftPanel = true,
+                    isLocked = true,
+                )
+            ),
+        )
+        assertEquals(
+            PlayerEscapeStep.CLOSE_BOTTOM_POPOVER,
+            resolvePlayerEscapeStep(
+                PlayerShortcutContext(
+                    hasBottomPopover = true,
+                    hasRightPanel = true,
+                    hasLeftPanel = true,
+                )
+            ),
+        )
+        assertEquals(
+            PlayerEscapeStep.CLOSE_RIGHT_PANEL,
+            resolvePlayerEscapeStep(PlayerShortcutContext(hasRightPanel = true, hasLeftPanel = true)),
+        )
+        assertEquals(
+            PlayerEscapeStep.CLOSE_LEFT_PANEL,
+            resolvePlayerEscapeStep(PlayerShortcutContext(hasLeftPanel = true, isLocked = true)),
+        )
+        assertEquals(
+            PlayerEscapeStep.UNLOCK_CONTROLS,
+            resolvePlayerEscapeStep(PlayerShortcutContext(isLocked = true)),
+        )
+        assertEquals(
+            PlayerEscapeStep.CANCEL_RETRY_AND_EXIT,
+            resolvePlayerEscapeStep(PlayerShortcutContext(isRetrying = true)),
+        )
+        assertEquals(
+            PlayerEscapeStep.EXIT_PLAYER,
+            resolvePlayerEscapeStep(PlayerShortcutContext()),
+        )
+
+        // 7. Text input focus guard in player: blocks every key except Escape
+        val typingCtx = PlayerShortcutContext(isTextInputFocused = true)
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.SPACE), typingCtx))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.DPAD_LEFT), typingCtx))
+        assertNull(mapPlayerShortcut(down(ShortcutKeyCodes.M), typingCtx))
+        assertEquals(PlayerShortcutAction.Escape, mapPlayerShortcut(down(ShortcutKeyCodes.ESCAPE), typingCtx))
+    }
+
+    @Test
+    fun browseKeyboardShortcutsAndInputFocusIsolation() {
+        fun down(
+            code: Int,
+            repeat: Int = 0,
+            shift: Boolean = false,
+            ctrl: Boolean = false,
+            meta: Boolean = false,
+            alt: Boolean = false,
+        ) =
+            ShortcutKeyInput(
+                keyCode = code,
+                isActionDown = true,
+                repeatCount = repeat,
+                shiftPressed = shift,
+                ctrlPressed = ctrl,
+                metaPressed = meta,
+                altPressed = alt,
+            )
+
+        val homeCtx =
+            BrowseShortcutContext(
+                isDetail = false,
+                hasHero = true,
+                heroCount = 5,
+                supportsSearch = true,
+                supportsRefresh = true,
+                navTabCount = 6,
+                canNavigateBack = false,
+            )
+
+        // 1. Smooth scrolling (↑/↓ & PageUp/PageDown) with continuous repeats allowed
+        assertEquals(BrowseShortcutAction.ScrollUp, mapBrowseShortcut(down(ShortcutKeyCodes.DPAD_UP), homeCtx))
+        assertEquals(
+            BrowseShortcutAction.ScrollDown,
+            mapBrowseShortcut(down(ShortcutKeyCodes.DPAD_DOWN, repeat = 2), homeCtx),
+        )
+        assertEquals(BrowseShortcutAction.PageUp, mapBrowseShortcut(down(ShortcutKeyCodes.PAGE_UP), homeCtx))
+        assertEquals(
+            BrowseShortcutAction.PageDown,
+            mapBrowseShortcut(down(ShortcutKeyCodes.PAGE_DOWN, repeat = 1), homeCtx),
+        )
+        assertEquals(-BROWSE_LINE_SCROLL_PX, computeBrowseScrollDeltaPx(BrowseShortcutAction.ScrollUp, 900), 1e-3f)
+        assertEquals(BROWSE_LINE_SCROLL_PX, computeBrowseScrollDeltaPx(BrowseShortcutAction.ScrollDown, 900), 1e-3f)
+        assertEquals(-765f, computeBrowseScrollDeltaPx(BrowseShortcutAction.PageUp, 900), 1e-3f)
+        assertEquals(765f, computeBrowseScrollDeltaPx(BrowseShortcutAction.PageDown, 900), 1e-3f)
+        assertEquals(520f, computeBrowseScrollDeltaPx(BrowseShortcutAction.PageDown, 400), 1e-3f)
+
+        // 2. Hero carousel ←/→ on Home, season/version ←/→ on Detail, safe no-op otherwise
+        assertEquals(BrowseShortcutAction.SwitchLeft, mapBrowseShortcut(down(ShortcutKeyCodes.DPAD_LEFT), homeCtx))
+        assertEquals(BrowseShortcutAction.SwitchRight, mapBrowseShortcut(down(ShortcutKeyCodes.DPAD_RIGHT), homeCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.DPAD_RIGHT, repeat = 1), homeCtx))
+        val gridCtx = homeCtx.copy(hasHero = false, heroCount = 0)
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.DPAD_LEFT), gridCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.DPAD_RIGHT), gridCtx))
+        val detailSeasonCtx =
+            BrowseShortcutContext(
+                isDetail = true,
+                hasHero = true,
+                detailHasSwitchableSeasons = true,
+                supportsSearch = true,
+                navTabCount = 5,
+                canNavigateBack = true,
+            )
+        assertEquals(BrowseShortcutAction.SwitchRight, mapBrowseShortcut(down(ShortcutKeyCodes.DPAD_RIGHT), detailSeasonCtx))
+        assertEquals(1, stepClampedIndex(0, +1, 3))
+        assertEquals(0, stepClampedIndex(0, -1, 3))
+        assertEquals(2, stepClampedIndex(2, +1, 3))
+
+        // 3. Top nav tabs [ / ] (including >5 overflow libraries)
+        assertEquals(BrowseShortcutAction.PrevNavTab, mapBrowseShortcut(down(ShortcutKeyCodes.LEFT_BRACKET), homeCtx))
+        assertEquals(BrowseShortcutAction.NextNavTab, mapBrowseShortcut(down(ShortcutKeyCodes.RIGHT_BRACKET), homeCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.LEFT_BRACKET, repeat = 1), homeCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.RIGHT_BRACKET, shift = true), homeCtx))
+        val embySrc = SourceInstance(Kind.EMBY, "Emby", id = "e1")
+        val navNodes =
+            listOf(
+                NavigationNode("m", "电影"),
+                NavigationNode("t", "电视"),
+                NavigationNode("a", "动画"),
+                NavigationNode("c", "合集"),
+                NavigationNode("d", "纪录片"),
+                NavigationNode("k", "4K"),
+            )
+        val allTabs = buildAllBrowseNavTabs(embySrc, navNodes)
+        assertEquals(8, allTabs.size) // 首页 + 6 libraries + 收藏
+        assertEquals("home", allTabs.first().id)
+        assertEquals("fav", allTabs.last().id)
+        assertEquals(1, stepNavTabIndex(0, +1, allTabs.size))
+        assertEquals(7, stepNavTabIndex(0, -1, allTabs.size))
+        assertEquals(0, stepNavTabIndex(-1, +1, allTabs.size))
+
+        // 4. Quick play Enter / Space on Home Hero and Detail, safe no-op on Hero-less grid
+        assertEquals(BrowseShortcutAction.QuickPlay, mapBrowseShortcut(down(ShortcutKeyCodes.ENTER), homeCtx))
+        assertEquals(BrowseShortcutAction.QuickPlay, mapBrowseShortcut(down(ShortcutKeyCodes.NUMPAD_ENTER), detailSeasonCtx))
+        assertEquals(BrowseShortcutAction.QuickPlay, mapBrowseShortcut(down(ShortcutKeyCodes.SPACE), detailSeasonCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.SPACE, repeat = 1), detailSeasonCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.ENTER), gridCtx))
+
+        // 5. Search shortcuts: / , Ctrl+K, Meta+K, Ctrl+F, Meta+F (gated by supportsSearch)
+        assertEquals(BrowseShortcutAction.OpenSearch, mapBrowseShortcut(down(ShortcutKeyCodes.SLASH), homeCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.SLASH, shift = true), homeCtx))
+        assertEquals(BrowseShortcutAction.OpenSearch, mapBrowseShortcut(down(ShortcutKeyCodes.K, ctrl = true), homeCtx))
+        assertEquals(BrowseShortcutAction.OpenSearch, mapBrowseShortcut(down(ShortcutKeyCodes.K, meta = true), homeCtx))
+        assertEquals(BrowseShortcutAction.OpenSearch, mapBrowseShortcut(down(ShortcutKeyCodes.F, ctrl = true), homeCtx))
+        assertEquals(BrowseShortcutAction.OpenSearch, mapBrowseShortcut(down(ShortcutKeyCodes.F, meta = true), homeCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.K), homeCtx))
+        val offlineCtx = homeCtx.copy(supportsSearch = false, supportsRefresh = false, navTabCount = 1)
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.SLASH), offlineCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.K, ctrl = true), offlineCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.R), offlineCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.LEFT_BRACKET), offlineCtx))
+
+        // 6. Refresh R / F5
+        assertEquals(BrowseShortcutAction.Refresh, mapBrowseShortcut(down(ShortcutKeyCodes.R), homeCtx))
+        assertEquals(BrowseShortcutAction.Refresh, mapBrowseShortcut(down(ShortcutKeyCodes.F5), homeCtx))
+        assertNull(mapBrowseShortcut(down(ShortcutKeyCodes.R, repeat = 1), homeCtx))
+
+        // 7. Layered Escape priority: SeasonSheet -> NavOverflow -> Dialog -> Detail/Back -> Root no-op
+        assertEquals(
+            BrowseEscapeStep.CLOSE_SEASON_DOWNLOAD_SHEET,
+            resolveBrowseEscapeStep(
+                detailSeasonCtx.copy(
+                    hasSeasonDownloadSheetOpen = true,
+                    hasNavOverflowOpen = true,
+                    openSheet = "搜索",
+                )
+            ),
+        )
+        assertEquals(
+            BrowseEscapeStep.CLOSE_NAV_OVERFLOW,
+            resolveBrowseEscapeStep(detailSeasonCtx.copy(hasNavOverflowOpen = true, openSheet = "设置")),
+        )
+        assertEquals(
+            BrowseEscapeStep.CLOSE_DIALOG,
+            resolveBrowseEscapeStep(detailSeasonCtx.copy(openSheet = "搜索")),
+        )
+        assertEquals(
+            BrowseEscapeStep.NAVIGATE_BACK,
+            resolveBrowseEscapeStep(detailSeasonCtx),
+        )
+        assertNull(resolveBrowseEscapeStep(homeCtx))
+
+        // 8. IRONCLAD Input Focus & Modal Sheet Isolation: typing/space/arrows/slash/R NEVER intercepted!
+        assertTrue(isTextInputSheet("搜索"))
+        assertTrue(isTextInputSheet("Emby"))
+        assertTrue(isTextInputSheet("SMB"))
+        assertFalse(isTextInputSheet("设置"))
+        val typingContexts =
+            listOf(
+                homeCtx.copy(isTextInputFocused = true),
+                homeCtx.copy(openSheet = "搜索", isTextInputFocused = true),
+                homeCtx.copy(openSheet = "搜索", isTextInputFocused = false),
+                homeCtx.copy(openSheet = "Emby"),
+                homeCtx.copy(openSheet = "SMB"),
+                homeCtx.copy(openSheet = "设置"),
+            )
+        for (blockedCtx in typingContexts) {
+            for (input in listOf(
+                down(ShortcutKeyCodes.SPACE),
+                down(ShortcutKeyCodes.ENTER),
+                down(ShortcutKeyCodes.DPAD_UP),
+                down(ShortcutKeyCodes.DPAD_DOWN),
+                down(ShortcutKeyCodes.DPAD_LEFT),
+                down(ShortcutKeyCodes.DPAD_RIGHT),
+                down(ShortcutKeyCodes.SLASH),
+                down(ShortcutKeyCodes.R),
+                down(ShortcutKeyCodes.LEFT_BRACKET),
+                down(ShortcutKeyCodes.RIGHT_BRACKET),
+                down(ShortcutKeyCodes.K, ctrl = true),
+            )) {
+                assertNull("Expected key ${input.keyCode} NOT intercepted when ctx=$blockedCtx", mapBrowseShortcut(input, blockedCtx))
+            }
+        }
+        // Escape STILL works to close open Search / Settings / Form dialogs even while typing
+        assertEquals(
+            BrowseShortcutAction.Escape(BrowseEscapeStep.CLOSE_DIALOG),
+            mapBrowseShortcut(down(ShortcutKeyCodes.ESCAPE), homeCtx.copy(openSheet = "搜索", isTextInputFocused = true)),
+        )
+    }
+
+    @Test
+    fun keyboardShortcutDispatcherLifoScopeAndThrottleGate() {
+        val dispatcher = KeyboardShortcutDispatcher()
+        val browseToken = Any()
+        val cinemaToken = Any()
+        val fired = mutableListOf<String>()
+
+        dispatcher.register(browseToken, "Browse") { input, textFocused ->
+            if (textFocused && input.keyCode != ShortcutKeyCodes.ESCAPE) {
+                ShortcutDispatchOutcome.PASS_THROUGH
+            } else if (input.keyCode == ShortcutKeyCodes.SPACE) {
+                if (input.repeatCount > 0) ShortcutDispatchOutcome.IGNORED_REPEAT
+                else {
+                    fired.add("browse:space")
+                    ShortcutDispatchOutcome.CONSUMED
+                }
+            } else {
+                ShortcutDispatchOutcome.PASS_THROUGH
+            }
+        }
+        assertEquals("Browse", dispatcher.activeScopeName)
+
+        // Initial Space DOWN fires once, held repeat is swallowed without re-firing, matching UP is swallowed
+        assertTrue(dispatcher.dispatch(ShortcutKeyInput(ShortcutKeyCodes.SPACE, isActionDown = true, repeatCount = 0)))
+        assertTrue(dispatcher.dispatch(ShortcutKeyInput(ShortcutKeyCodes.SPACE, isActionDown = true, repeatCount = 1)))
+        assertTrue(dispatcher.dispatch(ShortcutKeyInput(ShortcutKeyCodes.SPACE, isActionDown = false)))
+        assertFalse(dispatcher.dispatch(ShortcutKeyInput(ShortcutKeyCodes.SPACE, isActionDown = false)))
+        assertEquals(listOf("browse:space"), fired)
+
+        // Mounting Cinema takes foreground precedence; returning to Browse restores Browse cleanly
+        dispatcher.register(cinemaToken, "Cinema") { input, _ ->
+            if (input.keyCode == ShortcutKeyCodes.SPACE && input.repeatCount == 0) {
+                fired.add("cinema:space")
+                ShortcutDispatchOutcome.CONSUMED
+            } else {
+                ShortcutDispatchOutcome.PASS_THROUGH
+            }
+        }
+        assertEquals("Cinema", dispatcher.activeScopeName)
+        assertTrue(dispatcher.dispatch(ShortcutKeyInput(ShortcutKeyCodes.SPACE, isActionDown = true)))
+        assertTrue(dispatcher.dispatch(ShortcutKeyInput(ShortcutKeyCodes.SPACE, isActionDown = false)))
+        assertEquals(listOf("browse:space", "cinema:space"), fired)
+
+        dispatcher.unregister(cinemaToken)
+        assertEquals("Browse", dispatcher.activeScopeName)
+
+        // Multi-field focus token safety: switching focus Field A -> Field B keeps focus true regardless of order
+        val fieldA = Any()
+        val fieldB = Any()
+        dispatcher.setTextInputFocused(fieldA, true)
+        dispatcher.setTextInputFocused(fieldB, true)
+        dispatcher.setTextInputFocused(fieldA, false)
+        assertTrue(dispatcher.isTextInputFocused)
+        assertFalse(dispatcher.dispatch(ShortcutKeyInput(ShortcutKeyCodes.SPACE, isActionDown = true)))
+        dispatcher.setTextInputFocused(fieldB, false)
+        assertFalse(dispatcher.isTextInputFocused)
+        assertTrue(dispatcher.dispatch(ShortcutKeyInput(ShortcutKeyCodes.SPACE, isActionDown = true)))
+
+        // Multi-window focus guard: when PureVideo window loses OS window focus (hasWindowFocus = false),
+        // NEVER intercept any key (Space, Enter, arrows, Esc, etc.) so adjacent spatial apps stay isolated.
+        val countBeforeUnfocused = fired.size
+        for (code in listOf(
+            ShortcutKeyCodes.SPACE,
+            ShortcutKeyCodes.ENTER,
+            ShortcutKeyCodes.DPAD_LEFT,
+            ShortcutKeyCodes.DPAD_UP,
+            ShortcutKeyCodes.ESCAPE,
+            ShortcutKeyCodes.SLASH,
+        )) {
+            assertFalse(
+                dispatcher.dispatch(
+                    input = ShortcutKeyInput(code, isActionDown = true),
+                    hostTextEditorFocused = false,
+                    hasWindowFocus = false,
+                )
+            )
+        }
+        assertEquals(countBeforeUnfocused, fired.size)
+
+        // RepeatThrottleGate: immediate initial tap, throttled repeats
+        val gate = RepeatThrottleGate(120L)
+        assertTrue(gate.shouldAccept(repeatCount = 0, nowMs = 1000L))
+        assertFalse(gate.shouldAccept(repeatCount = 1, nowMs = 1050L))
+        assertTrue(gate.shouldAccept(repeatCount = 2, nowMs = 1120L))
+        assertFalse(gate.shouldAccept(repeatCount = 3, nowMs = 1200L))
+        assertTrue(gate.shouldAccept(repeatCount = 0, nowMs = 1210L)) // fresh tap always accepted immediately
+    }
+
+    @Test
+    fun danmakuPlayheadClockVsyncInterpolationAndLocking() {
+        val clock = DanmakuPlayheadClock(hardSnapThresholdMs = 160.0)
+        val nsPerMs = 1_000_000L
+
+        // 1. Playing at 1.0x smoothly interpolates across 90 Hz (~11.11ms) frames without stepping
+        clock.syncAnchor(reportedPosMs = 10_000L, monoNs = 1_000L * nsPerMs, isPlaying = true, playbackSpeed = 1.0f)
+        assertEquals(10_000.0, clock.currentPositionMs(1_000L * nsPerMs), 0.01)
+        assertEquals(10_011.11, clock.currentPositionMs(1_000L * nsPerMs + 11_110_000L), 0.05)
+        assertEquals(10_050.0, clock.currentPositionMs(1_050L * nsPerMs), 0.01)
+
+        // 2. Playback speed 1.5x multiplies elapsed monotonic time accurately
+        clock.syncAnchor(reportedPosMs = 10_050L, monoNs = 1_050L * nsPerMs, isPlaying = true, playbackSpeed = 1.5f)
+        assertEquals(10_200.0, clock.currentPositionMs(1_150L * nsPerMs), 0.05)
+
+        // 3. Pause freezes playhead strictly at anchor position
+        clock.syncAnchor(reportedPosMs = 10_200L, monoNs = 1_150L * nsPerMs, isPlaying = false, playbackSpeed = 1.5f)
+        assertFalse(clock.isPlaying)
+        assertEquals(10_200.0, clock.currentPositionMs(5_000L * nsPerMs), 0.01)
+
+        // 4. Resume + minor drift (40ms) gently PLL-nudges instead of hard-jumping; large seek (>160ms) snaps immediately
+        clock.syncAnchor(reportedPosMs = 10_200L, monoNs = 5_000L * nsPerMs, isPlaying = true, playbackSpeed = 1.0f)
+        assertEquals(10_300.0, clock.currentPositionMs(5_100L * nsPerMs), 0.01)
+        // Minor drift +40ms -> nudged by 25% (+10ms) to 10_310ms
+        clock.syncAnchor(reportedPosMs = 10_340L, monoNs = 5_100L * nsPerMs, isPlaying = true, playbackSpeed = 1.0f)
+        assertEquals(10_310.0, clock.currentPositionMs(5_100L * nsPerMs), 0.5)
+        // Seek forward to 45_000ms -> immediate hard snap
+        clock.syncAnchor(reportedPosMs = 45_000L, monoNs = 5_200L * nsPerMs, isPlaying = true, playbackSpeed = 1.0f)
+        assertEquals(45_000.0, clock.currentPositionMs(5_200L * nsPerMs), 0.01)
+        // Seek backward to 2_000ms -> immediate hard snap
+        clock.syncAnchor(reportedPosMs = 2_000L, monoNs = 5_300L * nsPerMs, isPlaying = true, playbackSpeed = 1.0f)
+        assertEquals(2_000.0, clock.currentPositionMs(5_300L * nsPerMs), 0.01)
+    }
+
+    @Test
+    fun danmakuSchedulerStatefulLanesCapsAndBoundaryPrefetch() {
+        val measure: (String, Float) -> Float = { text, fontPx -> text.length * fontPx * 0.6f }
+
+        // 1. Stateful non-colliding lanes: items keep their assigned lane across frames (zero mid-flight jumps)
+        val scheduler = DanmakuScheduler(maxScrollConcurrent = 48, maxTopConcurrent = 6, maxBottomConcurrent = 6)
+        val comments =
+            listOf(
+                Dan(at = 1_000L, text = "第一条弹幕", color = 0xFFFFFF, mode = 1, size = 25),
+                Dan(at = 1_100L, text = "这是一条非常非常长的高速弹幕测试防追尾", color = 0xFFFFFF, mode = 1, size = 25),
+                Dan(at = 1_200L, text = "顶部居中弹幕A", color = 0xFF0000, mode = 5, size = 25),
+                Dan(at = 1_300L, text = "顶部居中弹幕B", color = 0x00FF00, mode = 5, size = 25),
+                Dan(at = 1_400L, text = "底部居中弹幕", color = 0x00FFFF, mode = 4, size = 25),
+            )
+        scheduler.setDanmakuList(comments, resetActive = true)
+        scheduler.step(
+            nowMs = 1_500.0,
+            videoW = 1920f,
+            videoH = 1080f,
+            areaRatio = 0.6f,
+            speed = 1.0f,
+            dmScale = 1.0f,
+            measureWidthAtFontPx = measure,
+        )
+        assertEquals(2, scheduler.activeScrollItems.size)
+        // Long fast second comment entered 100ms after first -> must take a DIFFERENT lane (zero rear-end collision)
+        assertNotEquals(scheduler.activeScrollItems[0].lane, scheduler.activeScrollItems[1].lane)
+        val initialLanes = scheduler.activeScrollItems.associate { it.dan.text to it.lane }
+        assertEquals(2, scheduler.activeTopItems.size)
+        assertNotEquals(scheduler.activeTopItems[0].lane, scheduler.activeTopItems[1].lane)
+        assertEquals(1, scheduler.activeBottomItems.size)
+
+        // Advance smoothly by 500ms -> exact same lanes preserved, X moved smoothly leftward
+        val xBefore = scheduler.activeScrollItems[0].computeX(1_500.0, 1920f)
+        scheduler.step(
+            nowMs = 2_000.0,
+            videoW = 1920f,
+            videoH = 1080f,
+            areaRatio = 0.6f,
+            speed = 1.0f,
+            dmScale = 1.0f,
+            measureWidthAtFontPx = measure,
+        )
+        assertEquals(initialLanes, scheduler.activeScrollItems.associate { it.dan.text to it.lane })
+        val xAfter = scheduler.activeScrollItems[0].computeX(2_000.0, 1920f)
+        assertTrue("Expected scroll danmaku to move leftward smoothly", xAfter < xBefore)
+
+        // 2. High-energy burst concurrent hard caps: 200 simultaneous comments must be strictly capped
+        val burstScheduler = DanmakuScheduler(maxScrollConcurrent = 10, maxTopConcurrent = 4, maxBottomConcurrent = 3)
+        val burst = buildList {
+            for (i in 0 until 200) {
+                add(Dan(at = 5_000L + (i % 5) * 10L, text = "高能刷屏$i", color = 0xFFFFFF, mode = 1, size = 25))
+            }
+            for (i in 0 until 20) {
+                add(Dan(at = 5_000L + i * 5L, text = "顶$i", color = 0xFFFFFF, mode = 5, size = 25))
+                add(Dan(at = 5_000L + i * 5L, text = "底$i", color = 0xFFFFFF, mode = 4, size = 25))
+            }
+        }
+        burstScheduler.setDanmakuList(burst, resetActive = true)
+        burstScheduler.step(
+            nowMs = 5_200.0,
+            videoW = 1920f,
+            videoH = 1080f,
+            areaRatio = 1.0f,
+            speed = 1.0f,
+            dmScale = 0.8f,
+            measureWidthAtFontPx = measure,
+        )
+        assertTrue(burstScheduler.activeScrollItems.size <= 10)
+        assertTrue(burstScheduler.activeTopItems.size <= 4)
+        assertTrue(burstScheduler.activeBottomItems.size <= 3)
+
+        // 3. 6-minute segment prefetch plan & seamless boundary merge (retains trailing 10s without disappearing)
+        assertEquals(1L to null, resolveDanmakuSegmentPlan(120_000L))
+        assertEquals(1L to 2L, resolveDanmakuSegmentPlan(DANMAKU_SEGMENT_DURATION_MS - 15_000L))
+        assertEquals(2L to null, resolveDanmakuSegmentPlan(DANMAKU_SEGMENT_DURATION_MS + 1_000L))
+        val seg1 =
+            listOf(
+                Dan(at = 100_000L, text = "old", color = 0xFFFFFF, mode = 1, size = 25),
+                Dan(at = 355_000L, text = "tail", color = 0xFFFFFF, mode = 1, size = 25),
+            )
+        val seg2 =
+            listOf(
+                Dan(at = 355_000L, text = "tail", color = 0xFFFFFF, mode = 1, size = 25),
+                Dan(at = 361_000L, text = "next", color = 0xFFFFFF, mode = 1, size = 25),
+            )
+        val merged = mergeDanmakuSegments(seg1, seg2, retainPrimaryMinAtMs = 350_000L)
+        assertEquals(listOf("tail", "next"), merged.map { it.text })
+
+        // 4. O(log N) left-wing window signature stability (avoids redundant foldDanmakuStream runs)
+        val sig1 = computeDanmakuStreamWindowSignature(comments, currentTimeMs = 1_500L)
+        val sig2 = computeDanmakuStreamWindowSignature(comments, currentTimeMs = 1_750L)
+        assertEquals(DanmakuStreamWindowSignature(0, 5, 4), sig1)
+        assertEquals(sig1, sig2)
     }
 }

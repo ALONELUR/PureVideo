@@ -120,6 +120,9 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
     var lastDriftRecoverySig = ""
     var busy by mutableStateOf(false)
     var navOverflowOpen by mutableStateOf(false)
+    var activeHomeHero: Entry? = null
+    var activeHomeHeroCount: Int = 0
+    var stepHomeHeroCarousel: ((Int) -> Unit)? = null
     var fileViewMode by mutableStateOf(FileViewMode.fromPref(vault.get("file_view_mode")))
         private set
     var themeMusicMuted by mutableStateOf(vault.get("theme_music_muted") == "1")

@@ -23,6 +23,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween as composeTween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -92,6 +93,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -571,6 +573,7 @@ fun TopNavBar(l: Library, local: () -> Unit) {
         cornerRadius = 0.dp,
         enableMaterialBackground = false,
     ) {
+        AttachKeyboardShortcutWindowBridge()
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -804,6 +807,7 @@ fun TopNavBar(l: Library, local: () -> Unit) {
             cornerRadius = 20.dp,
             enableMaterialBackground = false,
         ) {
+            AttachKeyboardShortcutWindowBridge()
             Column(
                 Modifier.widthIn(min = 228.dp, max = 304.dp)
                     .heightIn(max = 336.dp)
@@ -2811,6 +2815,12 @@ fun Browse(l: Library) {
             } else emptyList()
 
         if (standaloneHeroDetail) {
+            DisposableEffect(f) {
+                l.activeHomeHero = null
+                l.activeHomeHeroCount = 0
+                l.stepHomeHeroCarousel = null
+                onDispose {}
+            }
             Hero(
                 l = l,
                 e = p.hero,
@@ -2839,6 +2849,28 @@ fun Browse(l: Library) {
         val safeHeroIdx =
             if (homeHeroes.isEmpty()) 0 else heroCarouselIndex.coerceIn(0, homeHeroes.lastIndex)
         val activeHero = if (detail) p.hero else homeHeroes.getOrNull(safeHeroIdx) ?: p.hero
+
+        SideEffect {
+            l.activeHomeHero = if (!detail) activeHero else null
+            l.activeHomeHeroCount = if (!detail) homeHeroes.size else 0
+            l.stepHomeHeroCarousel =
+                if (!detail && homeHeroes.size > 1) {
+                    { delta ->
+                        justManuallySwitched = true
+                        manualSwitchSeq++
+                        heroCarouselIndex = stepHeroCarouselIndex(safeHeroIdx, delta, homeHeroes.size)
+                    }
+                } else {
+                    null
+                }
+        }
+        DisposableEffect(f) {
+            onDispose {
+                l.activeHomeHero = null
+                l.activeHomeHeroCount = 0
+                l.stepHomeHeroCarousel = null
+            }
+        }
 
         val heroTint =
             if (activeHero != null) {
@@ -3818,6 +3850,142 @@ fun WindowContainerScope.HomePage() {
         else if (l.navOverflowOpen) l.navOverflowOpen = false
         else if (l.sheet != "" || l.error != "") l.cancel()
         else if (l.shelf.frames.size > 1) l.back() else l.modal("切换来源")
+    }
+
+    DisposableEffect(isPlayer) {
+        if (isPlayer) {
+            return@DisposableEffect onDispose {}
+        }
+        val shortcutToken = Any()
+        val scrollGate = RepeatThrottleGate(80L)
+        var browseScrollJob: Job? = null
+        KeyboardShortcutRegistry.register(shortcutToken, "Browse") { input, textFocused ->
+            val f = l.frame
+            val p = f.page
+            val detail = f.detail != null
+            val versions =
+                if (detail) p.sections.filter { it.action == "version" }.flatMap { it.entries }
+                else emptyList()
+            val allNavTabs = buildAllBrowseNavTabs(l.s, l.shelf.nodes)
+            val effectiveHero = if (detail) p.hero else (l.activeHomeHero ?: p.hero)
+            val effectiveHeroCount =
+                if (detail) 0
+                else maxOf(l.activeHomeHeroCount, p.heroes.size, if (p.hero != null) 1 else 0)
+            val ctx =
+                BrowseShortcutContext(
+                    isTextInputFocused = textFocused,
+                    openSheet = l.sheet,
+                    hasErrorDialog = l.error.isNotEmpty(),
+                    hasNavOverflowOpen = l.navOverflowOpen,
+                    hasSeasonDownloadSheetOpen = l.seasonDownloadSheetOpen,
+                    isDetail = detail,
+                    hasHero = effectiveHero != null,
+                    heroCount = effectiveHeroCount,
+                    detailHasSwitchableSeasons = detail && p.seasons.size > 1,
+                    detailHasSwitchableVersions = detail && p.seasons.isEmpty() && versions.size > 1,
+                    supportsSearch = l.s.caps.search,
+                    supportsRefresh = l.s.kind != Kind.OFFLINE,
+                    navTabCount = allNavTabs.size,
+                    canNavigateBack = l.shelf.frames.size > 1,
+                )
+            val action = mapBrowseShortcut(input, ctx)
+            if (action == null) {
+                return@register if (input.repeatCount > 0) ShortcutDispatchOutcome.IGNORED_REPEAT
+                else ShortcutDispatchOutcome.PASS_THROUGH
+            }
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            when (action) {
+                BrowseShortcutAction.ScrollUp,
+                BrowseShortcutAction.ScrollDown,
+                BrowseShortcutAction.PageUp,
+                BrowseShortcutAction.PageDown -> {
+                    if (!scrollGate.shouldAccept(input.repeatCount, nowMs)) {
+                        return@register ShortcutDispatchOutcome.CONSUMED
+                    }
+                    val viewportH = f.scroll.layoutInfo.viewportSize.height
+                    val deltaPx = computeBrowseScrollDeltaPx(action, viewportH)
+                    browseScrollJob?.cancel()
+                    browseScrollJob =
+                        l.scope.launch {
+                            runCatching {
+                                f.scroll.animateScrollBy(
+                                    value = deltaPx,
+                                    animationSpec =
+                                        composeTween(
+                                            durationMillis = if (input.repeatCount > 0) 80 else 180,
+                                            easing = FastOutSlowInEasing,
+                                        ),
+                                )
+                            }
+                        }
+                    Log.i("PureVideoKey", "Browse shortcut: $action deltaPx=${deltaPx.roundToInt()}")
+                }
+                BrowseShortcutAction.SwitchLeft,
+                BrowseShortcutAction.SwitchRight -> {
+                    val delta = if (action == BrowseShortcutAction.SwitchRight) +1 else -1
+                    if (!detail) {
+                        l.stepHomeHeroCarousel?.invoke(delta)
+                        Log.i("PureVideoKey", "Browse shortcut: $action heroCarousel delta=$delta")
+                    } else if (p.seasons.size > 1) {
+                        val curIdx = p.seasons.indexOfFirst { it.id == p.selectedSeasonId }.coerceAtLeast(0)
+                        val nextIdx = stepClampedIndex(curIdx, delta, p.seasons.size)
+                        if (nextIdx in p.seasons.indices && nextIdx != curIdx) {
+                            l.selectSeason(p.seasons[nextIdx].id)
+                            Log.i("PureVideoKey", "Browse shortcut: $action season=${p.seasons[nextIdx].name}")
+                        }
+                    } else if (versions.size > 1) {
+                        val curVer = p.hero?.version.orEmpty()
+                        val curIdx = versions.indexOfFirst { it.version == curVer }.coerceAtLeast(0)
+                        val nextIdx = stepNavTabIndex(curIdx, delta, versions.size)
+                        if (nextIdx in versions.indices && nextIdx != curIdx) {
+                            l.open(versions[nextIdx], "version")
+                            Log.i("PureVideoKey", "Browse shortcut: $action version=${versions[nextIdx].name}")
+                        }
+                    }
+                }
+                BrowseShortcutAction.PrevNavTab,
+                BrowseShortcutAction.NextNavTab -> {
+                    val delta = if (action == BrowseShortcutAction.NextNavTab) +1 else -1
+                    val curIdx = if (detail) -1 else allNavTabs.indexOfFirst { it.id == f.node.id }
+                    val nextIdx = stepNavTabIndex(curIdx, delta, allNavTabs.size)
+                    if (nextIdx in allNavTabs.indices) {
+                        l.navOverflowOpen = false
+                        val tab = allNavTabs[nextIdx]
+                        l.visit(tab, root = true)
+                        Log.i("PureVideoKey", "Browse shortcut: $action -> tab=${tab.name} (${tab.id})")
+                    }
+                }
+                BrowseShortcutAction.QuickPlay -> {
+                    val targetEntry = if (detail) (p.hero ?: f.detail) else effectiveHero
+                    if (targetEntry != null) {
+                        Log.i("PureVideoKey", "Browse shortcut: QuickPlay -> ${targetEntry.name}")
+                        l.play(targetEntry)
+                    }
+                }
+                BrowseShortcutAction.OpenSearch -> {
+                    Log.i("PureVideoKey", "Browse shortcut: OpenSearch")
+                    l.modal("搜索")
+                }
+                BrowseShortcutAction.Refresh -> {
+                    Log.i("PureVideoKey", "Browse shortcut: Refresh")
+                    l.refresh()
+                }
+                is BrowseShortcutAction.Escape -> {
+                    Log.i("PureVideoKey", "Browse shortcut: Escape -> ${action.step}")
+                    when (action.step) {
+                        BrowseEscapeStep.CLOSE_SEASON_DOWNLOAD_SHEET -> l.seasonDownloadSheetOpen = false
+                        BrowseEscapeStep.CLOSE_NAV_OVERFLOW -> l.navOverflowOpen = false
+                        BrowseEscapeStep.CLOSE_DIALOG -> l.cancel()
+                        BrowseEscapeStep.NAVIGATE_BACK -> l.back()
+                    }
+                }
+            }
+            ShortcutDispatchOutcome.CONSUMED
+        }
+        onDispose {
+            browseScrollJob?.cancel()
+            KeyboardShortcutRegistry.unregister(shortcutToken)
+        }
     }
 
     // Keep windowConstraints 100% static across Browse <-> Player so PICO OS 6 never fires

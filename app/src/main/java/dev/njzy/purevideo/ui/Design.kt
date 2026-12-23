@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -468,8 +469,22 @@ fun ObsidianSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     BasicSheet(onDismissRequest = onDismissRequest, cornerRadius = 28.dp) {
+        AttachKeyboardShortcutWindowBridge()
         Column(
             Modifier.width(width)
+                .onPreviewKeyEvent { keyEvent ->
+                    val native = keyEvent.nativeKeyEvent
+                    if (
+                        native.keyCode == ShortcutKeyCodes.ESCAPE &&
+                            native.action == android.view.KeyEvent.ACTION_DOWN &&
+                            native.repeatCount == 0
+                    ) {
+                        onDismissRequest()
+                        true
+                    } else {
+                        false
+                    }
+                }
                 .obsidianAugment(28.dp, PVColors.obsidianSheetGradient)
                 .padding(horizontal = 24.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),

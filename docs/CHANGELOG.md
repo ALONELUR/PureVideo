@@ -1,7 +1,36 @@
-# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.38`）
+# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.39`）
 
-> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.38` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
+> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.39` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
 > 最新正式版交付概要请见根目录 [REPORT.md](../REPORT.md)。
+
+---
+
+## `v1.0.39` 蓝牙键盘 / 遥控器快捷键全支持 + B 站弹幕 90 Hz VSync 丝滑渲染引擎
+
+> 正式版 `v1.0.39` (`versionCode = 139`) · 零 UI 布局变动、蓝牙键盘/遥控器全链路（含 PICO OS 6 `Augment`/`BasicSheet` 子窗口桥接）+ B 站弹幕 90 Hz VSync 锁相与离屏精灵缓存架构。
+
+1. **统一纯逻辑快捷键引擎、子窗口桥接与输入焦点隔离（`ui/KeyboardShortcuts.kt` / `platform/LaunchActivity.kt`）**
+   - 抽象平台无关的 `ShortcutKeyInput`、`mapPlayerShortcut()`、`mapBrowseShortcut()`、`KeyboardShortcutDispatcher` 与 `RepeatThrottleGate`，无 Android Framework 硬耦合，100% JVM 单元测试覆盖。
+   - **PICO OS 6 实证多窗口桥接（`AttachKeyboardShortcutWindowBridge()`）**：针对 PICO Spatial SDK `6.3.4` 将 `Augment`（顶栏、底控、左右翼、浮层）与 `BasicSheet`（弹窗）挂载为独立 `DialogWindowProvider`（`ty=98`）子窗口从而接管窗口焦点的特性，在 `LaunchActivity.dispatchKeyEvent()` 基础上对所有交互式 `Augment` / `BasicSheet` 统一注入 `Window.Callback` 桥接，确保无论焦点落于主窗口还是任意空间浮层，物理按键均 100% 路由至 `KeyboardShortcutRegistry` 并配对消费 `ACTION_DOWN` / `ACTION_UP`。
+   - **三层文本输入安全隔离**：Compose `Field()`（`Dialogs.kt`）多令牌焦点追踪 + 当前活动窗口 `currentFocus?.onCheckIsTextEditor()` + 弹窗/输入表单状态守卫；任意输入框获焦或打开搜索/登录/添加片源弹窗时，除 `Esc` 外一律放行所有输入键。
+2. **播放器全套快捷键（`ui/Cinema.kt` / `ui/Controls.kt` — 同时兼容 2D ExoPlayer 与 3D MVC 双引擎）**
+   - `Space` / `Enter` / `Numpad Enter` / `DPAD_CENTER` / 媒体播放键：播放与暂停（过滤长按重复，唤起控条并短显轻提示）。
+   - `←` / `→` / 媒体快退快进键：默认单步 `±10s`，按住 `Shift` 为 `±30s`，复用现有 `Timeline` 聚合与 `ObsidianSkipCapsule` 提示，无缝兼容 2D 与 3D MVC 双引擎。
+   - `↑` / `↓` 与 `M`：复用 `AudioManager.STREAM_MUSIC` 双向同步音量逐档调节与静音记忆恢复，短显轻量音量反馈。
+   - `[` / `]`：按现有倍速档位表（`0.75×`–`2.0×`）微调播放倍速（遵守 3D MVC 固定 `1.0×` 策略）。
+   - `P` / `N` 与媒体上一首/下一首键：剧集上下文下安全切换上一集/下一集，单部影片无操作。
+   - `Esc`：逐层收起（异常提示 → 底部音量/倍速/空间场景浮层 → 右侧设置/评论抽屉 → 左侧选集/弹幕翼 → 锁定态 → 退出播放返回片库）。
+3. **媒体库轻量快捷键（`ui/Browse.kt` / `ui/Dialogs.kt` / `ui/Design.kt` — 零海报卡片布局侵入）**
+   - `↑` / `↓`（单次平滑滚动 `280 px`）与 `PageUp` / `PageDown`（平滑滚动约一屏），统一覆盖首页、分类库、详情页、SMB/WebDAV/本地文件页、B 站推荐流与离线缓存页。
+   - `←` / `→`：首页切换 Hero 精选轮播上一部/下一部；详情页支持多季或多版本自然切换。
+   - `[` / `]`：循环切换顶栏片库标签（自动兼容超 5 库收纳项）；`Enter` / `Space`：详情页或首页无弹窗时快速起播当前主影片/续看剧集。
+   - `/` 或 `Ctrl+K` / `Meta+K` / `Ctrl+F` / `Meta+F`：一键唤出搜索浮层并自动聚焦输入框；`R` / `F5`：刷新当前片库或 B 站流；`Esc`：逐层关闭浮层/弹窗 → 从详情页/子目录返回上一层。
+4. **B 站弹幕 90 Hz VSync 丝滑渲染引擎与重组隔断（`ui/DanmakuEngine.kt` / `ui/Cinema.kt` / `ui/BiliWings.kt`）**
+   - **隔断 `Cinema()` 15 Hz 整树重组风暴**：将 `Cinema()` 顶层对 `a.time` 的直接读取（`biliDanmakuPlan`、`toastReady`、`skipSeg`）全部收敛至 `derivedStateOf`，消除每 65 ms 触发整棵播放器 UI 树重组。
+   - **VSync `withFrameNanos` 锁相单调插值时钟（`DanmakuPlayheadClock`）**：独立 `BiliDanmakuOverlay` 仅在 Draw 阶段读取 `withFrameNanos` 时间戳，结合单调时钟平滑插值（暂停零 CPU 冻结、倍速同步乘算、Seek 或漂移 `>= 160 ms` 瞬时硬锁相、微小漂移柔和 PLL 修正），彻底消除原 ~15 Hz 阶梯跳帧。
+   - **二分游标窗口 + 有状态不追尾分轨 + 并发上限（`DanmakuScheduler`）**：摒弃每帧 `O(N)` 全量扫描与无状态重排，采用入场追尾公式分配稳定轨道（滚动上限 `52` 条、顶/底居中各 `7` 条），杜绝半路闪现/重叠与高能刷屏爆帧。
+   - **离屏 `Bitmap` 精灵缓存（`DanmakuSpriteCache`）**：`96` 条 `LruCache` 仅首次光栅化清晰黑色 `STROKE` 描边 + 主色填充文字，彻底移除每帧 `setShadowLayer` CPU 高斯模糊与 `measureText`，绘制阶段仅执行像素对齐 `drawBitmap` 并采用双帧延迟回收避免硬件绘制竞态。
+   - **左翼折叠与 6 分钟跨片优化**：`BiliDanmakuStreamTab` 引入 `O(log N)` `computeDanmakuStreamWindowSignature()` 仅在活跃窗口索引变化时运行 `foldDanmakuStream`；6 分钟弹幕分片提前 `18s` 预拉 `seg + 1` 并合并保留上一分片末尾 `10s`，彻底消除跨分片满屏弹幕瞬间蒸发。
 
 ---
 

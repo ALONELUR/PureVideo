@@ -1,6 +1,6 @@
 # 空间 UI、光学玻璃与视觉渲染体系（`docs/SPATIAL_UI_AND_OPTICS.md`）
 
-本文档详述 PureVideo **`v1.0.38`** 的 PICO Spatial SDK `6.3.4` 空间视觉规范、首页轮播与氛围漫染、电影微章与多密度品牌图标体系、单 Stage 纯黑影院定向空间幕布动效、屏后圆角 SDF 柔光与深度排序根修、窗口比例收敛与 CaptionBar 联动，以及眼控交互法则。
+本文档详述 PureVideo **`v1.0.39`** 的 PICO Spatial SDK `6.3.4` 空间视觉规范、首页轮播与氛围漫染、电影微章与多密度品牌图标体系、单 Stage 纯黑影院定向空间幕布动效、屏后圆角 SDF 柔光与深度排序根修、窗口比例收敛与 CaptionBar 联动、眼控交互法则，以及蓝牙键盘 / 遥控器快捷键体系。
 
 ---
 
@@ -86,3 +86,41 @@ PICO SDK `6.3.4` 的 `VideoMaterial(BlendingMode.TRANSPARENT)` 默认开启 `dep
   - Emby/Jellyfin 追剧左翼 `SeriesEpisodeLeftWing`（`SeriesWing.kt`：`304 dp`, `+26°`，支持院内多季切换与自动定位当前集），与右侧技术设置抽屉彻底解耦；
   - B 站左翼 `+28°` Photon 气泡弹幕流（12s 同义折叠 `×N`、顶底 `DstIn` 羽化、点击空降）与右翼 `-20°` 原生评论及二级楼中楼（`BiliWings.kt`）；
   - 右侧「银幕」设置面板由 `resolveScreenSettingsVisibility()` 严格隔离 2D 与 3D 选项（2D 下零 3D 杂项，仅在「诊断」底部保留无标签片源手动救援入口）。
+
+---
+
+## 7. 蓝牙键盘 / 遥控器快捷键体系与输入焦点隔离（`ui/KeyboardShortcuts.kt` / `platform/LaunchActivity.kt`，`v1.0.39`）
+
+### 7.1 统一路由、PICO OS 6 子窗口桥接与输入焦点安全隔离（铁律）
+- **LIFO 活跃处理器注册表 + `DialogWindowProvider` 桥接 + 多窗口焦点门卫**：PICO Spatial SDK `6.3.4` 将每个 `Augment`（顶栏、底控、左右翼、浮层）与 `BasicSheet` 托管在独立 `ty=98` `DialogWindowProvider` 子窗口内，挂载后会接管系统窗口焦点。除 `LaunchActivity.dispatchKeyEvent()` 外，所有交互式 `Augment` 与 `ObsidianSheet` 均调用 `AttachKeyboardShortcutWindowBridge()` 注入轻量 `Window.Callback` 桥接，将全部硬件按键统一汇入 `KeyboardShortcutRegistry`；入口处均强制校验 `hasWindowFocus()`（`LaunchActivity` 校验 `hasWindowFocus()`，子窗口校验 `window.decorView.hasWindowFocus()`），确保透视多窗口下切换至浏览器/聊天 App 或系统弹窗时 PureVideo 绝不误拦任何键盘按键。前台页面（`Browse` 或 `Cinema`）通过 `DisposableEffect` 自动注册/反注册，确保播放态仅触发播放器快捷键，返回片库仅触发媒体库快捷键。
+- **配对消费与长按过滤**：`KeyboardShortcutDispatcher` 追踪已消费的 `ACTION_DOWN` 键码并配对吞掉对应 `ACTION_UP`（防止单次 `Esc`/`Space`/`Enter` 在抬起时二次触发 `BackHandler` 或 Compose 点击）；所有离散切换键严格过滤 `repeatCount > 0`，连续调节键（快进退、音量、滚屏）经 `RepeatThrottleGate` 平滑节流。
+- **三层文本输入安全隔离**：
+  1. Compose `Dialogs.kt` 的 `Field()`（`BasicTextField`）以唯一令牌注册/注销焦点态至 `KeyboardShortcutRegistry`（多输入框焦点切换顺序无关、销毁自动清理）；
+  2. `LaunchActivity` 实时检测 `currentFocus?.onCheckIsTextEditor()`；
+  3. `mapBrowseShortcut()` 与 `mapPlayerShortcut()` 遇到文本框获焦或任意输入/弹窗浮层打开（`搜索` / `打开链接` / `SMB` / `Emby` / `Jellyfin` / `WebDAV` / `扫码登录` / `设置` 等）时，**除 `Esc` 外 100% 返回不消费**，所有字母、空格、方向键与 `/` 原生交由系统输入法处理。
+  - `ObsidianSheet`（基于 PICO `BasicSheet`）额外在 `onPreviewKeyEvent` 兜底 `Esc`，确保独立空间弹窗层同样响应 `Esc` 关闭。
+
+### 7.2 播放器快捷键映射表（2D ExoPlayer & 3D MVC 双引擎通用）
+
+| 按键 | 行为 | 重复/约束规则 |
+| --- | --- | --- |
+| `Space` / `Enter` / `Numpad Enter` / `DPAD_CENTER` / `MEDIA_PLAY_PAUSE` / `MEDIA_PLAY` / `MEDIA_PAUSE` | 播放 / 暂停（短显 HUD 提示并唤起控条） | 忽略 `repeatCount > 0` |
+| `←` / `→` / `MEDIA_REWIND` / `MEDIA_FAST_FORWARD` | 快退 / 快进 `±10s`；按住 `Shift` 为 `±30s` | 允许长按连续聚合（`120 ms` 节流），复用 `Timeline` 与 `ObsidianSkipCapsule` |
+| `↑` / `↓` | 系统媒体音量（`STREAM_MUSIC`）加 / 减 1 档并短显音量反馈 | 允许长按平滑调节（`90 ms` 节流） |
+| `M` | 静音切换（记忆静音前非零音量，再按恢复） | 忽略 `repeatCount > 0` |
+| `[` / `]` | 降低 / 提高播放倍速（`0.75×` / `1.0×` / `1.25×` / `1.5×` / `2.0×`） | 忽略 `repeatCount > 0`；3D MVC 遵守固定 `1.0×` 策略 |
+| `P` / `N` / `MEDIA_PREVIOUS` / `MEDIA_NEXT` | 切换上一集 / 下一集 | 忽略 `repeatCount > 0`；单部影片安全无操作 |
+| `Esc` | 逐层收起：异常弹窗 → 底部浮层（音量/倍速/场景）→ 右翼抽屉 → 左翼抽屉 → 锁屏 → 退出播放返回片库 | 忽略 `repeatCount > 0` |
+
+### 7.3 媒体库轻量快捷键映射表（零海报卡片布局侵入）
+
+| 按键 | 行为 | 适用范围与约束 |
+| --- | --- | --- |
+| `↑` / `↓` | 平滑滚动当前活跃主列表（`±280 px`） | 首页、分类库、详情页、文件页、B 站流、离线缓存页（`80 ms` 节流） |
+| `PageUp` / `PageDown` | 平滑翻屏（约 `85%` 视口高度，至少 `520 px`） | 同上 |
+| `←` / `→` | 首页切换 Hero 精选轮播；详情页支持切换多季或多版本 | 忽略 `repeatCount > 0`；无对应项时安全忽略 |
+| `[` / `]` | 循环切换顶栏片库标签（含 `更多 ⌄` 收纳媒体库） | 忽略 `repeatCount > 0`；单标签源安全忽略 |
+| `Enter` / `Numpad Enter` / `Space` | 详情页触发主播放/继续观看；首页无弹窗时触发当前 Hero 精选起播 | 忽略 `repeatCount > 0` |
+| `/` 或 `Ctrl+K` / `Meta+K` / `Ctrl+F` / `Meta+F` | 一键打开搜索浮层并自动聚焦输入框 | 仅当前来源支持搜索（`caps.search == true`）时触发 |
+| `R` / `F5` | 刷新当前媒体库或 B 站推荐流 | 离线缓存页安全忽略 |
+| `Esc` | 逐层关闭：本季缓存浮层 → 更多库下拉 → 弹窗/搜索/设置/错误 → 详情页/子目录返回上一层 | 任意弹窗或输入框获焦时仍可关闭 |

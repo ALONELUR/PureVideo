@@ -99,6 +99,7 @@ fun BiliLeftWing(a: Session, offsets: PlayerAugmentOffsets) {
         cornerRadius = 26.dp,
         enableMaterialBackground = true,
     ) {
+        AttachKeyboardShortcutWindowBridge()
         Column(
             Modifier.width(292.dp)
                 .height(offsets.sidePanelHeight.dp)
@@ -225,27 +226,39 @@ fun BiliLeftWing(a: Session, offsets: PlayerAugmentOffsets) {
 
 @Composable
 private fun BiliDanmakuStreamTab(a: Session, modifier: Modifier = Modifier) {
-    // Quantize time to 250ms buckets for silky 90fps Compose updates
-    val timeBucketMs = (a.time / 250L) * 250L
-    val stream =
-        remember(a.danmakuList, timeBucketMs) {
-            val rawWindow =
-                computeDanmakuStreamWindow(
+    // O(log N) binary-search window signature: skip foldDanmakuStream regex work unless the active window changes
+    val windowSig by
+        remember(a.danmakuList) {
+            derivedStateOf {
+                val bucketMs = (a.time / 250L) * 250L
+                computeDanmakuStreamWindowSignature(
                     danmaku = a.danmakuList,
-                    currentTimeMs = timeBucketMs,
+                    currentTimeMs = bucketMs,
                     lookBehindMs = 240_000L,
                     lookAheadMs = 500L,
                     maxItems = 720,
                 )
-            val folded = foldDanmakuStream(rawWindow.items, timeBucketMs, windowMs = 12_000L)
-            if (folded.items.size > 120) {
-                val drop = folded.items.size - 120
-                FoldedDanmakuStream(
-                    items = folded.items.drop(drop),
-                    activeIndex = (folded.activeIndex - drop).coerceAtLeast(-1),
-                )
+            }
+        }
+    val stream =
+        remember(a.danmakuList, windowSig) {
+            if (windowSig.endExclusive <= windowSig.startIdx || a.danmakuList.isEmpty()) {
+                FoldedDanmakuStream(emptyList(), -1)
             } else {
-                folded
+                val slice = a.danmakuList.subList(windowSig.startIdx, windowSig.endExclusive)
+                val activeAtMs =
+                    if (windowSig.activeIdx in slice.indices) slice[windowSig.activeIdx].at
+                    else 0L
+                val folded = foldDanmakuStream(slice, activeAtMs, windowMs = 12_000L)
+                if (folded.items.size > 120) {
+                    val drop = folded.items.size - 120
+                    FoldedDanmakuStream(
+                        items = folded.items.drop(drop),
+                        activeIndex = (folded.activeIndex - drop).coerceAtLeast(-1),
+                    )
+                } else {
+                    folded
+                }
             }
         }
     val listState = rememberLazyListState()
