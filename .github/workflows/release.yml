@@ -71,14 +71,14 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Install Android SDK, NDK 28 & CMake 3.22.1
+      - name: Install Android SDK, NDK 27 & CMake 3.22.1
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
-            "ndk;28.2.13676358" \
+            "ndk;27.0.12077973" \
             "cmake;3.22.1"
 
       - name: Prepare temporary signing config
@@ -138,9 +138,9 @@ jobs:
           fi
 
           BT="${ANDROID_HOME}/build-tools/35.0.0"
-          READELF="$(find "${ANDROID_HOME}/ndk/28.2.13676358" -name llvm-readelf | head -n 1)"
+          READELF="$(find "${ANDROID_HOME}/ndk" -name llvm-readelf | sort -V | tail -n 1)"
           if [ -z "${READELF}" ]; then
-            echo "::error::llvm-readelf not found under NDK 28.2.13676358."
+            echo "::error::llvm-readelf not found under ${ANDROID_HOME}/ndk."
             exit 1
           fi
 

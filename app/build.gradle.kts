@@ -23,7 +23,6 @@ val releaseSigningProps = Properties().apply {
 android {
     namespace = "dev.njzy.purevideo"
     compileSdk = 35
-    ndkVersion = "28.2.13676358"
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")

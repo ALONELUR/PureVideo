@@ -108,7 +108,7 @@ adb install -r PureVideo-v1.0.38-arm64-v8a.apk
 
 ## 环境要求与自行构建
 
-- **构建环境**：JDK 17+ · Android SDK 35 · Android NDK 28 · CMake 3.22.1
+- **构建环境**：JDK 17+ · Android SDK 35 · Android NDK 27+ · CMake 3.22.1
 
 ```bash
 # 运行单元测试并构建 Debug APK（无需签名配置）
