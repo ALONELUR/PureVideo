@@ -1351,3 +1351,57 @@ fun DiagnosticRow(label: String, value: String, accent: Boolean = false) {
 fun HairlineHorizontalDivider(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(0.5.dp).background(PVColors.divider))
 }
+
+/**
+ * Marks a purely visual PICO OS 6 `Augment` (e.g. behind-screen Photon ambient glow halo or
+ * scrub-time preview lane) as `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE` on its host `PopupLayout`
+ * window so Android's `InputDispatcher` sets `touchableRegion = <empty>` and eye-gaze / pointer
+ * rays pass cleanly through to interactive side wings and controls.
+ */
+@Composable
+fun MakeAugmentNonTouchable(tag: String = "Augment") {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val applyFlags: () -> Unit = {
+        runCatching {
+            val root = view.rootView
+            val wm =
+                root.context.getSystemService(android.content.Context.WINDOW_SERVICE)
+                    as? android.view.WindowManager
+            val lp = root.layoutParams as? android.view.WindowManager.LayoutParams
+            if (wm != null && lp != null) {
+                val targetFlags =
+                    lp.flags or
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                if (lp.flags != targetFlags) {
+                    lp.flags = targetFlags
+                    if (root.isAttachedToWindow) {
+                        wm.updateViewLayout(root, lp)
+                    }
+                    android.util.Log.i(
+                        "PureVideoWindow",
+                        "MakeAugmentNonTouchable($tag): applied FLAG_NOT_TOUCHABLE (flags=0x${targetFlags.toString(16)})",
+                    )
+                }
+            }
+        }
+    }
+    androidx.compose.runtime.SideEffect { applyFlags() }
+    androidx.compose.runtime.DisposableEffect(view) {
+        applyFlags()
+        val root = view.rootView
+        val layoutListener =
+            android.view.ViewTreeObserver.OnGlobalLayoutListener { applyFlags() }
+        val attachListener =
+            object : android.view.View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: android.view.View) = applyFlags()
+                override fun onViewDetachedFromWindow(v: android.view.View) = Unit
+            }
+        root.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+        root.addOnAttachStateChangeListener(attachListener)
+        onDispose {
+            runCatching { root.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener) }
+            runCatching { root.removeOnAttachStateChangeListener(attachListener) }
+        }
+    }
+}

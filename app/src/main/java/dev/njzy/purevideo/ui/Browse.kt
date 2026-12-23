@@ -99,8 +99,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 
 private val artMemCache =
@@ -3933,11 +3935,28 @@ fun WindowContainerScope.HomePage() {
     var wasPlayer by remember { mutableStateOf(false) }
     var appliedResizeLock by remember { mutableStateOf<WindowResizeLockMode?>(null) }
     var lastAppliedCaptionBarType by remember { mutableStateOf<CaptionBarType?>(null) }
-    var browseLayoutEpoch by remember { mutableIntStateOf(0) }
+    var waitingBrowseWindowSettle by remember { mutableStateOf(false) }
     var actualWindowW by remember { mutableIntStateOf(0) }
     var actualWindowH by remember { mutableIntStateOf(0) }
     val latestActualW by rememberUpdatedState(actualWindowW)
     val latestActualH by rememberUpdatedState(actualWindowH)
+
+    // Synchronously hold Browse content mount for ~35-55ms when exiting Player into a differently sized
+    // Browse window so Browse & TopNavBar mount ONCE at their exact native dimensions with zero resize jank.
+    val enteringBrowseNeedsResize =
+        !isPlayer &&
+            wasPlayer &&
+            !hasWindowResizeConverged(
+                actualWindowW,
+                actualWindowH,
+                l.browseWidthDp,
+                l.browseHeightDp,
+            )
+    if (enteringBrowseNeedsResize && !waitingBrowseWindowSettle) {
+        waitingBrowseWindowSettle = true
+    } else if (isPlayer && waitingBrowseWindowSettle) {
+        waitingBrowseWindowSettle = false
+    }
 
     suspend fun applyResizeLock(mode: WindowResizeLockMode, reason: String) {
         if (appliedResizeLock == mode) return
@@ -3960,113 +3979,133 @@ fun WindowContainerScope.HomePage() {
     }
 
     // Resize window smoothly when switching between browse & player, changing video aspect/glow,
-    // or picking a size preset — strictly sequencing NonUniformResizable -> resize -> convergence
-    // -> UniformResizable so PICO OS 6 never clamps aspect changes against a stale uniform lock!
+    // or picking a size preset — strictly sequencing NonUniformResizable -> resize -> reactive
+    // convergence -> UniformResizable so PICO OS 6 transitions cleanly without double-layout stutter!
     LaunchedEffect(isPlayer, l.resize, l.playerVideoAspect, l.playerGlowMarginDp) {
-        val targetSize =
-            if (isPlayer) {
-                computeTargetPlayerWindowSize(
-                    preferredWidthDp = l.screenWidthDp,
-                    videoAspect = l.playerVideoAspect,
-                    glowMarginDp = l.playerGlowMarginDp,
-                )
-            } else {
-                TargetWindowSize(l.browseWidthDp, l.browseHeightDp)
-            }
-        val modeSwitched = hasInitializedWindow && (isPlayer != wasPlayer)
-        val forcePreset = l.resize != lastAppliedResize
-        val shouldApply =
-            hasInitializedWindow ||
-                isPlayer ||
-                l.hasSavedBrowseSize ||
-                forcePreset
-        hasInitializedWindow = true
-        lastAppliedResize = l.resize
-        val returningToBrowse = modeSwitched && !isPlayer
-        wasPlayer = isPlayer
-
-        if (returningToBrowse) {
-            browseLayoutEpoch++
-        }
-
-        // Coalesce rapid initial aspect-ratio transitions in Player so WorldSpace never drops back-to-back RPCs
-        if (shouldApply && isPlayer && !modeSwitched && !forcePreset) {
-            delay(55L)
-        }
-
-        val curW = latestActualW
-        val curH = latestActualH
-        val plan =
-            resolveWindowResizePlan(
-                isPlayer = isPlayer,
-                shouldApply = shouldApply,
-                forcePreset = forcePreset,
-                returningToBrowse = returningToBrowse,
-                actualWidthDp = curW,
-                actualHeightDp = curH,
-                targetWidthDp = targetSize.widthDp,
-                targetHeightDp = targetSize.heightDp,
-                currentLockMode = appliedResizeLock,
-            )
-
-        if (plan.shouldResize) {
-            if (plan.unlockBeforeResize) {
-                applyResizeLock(WindowResizeLockMode.NON_UNIFORM, "unlock-before-resize")
-                if (plan.unlockSettleDelayMs > 0L) {
-                    delay(plan.unlockSettleDelayMs)
+        try {
+            val targetSize =
+                if (isPlayer) {
+                    computeTargetPlayerWindowSize(
+                        preferredWidthDp = l.screenWidthDp,
+                        videoAspect = l.playerVideoAspect,
+                        glowMarginDp = l.playerGlowMarginDp,
+                    )
+                } else {
+                    TargetWindowSize(l.browseWidthDp, l.browseHeightDp)
                 }
+            val modeSwitched = hasInitializedWindow && (isPlayer != wasPlayer)
+            val forcePreset = l.resize != lastAppliedResize
+            val shouldApply =
+                hasInitializedWindow ||
+                    isPlayer ||
+                    l.hasSavedBrowseSize ||
+                    forcePreset
+            hasInitializedWindow = true
+            lastAppliedResize = l.resize
+            val returningToBrowse = modeSwitched && !isPlayer
+            wasPlayer = isPlayer
+
+            // Coalesce rapid initial aspect-ratio transitions in Player so WorldSpace never drops back-to-back RPCs
+            if (shouldApply && isPlayer && !modeSwitched && !forcePreset) {
+                delay(55L)
             }
-            val widthPx = with(density) { targetSize.widthDp.dp.roundToPx() }
-            val heightPx = with(density) { targetSize.heightDp.dp.roundToPx() }
-            l.lastProgrammaticResizeAtMs = android.os.SystemClock.elapsedRealtime()
-            l.lastRequestedWindowW = targetSize.widthDp
-            l.lastRequestedWindowH = targetSize.heightDp
-            android.util.Log.i(
-                "PureVideoWindow",
-                "Resize request: actual=${curW}x${curH}dp -> target=${targetSize.widthDp}x${targetSize.heightDp}dp " +
-                    "(${widthPx}x${heightPx}px, isPlayer=$isPlayer, aspect=${"%.2f".format(l.playerVideoAspect)}, " +
-                    "force=$forcePreset, modeSwitched=$modeSwitched)",
-            )
-            runCatching {
-                SpatialContainerUtils.resizeCurrentWindowContainer(ctx, widthPx, heightPx)
-            }
-            // Verify post-resize convergence and recover once while still unlocked if PICO OS 6 dropped/clamped
-            delay(220L)
-            var settledW = latestActualW
-            var settledH = latestActualH
-            if (!hasWindowResizeConverged(settledW, settledH, targetSize.widthDp, targetSize.heightDp)) {
+
+            val curW = latestActualW
+            val curH = latestActualH
+            val plan =
+                resolveWindowResizePlan(
+                    isPlayer = isPlayer,
+                    shouldApply = shouldApply,
+                    forcePreset = forcePreset,
+                    returningToBrowse = returningToBrowse,
+                    actualWidthDp = curW,
+                    actualHeightDp = curH,
+                    targetWidthDp = targetSize.widthDp,
+                    targetHeightDp = targetSize.heightDp,
+                    currentLockMode = appliedResizeLock,
+                )
+
+            if (plan.shouldResize) {
+                if (plan.unlockBeforeResize) {
+                    applyResizeLock(WindowResizeLockMode.NON_UNIFORM, "unlock-before-resize")
+                    val settleMs =
+                        if (returningToBrowse) minOf(plan.unlockSettleDelayMs, 32L)
+                        else plan.unlockSettleDelayMs
+                    if (settleMs > 0L) {
+                        delay(settleMs)
+                    }
+                }
+                val widthPx = with(density) { targetSize.widthDp.dp.roundToPx() }
+                val heightPx = with(density) { targetSize.heightDp.dp.roundToPx() }
+                l.lastProgrammaticResizeAtMs = android.os.SystemClock.elapsedRealtime()
+                l.lastRequestedWindowW = targetSize.widthDp
+                l.lastRequestedWindowH = targetSize.heightDp
                 android.util.Log.i(
                     "PureVideoWindow",
-                    "Resize retry: actual=${settledW}x${settledH}dp vs target=${targetSize.widthDp}x${targetSize.heightDp}dp",
+                    "Resize request: actual=${curW}x${curH}dp -> target=${targetSize.widthDp}x${targetSize.heightDp}dp " +
+                        "(${widthPx}x${heightPx}px, isPlayer=$isPlayer, aspect=${"%.2f".format(l.playerVideoAspect)}, " +
+                        "force=$forcePreset, modeSwitched=$modeSwitched)",
                 )
-                l.lastProgrammaticResizeAtMs = android.os.SystemClock.elapsedRealtime()
                 runCatching {
                     SpatialContainerUtils.resizeCurrentWindowContainer(ctx, widthPx, heightPx)
                 }
-                delay(180L)
-                settledW = latestActualW
-                settledH = latestActualH
-            }
-            android.util.Log.i(
-                "PureVideoWindow",
-                "Resize settled: actual=${settledW}x${settledH}dp vs target=${targetSize.widthDp}x${targetSize.heightDp}dp " +
-                    "(converged=${hasWindowResizeConverged(settledW, settledH, targetSize.widthDp, targetSize.heightDp)})",
-            )
-            if (returningToBrowse) {
-                // Force ViewRoot & Browse Detail subcomposition to re-measure at final settled bounds
-                runCatching {
-                    hostView.rootView.requestLayout()
-                    hostView.rootView.invalidate()
+                // Wait reactively for PICO OS 6 to deliver the resized bounds (~15-30ms typical)
+                // instead of burning a blind 220ms sleep; retry once if WorldSpace dropped/clamped.
+                withTimeoutOrNull(220L) {
+                    snapshotFlow {
+                        hasWindowResizeConverged(
+                            actualWindowW,
+                            actualWindowH,
+                            targetSize.widthDp,
+                            targetSize.heightDp,
+                        )
+                    }.first { it }
                 }
-                browseLayoutEpoch++
+                var settledW = latestActualW
+                var settledH = latestActualH
+                if (!hasWindowResizeConverged(settledW, settledH, targetSize.widthDp, targetSize.heightDp)) {
+                    android.util.Log.i(
+                        "PureVideoWindow",
+                        "Resize retry: actual=${settledW}x${settledH}dp vs target=${targetSize.widthDp}x${targetSize.heightDp}dp",
+                    )
+                    l.lastProgrammaticResizeAtMs = android.os.SystemClock.elapsedRealtime()
+                    runCatching {
+                        SpatialContainerUtils.resizeCurrentWindowContainer(ctx, widthPx, heightPx)
+                    }
+                    withTimeoutOrNull(180L) {
+                        snapshotFlow {
+                            hasWindowResizeConverged(
+                                actualWindowW,
+                                actualWindowH,
+                                targetSize.widthDp,
+                                targetSize.heightDp,
+                            )
+                        }.first { it }
+                    }
+                    settledW = latestActualW
+                    settledH = latestActualH
+                }
+                android.util.Log.i(
+                    "PureVideoWindow",
+                    "Resize settled: actual=${settledW}x${settledH}dp vs target=${targetSize.widthDp}x${targetSize.heightDp}dp " +
+                        "(converged=${hasWindowResizeConverged(settledW, settledH, targetSize.widthDp, targetSize.heightDp)})",
+                )
+            }
+
+            if (!isPlayer) {
+                waitingBrowseWindowSettle = false
+            }
+
+            // Always converge to final ResizeRestriction (UniformResizable in Player, NonUniformResizable in Browse)
+            applyResizeLock(
+                plan.finalLockMode,
+                if (plan.shouldResize) "post-resize-settled" else "already-matched",
+            )
+        } finally {
+            if (!isPlayer) {
+                waitingBrowseWindowSettle = false
             }
         }
-
-        // Always converge to final ResizeRestriction (UniformResizable in Player, NonUniformResizable in Browse)
-        applyResizeLock(
-            plan.finalLockMode,
-            if (plan.shouldResize) "post-resize-settled" else "already-matched",
-        )
     }
 
     CinemaEnvironmentStageController()
@@ -4267,14 +4306,24 @@ fun WindowContainerScope.HomePage() {
                 l.noteUserDraggedBrowseWindow(bw.value.roundToInt(), bh.value.roundToInt())
             }
         }
+        val browseRevealAlpha by
+            androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (!isPlayer && !waitingBrowseWindowSettle) 1f else 0f,
+                animationSpec = composeTween(durationMillis = 150, easing = FastOutSlowInEasing),
+                label = "browseRevealAlpha",
+            )
         if (!isPlayer) {
-            TopNavBar(l, local)
-            key(l.frame, browseLayoutEpoch) { Browse(l) }
-            if (l.navOverflowOpen) {
-                Box(
-                    Modifier.fillMaxSize()
-                        .silentClick("关闭更多媒体库") { l.navOverflowOpen = false }
-                )
+            if (!waitingBrowseWindowSettle) {
+                TopNavBar(l, local)
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = browseRevealAlpha }) {
+                    key(l.frame) { Browse(l) }
+                }
+                if (l.navOverflowOpen) {
+                    Box(
+                        Modifier.fillMaxSize()
+                            .silentClick("关闭更多媒体库") { l.navOverflowOpen = false }
+                    )
+                }
             }
         } else {
             key(t) { Cinema(l, t) }

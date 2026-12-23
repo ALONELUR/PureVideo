@@ -437,6 +437,9 @@ fun Screen(
                     cornerRadius = 0.dp,
                     enableMaterialBackground = false,
                 ) {
+                    // Pure visual halo extending 200-400dp past every edge — MUST be non-touchable so
+                    // eye-gaze rays over the left/right side wings never hit this background Augment!
+                    MakeAugmentNonTouchable("PhotonGlow")
                     Box(Modifier.size(glowAugWidth, glowAugHeight)) {
                         if (activeGlowBmp != null) {
                             Image(

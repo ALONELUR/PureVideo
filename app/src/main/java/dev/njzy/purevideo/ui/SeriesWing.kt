@@ -67,10 +67,10 @@ fun SeriesEpisodeLeftWing(a: Session, offsets: PlayerAugmentOffsets) {
     Augment(
         anchor = NormalizedPoint3D(0f, 0.5f, 0f),
         alignment = AugmentContentAlignment.CenterRight,
-        offset = DpOffset3D(offsets.leftWingOffsetX.dp, 0.dp, 24.dp),
+        offset = DpOffset3D(offsets.leftWingOffsetX.dp, 0.dp, 28.dp),
         rotation3D =
             Rotation3D(
-                degree = 26f,
+                degree = 16f,
                 axis = RotationAxis3D.Y,
                 pivot = NormalizedPoint3D(1f, 0.5f, 0f),
             ),
@@ -131,7 +131,7 @@ fun SeriesEpisodeLeftWing(a: Session, offsets: PlayerAugmentOffsets) {
                     GlassIconButton(
                         icon = icons.Close,
                         label = "关闭选集",
-                        size = 30.dp,
+                        size = 34.dp,
                         iconSize = 16.dp,
                         subtle = true,
                     ) {

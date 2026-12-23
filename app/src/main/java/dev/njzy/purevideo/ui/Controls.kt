@@ -739,6 +739,7 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
             cornerRadius = 0.dp,
             enableMaterialBackground = false,
         ) {
+            MakeAugmentNonTouchable("TimelinePreview")
             SpatialTimelinePreviewLane(
                 barWidth = barWidth,
                 trackStartDp = trackStartDp,
@@ -1088,11 +1089,11 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
             }
         }
 
-    // Concave theater wrap: spacious 396dp drawer hinged at -16° for effortless eye-gaze targeting on left tabs
+    // Concave theater wrap: spacious 396dp drawer hinged at -16° at z=28dp for effortless eye-gaze targeting
     Augment(
         anchor = NormalizedPoint3D(1f, 0.5f, 0f),
         alignment = AugmentContentAlignment.CenterLeft,
-        offset = DpOffset3D(offsets.rightDrawerOffsetX.dp, 0.dp, 18.dp),
+        offset = DpOffset3D(offsets.rightDrawerOffsetX.dp, 0.dp, 28.dp),
         rotation3D =
             Rotation3D(
                 degree = -16f,
