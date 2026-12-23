@@ -1,0 +1,153 @@
+<p align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png" width="96" alt="PureVideo" />
+</p>
+
+<h1 align="center">PureVideo</h1>
+
+<p align="center">
+  <strong>纯粹观影，忠于每一帧光影</strong>
+</p>
+
+<p align="center">
+  为 PICO Space Pro 打造的原生空间影院播放器
+</p>
+
+<p align="center">
+  <a href="https://github.com/njzydark/PureVideo/releases"><img src="https://img.shields.io/badge/version-v1.0.38-18181B?style=flat-square" alt="v1.0.38" /></a>
+  <img src="https://img.shields.io/badge/PICO%20OS-6.3%2B-18181B?style=flat-square" alt="PICO OS 6.3+" />
+  <a href="https://github.com/njzydark/PureVideo/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-18181B?style=flat-square" alt="GPL-3.0" /></a>
+</p>
+
+<p align="center">
+  <a href="https://njzydark.github.io/PureVideo/">官方网站</a> &nbsp;·&nbsp;
+  <a href="#下载与安装">下载安装</a> &nbsp;·&nbsp;
+  <a href="#核心体验">核心体验</a> &nbsp;·&nbsp;
+  <a href="#环境要求与自行构建">自行构建</a> &nbsp;·&nbsp;
+  <a href="#深入技术文档">技术文档</a> &nbsp;·&nbsp;
+  <a href="#开源致谢与许可">开源致谢</a>
+</p>
+
+<br />
+
+<p align="center">
+  <img src="website/public/assets/screens/library-home.webp" alt="PureVideo 空间片库首页实拍" width="100%" />
+</p>
+
+---
+
+## 核心体验
+
+### 全源片库，一幕尽收
+
+直连 Emby、Jellyfin、SMB、WebDAV、哔哩哔哩与本机目录，所有影音收藏都汇聚在同一座空间片库里。纯净海报墙、多版本选片、演职员推荐与影片详情主题曲自然衔接，用眼神和手势轻捏即可开看。
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="website/public/assets/screens/library-detail.webp" alt="影片详情与多版本选择" width="100%" />
+    </td>
+    <td width="50%">
+      <img src="website/public/assets/screens/all-sources.webp" alt="统一添加多种媒体来源" width="100%" />
+    </td>
+  </tr>
+</table>
+
+<br />
+
+### HDR，明暗有层次
+
+支持 4K HDR10、HDR Vivid 与杜比视界，配合 PICO 空间音频与杜比全景声；从夜空的暗部到火光的亮处，画面层次依然通透细腻。打开柔和的银幕边缘羽化与随画面流动的外沿柔光，再一键步入从正前方包裹至身后的纯黑影院，让注意力只留在电影本身。
+
+<p align="center">
+  <img src="website/public/assets/videos/photon-glow-poster.webp" alt="HDR 动态外沿柔光与纯黑影院实拍" width="100%" />
+</p>
+
+<br />
+
+### 真双眼 3D 蓝光原盘
+
+直接读取 3D MVC 蓝光原盘 ISO，无需提前转码，左右眼各享独立的完整 1080p 画面。自动裁去宽银幕黑边并识别左右眼序，立体深度可随观感自由调节，并原生呈现 ASS 特效字幕与蓝光图形字幕。
+
+<p align="center">
+  <img src="website/public/assets/screens/mvc-3d-drawer.webp" alt="3D 蓝光原盘自动去黑边与 3D 专属设置" width="100%" />
+</p>
+
+<br />
+
+### 空间双翼 · 离线也能看
+
+在 B 站看视频时，左侧是流动弹幕，右侧是原生评论区，画面始终留在正中；追剧时在左翼随时切换多季选集，摘下头显自动暂停。提前将想看的影片缓存到本地，没有网络时离线也能看。
+
+<p align="center">
+  <img src="website/public/assets/screens/bili-dual-wings.webp" alt="B 站左翼弹幕流与右翼评论区" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="website/public/assets/screens/library-series.webp" alt="追剧左翼多季选集面板" width="100%" />
+    </td>
+    <td width="50%">
+      <img src="website/public/assets/screens/offline-cache.webp" alt="离线缓存影片管理" width="100%" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## 下载与安装
+
+- **运行环境**：PICO Space Pro · PICO OS 6.3+ · Android 15+（`arm64-v8a`）
+- **预构建安装包**：前往 [GitHub Releases](https://github.com/njzydark/PureVideo/releases/latest) 下载最新 `PureVideo-v*-arm64-v8a.apk`，可直接传至头显内通过文件管理安装，或使用 ADB 安装：
+
+```bash
+adb install -r PureVideo-v1.0.38-arm64-v8a.apk
+```
+
+---
+
+## 环境要求与自行构建
+
+- **构建环境**：JDK 17+ · Android SDK 35 · Android NDK 28 · CMake 3.22.1
+
+```bash
+# 运行单元测试并构建 Debug APK（无需签名配置）
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+
+# 通过 ADB 安装到设备并启动
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell monkey -p dev.njzy.purevideo -c android.intent.category.LAUNCHER 1
+```
+
+如需构建已签名的 Release 包，可通过环境变量 `PUREVIDEO_SIGNING_PROPS` 指定本地签名配置文件路径，或在本地 `local.properties` 中添加 `signing.properties=<路径>`（仅在本机读取，切勿提交至版本库），文件包含 `storeFile`、`storePassword`、`keyAlias` 与 `keyPassword` 四个字段，随后执行：
+
+```bash
+./gradlew :app:testReleaseUnitTest :app:assembleRelease
+```
+
+---
+
+## 深入技术文档
+
+如果你想了解底层渲染、色彩管线、原盘解码或空间光学交互的工程实现，可以进一步阅读：
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — 模块架构、原生库构成与设置持久化设计
+- [`docs/PLAYBACK_AND_MEDIA.md`](docs/PLAYBACK_AND_MEDIA.md) — HDR 色彩链路、3D 蓝光原盘播放、多协议媒体源与离线缓存引擎
+- [`docs/SPATIAL_UI_AND_OPTICS.md`](docs/SPATIAL_UI_AND_OPTICS.md) — 空间光学界面、影院光效与眼手交互规范
+- [`docs/VERIFICATION_AND_RELEASE.md`](docs/VERIFICATION_AND_RELEASE.md) — 单元测试、打包对齐验证、自动化 CI 与发布流程
+- [`docs/CHANGELOG.md`](docs/CHANGELOG.md) — 版本迭代记录与重要修复说明
+
+---
+
+## 开源致谢与许可
+
+PureVideo 受益于以下优秀的开源项目（对应许可证正文保存在 [`licenses/`](licenses/) 目录）：
+
+- **[AndroidX Media3](https://github.com/androidx/media)**（Apache-2.0）— [`licenses/Media3.txt`](licenses/Media3.txt)
+- **[FFmpeg](https://ffmpeg.org/)**（LGPL / GPL）— [`licenses/FFmpeg.txt`](licenses/FFmpeg.txt)
+- **[edge264-mvc](https://github.com/jens-duttke/edge264-mvc)**（BSD-3-Clause）— [`licenses/edge264-mvc.txt`](licenses/edge264-mvc.txt)
+- **[libbluray](https://www.videolan.org/developers/libbluray.html)** & **[libudfread](https://code.videolan.org/videolan/libudfread)**（LGPL-2.1）— [`licenses/libbluray.txt`](licenses/libbluray.txt) · [`licenses/libudfread.txt`](licenses/libudfread.txt)
+- **[libass](https://github.com/libass/libass)** · **[HarfBuzz](https://github.com/harfbuzz/harfbuzz)** · **[FriBidi](https://github.com/fribidi/fribidi)** · **[FreeType](https://freetype.org/)**
+- **[SMBJ](https://github.com/hierynomus/smbj)**（Apache-2.0）· **[OkHttp](https://square.github.io/okhttp/)**（Apache-2.0）
+
+本项目源代码基于 **[GNU General Public License v3.0](LICENSE)** 开源发布。`PureVideo` 品牌名称、应用图标及官方视觉资产归原作者专有，分叉或二次分发请参阅 [`TRADEMARK.md`](TRADEMARK.md)；欢迎通过 [`CONTRIBUTING.md`](CONTRIBUTING.md) 参与贡献。

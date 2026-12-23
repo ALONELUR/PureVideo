@@ -1,0 +1,896 @@
+package dev.njzy.purevideo.ui
+
+import android.content.Context
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.*
+import dev.njzy.purevideo.core.model.*
+import dev.njzy.purevideo.core.offline.OfflineDownloadManager
+import dev.njzy.purevideo.core.offline.OfflineTask
+import dev.njzy.purevideo.core.source.*
+import dev.njzy.purevideo.core.storage.Vault
+import dev.njzy.purevideo.player.PrewarmedMvcRegistry
+import dev.njzy.purevideo.player.resolveDisc
+import kotlinx.coroutines.*
+
+/** Pure JVM recent search history helpers (dedupes case-insensitively, preserves most-recent first). */
+/** Pure JVM helper: guards Spatial window resize triggers against minor 1-3% aspect quantization drift. */
+fun shouldUpdatePlayerVideoAspect(
+    currentAspect: Float,
+    nextAspect: Float,
+    threshold: Float = 0.04f,
+): Boolean {
+    val quantNext = kotlin.math.round(nextAspect.coerceIn(0.45f, 3.2f) * 100f) / 100f
+    return kotlin.math.abs(quantNext - currentAspect) >= threshold - 1e-4f
+}
+
+fun parseSearchHistoryPref(raw: String): List<String> =
+    raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10)
+
+fun serializeSearchHistoryPref(items: List<String>): String =
+    items.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(10).joinToString("\n")
+
+fun addSearchHistoryTerm(existing: List<String>, term: String, maxItems: Int = 10): List<String> {
+    val clean = term.trim()
+    if (clean.isEmpty()) return existing
+    return (listOf(clean) + existing.filterNot { it.equals(clean, ignoreCase = true) }).take(maxItems)
+}
+
+class Frame(val node: NavigationNode, val detail: Entry? = null) {
+    var page by mutableStateOf(Page(emptyList()))
+    var number = 1
+    var cursor = ""
+    var seasonId by mutableStateOf("")
+    var filterId by mutableStateOf("")
+    var loadingMore by mutableStateOf(false)
+    var refreshing by mutableStateOf(false)
+    var loadMoreError by mutableStateOf(false)
+    var refreshSeq = 0
+    var lastAutoLoadAtMs = 0L
+    var consecutiveEmptyLoads = 0
+    var moreJob: Job? = null
+    val scroll = LazyListState()
+    val horizontal = mutableMapOf<Int, LazyListState>()
+}
+
+class Shelf(val source: SourceInstance) {
+    val frames =
+        mutableStateListOf(
+            Frame(
+                NavigationNode(
+                    "home",
+                    when {
+                        source.kind == Kind.OFFLINE -> "离线缓存"
+                        source.caps.files -> "根目录"
+                        source.kind == Kind.BILI -> "推荐"
+                        else -> "首页"
+                    },
+                )
+            )
+        )
+    var nodes by mutableStateOf(listOf<NavigationNode>())
+    var sort by mutableIntStateOf(0)
+    val bili by lazy { Bili(source) }
+}
+
+class Library(val ctx: Context, val scope: CoroutineScope) {
+    val vault = Vault(ctx)
+    val offline = OfflineDownloadManager.get(ctx)
+    val guest = SourceInstance(Kind.BILI, "B 站", id = "public")
+    val offlineSource = SourceInstance(Kind.OFFLINE, "离线缓存", id = "offline")
+    val sources =
+        mutableStateListOf(guest, offlineSource).apply {
+            addAll(vault.sources().filterNot { it.kind == Kind.OFFLINE })
+        }
+    private val shelves = mutableMapOf<String, Shelf>()
+    var shelf by mutableStateOf(Shelf(sources.find { it.id == vault.get("last") } ?: guest))
+    var focusedOfflineTaskId by mutableStateOf("")
+    var seasonDownloadSheetOpen by mutableStateOf(false)
+    var requestNotificationPermission: (() -> Unit)? = null
+    val s
+        get() = shelf.source
+
+    val frame
+        get() = shelf.frames.last()
+
+    var sheet by mutableStateOf("")
+    var error by mutableStateOf("")
+    var resize by mutableIntStateOf(0)
+    var screenWidthDp by mutableIntStateOf(
+        vault.get("screen").toIntOrNull()?.coerceIn(640, 2700) ?: 1600
+    )
+    var browseWidthDp by mutableIntStateOf(
+        vault.get("browse_w").toIntOrNull()?.coerceIn(860, 2700)
+            ?: vault.get("browse").toIntOrNull()?.coerceIn(860, 2700)
+            ?: 1280
+    )
+    var browseHeightDp by mutableIntStateOf(
+        vault.get("browse_h").toIntOrNull()?.coerceIn(520, 1800)
+            ?: (browseWidthDp * 9 / 16).coerceIn(520, 1800)
+    )
+    val hasSavedBrowseSize: Boolean
+        get() =
+            vault.get("browse_w").toIntOrNull() != null ||
+                vault.get("browse").toIntOrNull() != null
+    var playerVideoAspect by mutableFloatStateOf(16f / 9f)
+    var playerGlowMarginDp by mutableFloatStateOf(0f)
+    var playerControlsVisible by mutableStateOf(true)
+    var lastProgrammaticResizeAtMs = 0L
+    var lastRequestedWindowW = 0
+    var lastRequestedWindowH = 0
+    var lastDriftRecoverySig = ""
+    var busy by mutableStateOf(false)
+    var navOverflowOpen by mutableStateOf(false)
+    var fileViewMode by mutableStateOf(FileViewMode.fromPref(vault.get("file_view_mode")))
+        private set
+    var themeMusicMuted by mutableStateOf(vault.get("theme_music_muted") == "1")
+        private set
+    var searchHistory by mutableStateOf(parseSearchHistoryPref(vault.get("search_history")))
+        private set
+    var autoPauseOnDoff by mutableStateOf(vault.readGlobalCinemaPrefs()?.autoPauseOnDoff ?: true)
+        private set
+
+    fun updateAutoPauseOnDoff(enabled: Boolean) {
+        if (autoPauseOnDoff == enabled) return
+        autoPauseOnDoff = enabled
+        val existing = vault.readGlobalCinemaPrefs() ?: GlobalCinemaPrefs()
+        vault.writeGlobalCinemaPrefs(existing.copy(autoPauseOnDoff = enabled))
+    }
+
+    fun selectFileViewMode(mode: FileViewMode) {
+        if (fileViewMode == mode) return
+        fileViewMode = mode
+        vault.set("file_view_mode", mode.prefValue)
+    }
+
+    fun toggleThemeMusicMute() {
+        themeMusicMuted = !themeMusicMuted
+        vault.set("theme_music_muted", if (themeMusicMuted) "1" else "0")
+    }
+
+    fun recordSearchQuery(term: String) {
+        val next = addSearchHistoryTerm(searchHistory, term)
+        searchHistory = next
+        vault.set("search_history", serializeSearchHistoryPref(next))
+    }
+
+    fun clearSearchHistory() {
+        searchHistory = emptyList()
+        vault.set("search_history", "")
+    }
+
+    fun setScreenWidthPreset(widthDp: Int) {
+        val clamped = widthDp.coerceIn(640, 2700)
+        screenWidthDp = clamped
+        lastDriftRecoverySig = ""
+        vault.set("screen", "$clamped")
+        resize++
+    }
+
+    fun setBrowseWindowPreset(widthDp: Int) {
+        val clampedW = widthDp.coerceIn(860, 2700)
+        val clampedH = (clampedW * 9 / 16).coerceIn(520, 1800)
+        browseWidthDp = clampedW
+        browseHeightDp = clampedH
+        vault.set("browse", "$clampedW")
+        vault.set("browse_w", "$clampedW")
+        vault.set("browse_h", "$clampedH")
+        resize++
+    }
+
+    fun noteUserDraggedBrowseWindow(actualWidthDp: Int, actualHeightDp: Int) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastProgrammaticResizeAtMs < 1500L) return
+        if (kotlin.math.abs(actualWidthDp - lastRequestedWindowW) <= 20 &&
+            kotlin.math.abs(actualHeightDp - lastRequestedWindowH) <= 20
+        ) {
+            return
+        }
+        val clampedW = actualWidthDp.coerceIn(860, 2700)
+        val clampedH = actualHeightDp.coerceIn(520, 1800)
+        if (kotlin.math.abs(clampedW - browseWidthDp) >= 20 ||
+            kotlin.math.abs(clampedH - browseHeightDp) >= 20
+        ) {
+            browseWidthDp = clampedW
+            browseHeightDp = clampedH
+            vault.set("browse", "$clampedW")
+            vault.set("browse_w", "$clampedW")
+            vault.set("browse_h", "$clampedH")
+            lastRequestedWindowW = actualWidthDp
+            lastRequestedWindowH = actualHeightDp
+        }
+    }
+
+    fun updateActiveVideoGeometry(aspect: Float, glowMarginDp: Float) {
+        val quantAspect = kotlin.math.round(aspect.coerceIn(0.45f, 3.2f) * 100f) / 100f
+        val quantGlow = ((glowMarginDp.coerceIn(0f, 120f) / 8f).toInt() * 8f)
+        if (shouldUpdatePlayerVideoAspect(playerVideoAspect, quantAspect)) {
+            playerVideoAspect = quantAspect
+            lastDriftRecoverySig = ""
+        }
+        if (kotlin.math.abs(quantGlow - playerGlowMarginDp) >= 8f) {
+            playerGlowMarginDp = quantGlow
+            lastDriftRecoverySig = ""
+        }
+    }
+
+    fun recoverDetachedPlayerWindowIfNeeded(
+        actualWidthDp: Int,
+        actualHeightDp: Int,
+        fittedWidthDp: Float,
+        fittedHeightDp: Float,
+        videoAspect: Float,
+    ) {
+        val target =
+            computeTargetPlayerWindowSize(
+                preferredWidthDp = screenWidthDp,
+                videoAspect = videoAspect,
+                glowMarginDp = playerGlowMarginDp,
+            )
+        val drift =
+            evaluatePlayerWindowAspectDrift(
+                actualWidthDp = actualWidthDp,
+                actualHeightDp = actualHeightDp,
+                fittedWidthDp = fittedWidthDp,
+                fittedHeightDp = fittedHeightDp,
+                targetWidthDp = target.widthDp,
+                targetHeightDp = target.heightDp,
+                glowMarginDp = playerGlowMarginDp,
+                previousRecoverySig = lastDriftRecoverySig,
+            )
+        if (!drift.drifted) {
+            lastDriftRecoverySig = ""
+            return
+        }
+        if (drift.shouldRecover) {
+            lastDriftRecoverySig = drift.signature
+            android.util.Log.i(
+                "PureVideoWindow",
+                "Post-resize drift recovery: actual=${actualWidthDp}x${actualHeightDp}dp " +
+                    "fitted=${fittedWidthDp.toInt()}x${fittedHeightDp.toInt()}dp " +
+                    "target=${target.widthDp}x${target.heightDp}dp " +
+                    "(excess=${drift.excessWidthDp}x${drift.excessHeightDp}dp) -> resize++",
+            )
+            resize++
+        }
+    }
+
+    fun noteUserDraggedWindow(
+        actualWidthDp: Int,
+        actualHeightDp: Int,
+        fittedWidthDp: Float,
+        fittedHeightDp: Float,
+        videoAspect: Float,
+    ) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastProgrammaticResizeAtMs < 1100L) return
+        val res =
+            evaluateDraggedPlayerWindow(
+                actualWidthDp = actualWidthDp,
+                actualHeightDp = actualHeightDp,
+                fittedWidthDp = fittedWidthDp,
+                fittedHeightDp = fittedHeightDp,
+                videoAspect = videoAspect,
+                currentPreferredWidthDp = screenWidthDp,
+                glowMarginDp = playerGlowMarginDp,
+            )
+        if (res.preferredChanged) {
+            screenWidthDp = res.newPreferredWidthDp
+            lastDriftRecoverySig = ""
+            vault.set("screen", "${res.newPreferredWidthDp}")
+        }
+        if (res.needsAspectSnap) {
+            val ideal =
+                computeTargetPlayerWindowSize(
+                    preferredWidthDp = res.newPreferredWidthDp,
+                    videoAspect = videoAspect,
+                    glowMarginDp = playerGlowMarginDp,
+                )
+            val snapSig = "drag:${actualWidthDp}x${actualHeightDp}->${ideal.widthDp}x${ideal.heightDp}"
+            if (snapSig != lastDriftRecoverySig) {
+                lastDriftRecoverySig = snapSig
+                android.util.Log.i(
+                    "PureVideoWindow",
+                    "User drag aspect snap: actual=${actualWidthDp}x${actualHeightDp}dp " +
+                        "fitted=${fittedWidthDp.toInt()}x${fittedHeightDp.toInt()}dp " +
+                        "ideal=${ideal.widthDp}x${ideal.heightDp}dp -> resize++",
+                )
+                // Snap WindowContainer snugly onto the fitted video edges so controls & PICO bottom icon never drift away
+                resize++
+            }
+        } else {
+            lastDriftRecoverySig = ""
+            if (res.preferredChanged) {
+                lastRequestedWindowW = actualWidthDp
+                lastRequestedWindowH = actualHeightDp
+            }
+        }
+    }
+    var target by mutableStateOf<PlaybackTarget?>(null)
+    var pending by mutableStateOf<PlaybackTarget?>(null)
+    var start: Long? = null
+    var pendingPlaySpeed: Float? = null
+    private var job: Job? = null
+    private val generation = Generation()
+    var retry: (() -> Unit)? = null
+
+    fun cancel() {
+        val stalePrewarm = pending?.prewarmToken.orEmpty()
+        job?.cancel()
+        generation.next()
+        busy = false
+        navOverflowOpen = false
+        seasonDownloadSheetOpen = false
+        error = ""
+        sheet = ""
+        retry = null
+        pending = null
+        pendingPlaySpeed = null
+        if (stalePrewarm.isNotBlank()) {
+            PrewarmedMvcRegistry.release(stalePrewarm)
+        }
+    }
+
+    fun openOfflineDownloads(taskId: String = "") {
+        cancel()
+        if (target != null) {
+            target = null
+        }
+        playerControlsVisible = true
+        playerVideoAspect = 16f / 9f
+        playerGlowMarginDp = 0f
+        lastDriftRecoverySig = ""
+        focusedOfflineTaskId = taskId
+        choose(offlineSource)
+    }
+
+    fun enqueueEmbyDownload(
+        entry: Entry,
+        seriesName: String = "",
+        seasonId: String = "",
+        seasonName: String = "",
+    ) {
+        requestNotificationPermission?.invoke()
+        val res =
+            offline.enqueueFromEmby(
+                source = s,
+                entry = entry,
+                seriesName = seriesName,
+                seasonId = seasonId,
+                seasonName = seasonName,
+            )
+        if (!res.ok && res.message.isNotBlank()) {
+            error = res.message
+        }
+    }
+
+    fun enqueueFileDownload(entry: Entry) {
+        requestNotificationPermission?.invoke()
+        val res = offline.enqueueFromFileSource(s, entry)
+        if (!res.ok && res.message.isNotBlank()) {
+            error = res.message
+        }
+    }
+
+    fun playOfflineTask(task: OfflineTask) {
+        task({
+            val localTarget = offline.buildOfflinePlaybackTarget(offlineSource, task)
+            resolveDisc(ctx, localTarget)
+        }) { resolved ->
+            historyParent = null
+            ready(resolved)
+        }
+    }
+
+    fun modal(name: String) {
+        cancel()
+        sheet = name
+    }
+
+    fun <T> task(work: () -> T, done: (T) -> Unit) {
+        job?.cancel()
+        val n = generation.next()
+        busy = true
+        error = ""
+        retry = { task(work, done) }
+        job =
+            scope.launch {
+                try {
+                    val value = withContext(Dispatchers.IO) { work() }
+                    if (generation.valid(n)) {
+                        busy = false
+                        retry = null
+                        done(value)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (generation.valid(n)) {
+                        busy = false
+                        error =
+                            (e as? Failure)?.label
+                                ?: when (e) {
+                                    is SecurityException -> "目录授权失效，请重新选择"
+                                    is java.net.UnknownHostException -> "无法解析地址，请检查网络"
+                                    else -> "读取失败，请检查地址、权限和网络"
+                                }
+                    }
+                }
+            }
+    }
+
+    fun choose(source: SourceInstance) {
+        cancel()
+        shelves[s.id] = shelf
+        shelf = shelves.getOrPut(source.id) { Shelf(source) }
+        vault.set("last", s.id)
+        if (source.kind != Kind.OFFLINE && frame.page.sections.isEmpty()) load()
+    }
+
+    fun add(source: SourceInstance) {
+        vault.save(source)
+        sources.add(source)
+        choose(source)
+    }
+
+    fun playHistory(h: History) {
+        val src = s
+        if (src.caps.files) {
+            val path = h.parent
+            task({
+                val rows =
+                    when (src.kind) {
+                        Kind.LOCAL -> local(ctx, src, path)
+                        Kind.SMB -> smbListDir(src, path)
+                        else -> dav(src, path)
+                    }
+                files(rows, 0).sections.first().entries.firstOrNull {
+                    it.id == h.id && it.version == h.version
+                } ?: throw Failure("文件已移动或版本已更换，请重新选择")
+            }) {
+                play(it, parent = path, preferred = h.title)
+            }
+        } else if (src.isMediaServer) {
+            task({ Emby(src).detail(Entry(h.id, h.name)) }) { page ->
+                val entries = page.sections.firstOrNull()?.entries.orEmpty()
+                val found =
+                    entries.find { it.id == h.id && (h.version.isBlank() || it.version == h.version) }
+                        ?: entries.find { it.id == h.id }
+                        ?: entries.find { h.version.isNotBlank() && it.version == h.version }
+                        ?: page.hero?.takeIf {
+                            it.itemType != "Series" &&
+                                it.itemType != "BoxSet" &&
+                                (it.version == h.version || h.version.isBlank())
+                        }
+                        ?: page.hero
+                if (found != null) play(found.copy(name = h.name), preferred = h.title)
+                else error = "版本已更换，请重新选择"
+            }
+        } else play(Entry(h.id, h.name, version = h.version, aid = h.aid))
+    }
+
+    fun remove() {
+        if (s.id == guest.id || s.id == offlineSource.id) return
+        val old = s
+        choose(guest)
+        shelves.remove(old.id)
+        sources.remove(old)
+        vault.remove(old.id)
+        if (old.kind == Kind.SMB) closeAllSmbSessions()
+    }
+
+    fun refresh() {
+        val sh = shelf
+        val src = sh.source
+        if (src.kind == Kind.OFFLINE) return
+        val f = frame
+        if (f.refreshing || busy) return
+        f.moreJob?.cancel()
+        f.moreJob = null
+        f.loadingMore = false
+        f.loadMoreError = false
+        f.consecutiveEmptyLoads = 0
+        f.refreshing = true
+        f.refreshSeq++
+        val seq = f.refreshSeq
+        val id = f.node.id
+        val previous = f.page.sections.firstOrNull()?.entries.orEmpty()
+        if (src.kind == Kind.BILI && id == "fav") {
+            sh.bili.clearFavCache()
+        }
+        scope.launch {
+            try {
+                val page =
+                    withContext(Dispatchers.IO) {
+                        when (src.kind) {
+                            Kind.BILI ->
+                                f.detail?.let { sh.bili.detail(it) }
+                                    ?: sh.bili.feed(
+                                        id,
+                                        1,
+                                        previous,
+                                        cursor = "",
+                                        filterId = f.filterId,
+                                        refreshSeq = seq,
+                                    )
+                            Kind.EMBY,
+                            Kind.JELLYFIN ->
+                                f.detail?.let { Emby(src).detail(it, f.seasonId) }
+                                    ?: Emby(src).page(id, 1, f.node.type, sh.sort)
+                            else -> {
+                                val dir = if (id == "home") src.root else id
+                                files(
+                                    when (src.kind) {
+                                        Kind.DAV -> dav(src, dir)
+                                        Kind.SMB -> smbListDir(src, dir)
+                                        else -> local(ctx, src, dir)
+                                    },
+                                    sh.sort,
+                                )
+                            }
+                        }
+                    }
+                if (frame === f) {
+                    if (page.nodes.isNotEmpty()) sh.nodes = page.nodes
+                    f.number = 1
+                    f.cursor = page.cursor
+                    if (page.selectedSeasonId.isNotBlank()) f.seasonId = page.selectedSeasonId
+                    if (page.selectedFilterId.isNotBlank()) f.filterId = page.selectedFilterId
+                    f.page = page
+                    runCatching { f.scroll.scrollToItem(0) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep existing items visible if pull-to-refresh encounters a transient network hiccup
+            } finally {
+                f.refreshing = false
+            }
+        }
+    }
+
+    fun load(more: Boolean = false) {
+        val sh = shelf
+        val src = sh.source
+        if (src.kind == Kind.OFFLINE) return
+        val f = frame
+        if (more) {
+            if (f.loadingMore || f.refreshing || busy || !f.page.next) return
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (nowMs - f.lastAutoLoadAtMs < 450L) return
+            f.lastAutoLoadAtMs = nowMs
+            val id = f.node.id
+            val p = f.number + 1
+            val previous = f.page.sections.firstOrNull()?.entries.orEmpty()
+            f.loadingMore = true
+            f.loadMoreError = false
+            f.moreJob?.cancel()
+            f.moreJob =
+                scope.launch {
+                    try {
+                        val page =
+                            withContext(Dispatchers.IO) {
+                                when (src.kind) {
+                                    Kind.BILI ->
+                                        sh.bili.feed(
+                                            id,
+                                            p,
+                                            previous,
+                                            cursor = f.cursor,
+                                            filterId = f.filterId,
+                                            refreshSeq = f.refreshSeq,
+                                        )
+                                    Kind.EMBY,
+                                    Kind.JELLYFIN -> Emby(src).page(id, p, f.node.type, sh.sort)
+                                    else -> f.page
+                                }
+                            }
+                        if (frame === f) {
+                            f.number = p
+                            f.cursor = page.cursor
+                            val mergedSections =
+                                page.sections.map {
+                                    it.copy(
+                                        entries =
+                                            (previous + it.entries).distinctBy { e -> e.id }
+                                    )
+                                }
+                            val newCount = mergedSections.firstOrNull()?.entries?.size ?: previous.size
+                            if (newCount <= previous.size) {
+                                f.consecutiveEmptyLoads++
+                            } else {
+                                f.consecutiveEmptyLoads = 0
+                            }
+                            f.page =
+                                page.copy(
+                                    sections = mergedSections,
+                                    next = page.next && f.consecutiveEmptyLoads < 2,
+                                )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (frame === f) f.loadMoreError = true
+                    } finally {
+                        f.loadingMore = false
+                    }
+                }
+            return
+        }
+        val id = f.node.id
+        val previous = f.page.sections.firstOrNull()?.entries.orEmpty()
+        f.moreJob?.cancel()
+        f.moreJob = null
+        f.loadingMore = false
+        f.loadMoreError = false
+        f.consecutiveEmptyLoads = 0
+        task({
+            when (src.kind) {
+                Kind.BILI ->
+                    f.detail?.let { sh.bili.detail(it) }
+                        ?: sh.bili.feed(
+                            id,
+                            1,
+                            previous,
+                            cursor = "",
+                            filterId = f.filterId,
+                            refreshSeq = f.refreshSeq,
+                        )
+                Kind.EMBY,
+                Kind.JELLYFIN ->
+                    f.detail?.let { Emby(src).detail(it, f.seasonId) }
+                        ?: Emby(src).page(id, 1, f.node.type, sh.sort)
+                else -> {
+                    val dir = if (id == "home") src.root else id
+                    files(
+                        when (src.kind) {
+                            Kind.DAV -> dav(src, dir)
+                            Kind.SMB -> smbListDir(src, dir)
+                            else -> local(ctx, src, dir)
+                        },
+                        sh.sort,
+                    )
+                }
+            }
+        }) { page ->
+            if (page.nodes.isNotEmpty()) sh.nodes = page.nodes
+            f.number = 1
+            f.cursor = page.cursor
+            if (page.selectedSeasonId.isNotBlank()) f.seasonId = page.selectedSeasonId
+            if (page.selectedFilterId.isNotBlank()) f.filterId = page.selectedFilterId
+            f.page = page
+        }
+    }
+
+    fun selectSeason(seasonId: String) {
+        val f = frame
+        if (f.seasonId == seasonId) return
+        f.seasonId = seasonId
+        load()
+    }
+
+    fun selectFilter(filterId: String) {
+        val f = frame
+        if (f.filterId == filterId) return
+        f.filterId = filterId
+        f.cursor = ""
+        f.number = 1
+        load()
+    }
+
+    fun visit(n: NavigationNode, entry: Entry? = null, root: Boolean = false) {
+        cancel()
+        if (root) shelf.frames.clear()
+        shelf.frames.add(Frame(n, entry))
+        load()
+    }
+
+    fun back(index: Int = shelf.frames.lastIndex - 1) {
+        cancel()
+        while (shelf.frames.lastIndex > index.coerceAtLeast(0)) shelf.frames.removeAt(
+            shelf.frames.lastIndex
+        )
+        if (frame.page.sections.isEmpty()) load()
+    }
+
+    fun open(e: Entry, action: String) {
+        when {
+            e.folder -> visit(NavigationNode(e.id, e.name, e.itemType))
+            action == "play" -> {
+                val resumeAt =
+                    if (s.kind == Kind.BILI && frame.node.id == "history" && e.progress > 0L) e.progress
+                    else null
+                play(e, at = resumeAt)
+            }
+            action == "version" -> {
+                val curHero = frame.page.hero
+                frame.page =
+                    frame.page.copy(
+                        hero =
+                            e.copy(
+                                name = curHero?.name ?: e.name,
+                                logo = e.logo.ifBlank { curHero?.logo.orEmpty() },
+                            )
+                    )
+            }
+            else -> visit(NavigationNode(e.id, e.name, e.itemType), e)
+        }
+    }
+
+    fun link(text: String) {
+        val input = text.trim()
+        task({
+            share(input)
+                ?: run {
+                    val u = safe(input)
+                    val src = SourceInstance(Kind.LINK, "临时链接", id = "temporary")
+                    resolveDisc(
+                        ctx,
+                        PlaybackTarget(src, Entry(digest(input), "临时视频"), u.toString()),
+                    )
+                }
+        }) { result ->
+            if (result is Entry) {
+                if (s.kind != Kind.BILI) choose(guest)
+                open(result, "detail")
+            } else ready(result as PlaybackTarget)
+        }
+    }
+
+    var historyParent: String? = null
+
+    fun play(
+        e: Entry,
+        at: Long? = null,
+        parent: String? = null,
+        preferred: String = "",
+        episodeQueue: List<Entry> = emptyList(),
+        carrySpeed: Float? = null,
+    ) {
+        if (e.itemType == "Series" || e.itemType == "BoxSet") {
+            val childEntries = frame.page.sections.firstOrNull()?.entries.orEmpty()
+            val focusId = frame.page.focusEpisodeId
+            val playable =
+                childEntries.firstOrNull { focusId.isNotBlank() && it.id == focusId }
+                    ?: childEntries.firstOrNull { it.progress > 0 }
+                    ?: childEntries.firstOrNull()
+            if (playable != null && playable.itemType != "Series" && playable.itemType != "BoxSet") {
+                play(playable, at, parent, preferred, childEntries, carrySpeed)
+            } else {
+                open(e, "detail")
+            }
+            return
+        }
+        val sh = shelf
+        val src = sh.source
+        val prefQn = vault.get("bili_pref_qn").toIntOrNull() ?: 0
+        val prefAudio = vault.get("bili_pref_audio").toIntOrNull() ?: 0
+        val effectiveQueue =
+            episodeQueue.ifEmpty {
+                if (src.isMediaServer && e.itemType == "Episode") {
+                    frame.page.sections.firstOrNull()?.entries.orEmpty().filter { it.itemType == "Episode" }
+                } else {
+                    emptyList()
+                }
+            }
+        task({
+            if (src.kind == Kind.OFFLINE) {
+                val offlineTask =
+                    offline.tasks.value.firstOrNull { it.taskId == e.id }
+                        ?: throw Failure("离线缓存文件已不存在")
+                val localTarget = offline.buildOfflinePlaybackTarget(offlineSource, offlineTask)
+                resolveDisc(ctx, localTarget)
+            } else {
+                val completedLocal =
+                    if (src.isMediaServer || src.kind == Kind.SMB || src.kind == Kind.DAV) {
+                        offline.findCompletedTask(src.id, e.id, e.version)
+                    } else null
+                val t =
+                    if (completedLocal != null) {
+                        val baseTarget =
+                            PlaybackTarget(
+                                source = src,
+                                item = e,
+                                url = e.id,
+                                episodeQueue = effectiveQueue,
+                                seriesSeasons = if (src.isMediaServer) frame.page.seasons else emptyList(),
+                                selectedSeasonId = if (src.isMediaServer) frame.page.selectedSeasonId else "",
+                            )
+                        offline.buildLocalOverrideTarget(baseTarget, completedLocal)
+                    } else {
+                        when (src.kind) {
+                            Kind.BILI -> sh.bili.play(e, prefQn, prefAudio)
+                            Kind.EMBY,
+                            Kind.JELLYFIN -> Emby(src).play(e, effectiveQueue)
+                            else -> PlaybackTarget(src, e, e.id, src.auth())
+                        }
+                    }
+                resolveDisc(ctx, t)
+            }
+        }) { resolved ->
+            historyParent = parent
+            val title = resolved.titles.find { it.id == preferred }
+            if (title == null) ready(resolved, at, carrySpeed = carrySpeed)
+            else {
+                start = at
+                select(resolved, title, carrySpeed = carrySpeed)
+            }
+        }
+    }
+
+    private fun ready(t: PlaybackTarget, at: Long? = null, carrySpeed: Float? = null) {
+        cancel()
+        start = at
+        pendingPlaySpeed = carrySpeed
+        if (t.titles.size > 1) {
+            pending = t
+            sheet = "原盘标题"
+        } else {
+            // Release prewarmed 3D MVC handle immediately if the sole title is not 3D stereo
+            val keepToken =
+                if (t.title?.stereo == true) t.prewarmToken
+                else {
+                    if (t.prewarmToken.isNotBlank()) PrewarmedMvcRegistry.release(t.prewarmToken)
+                    ""
+                }
+            // Reset player geometry before opening a new video so the previous video's aspect never triggers a stale resize
+            playerVideoAspect = 16f / 9f
+            playerGlowMarginDp = 0f
+            playerControlsVisible = true
+            lastDriftRecoverySig = ""
+            target =
+                if (keepToken == t.prewarmToken) t
+                else
+                    PlaybackTarget(
+                        t.source,
+                        t.item,
+                        t.url,
+                        t.headers,
+                        t.audio,
+                        t.titles,
+                        t.title,
+                        externalSubs = t.externalSubs,
+                        episodeQueue = t.episodeQueue,
+                        prewarmToken = "",
+                        seriesSeasons = t.seriesSeasons,
+                        selectedSeasonId = t.selectedSeasonId,
+                    )
+        }
+    }
+
+    fun select(t: PlaybackTarget, title: Title, carrySpeed: Float? = pendingPlaySpeed) {
+        // Preserve prewarmed MVC handle across title selection when launching a 3D stereo title;
+        // release it immediately if the user chose a 2D title.
+        val handoffToken = if (title.stereo) t.prewarmToken else ""
+        if (!title.stereo && t.prewarmToken.isNotBlank()) {
+            PrewarmedMvcRegistry.release(t.prewarmToken)
+        }
+        if (pending?.prewarmToken == t.prewarmToken) {
+            pending = null
+        }
+        val preservedSpeed = carrySpeed
+        val preservedStart = start
+        cancel()
+        pending = null
+        start = preservedStart
+        pendingPlaySpeed = preservedSpeed
+        playerVideoAspect = 16f / 9f
+        playerGlowMarginDp = 0f
+        playerControlsVisible = true
+        lastDriftRecoverySig = ""
+        target =
+            PlaybackTarget(
+                t.source,
+                t.item,
+                t.url,
+                t.headers,
+                t.audio,
+                t.titles,
+                title,
+                externalSubs = t.externalSubs,
+                episodeQueue = t.episodeQueue,
+                prewarmToken = handoffToken,
+                seriesSeasons = t.seriesSeasons,
+                selectedSeasonId = t.selectedSeasonId,
+            )
+    }
+}

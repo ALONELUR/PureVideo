@@ -1,0 +1,2323 @@
+package dev.njzy.purevideo.ui
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.os.SystemClock.elapsedRealtime
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween as composeTween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.ForwardingRenderer
+import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.text.TextRenderer
+import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.foundation.layout.zOffset
+import com.pico.spatial.ui.platform.LocalSpatialContainerStateOwner
+import dev.njzy.puremvc.MvcEngineStats
+import dev.njzy.puremvc.MvcStreamLayout
+import dev.njzy.purevideo.core.model.*
+import dev.njzy.purevideo.core.source.*
+import dev.njzy.purevideo.player.*
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
+import kotlinx.coroutines.*
+
+private val reports = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+/**
+ * Computes the DisposableEffect key that keeps BOTH ExoPlayer and MvcPlaybackSession alive across
+ * transient Surface swaps (`non-null -> null -> non-null` during Screen recomposition), preventing
+ * catastrophic 3D MVC engine teardown and 47 GiB ISO cold rescans when toggling optical effects.
+ */
+fun resolvePlayerKeepAliveKey(useMvc: Boolean, hasInitialOutput: Boolean): Boolean =
+    hasInitialOutput
+
+const val SYSTEM_VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+
+/** Converts Android AudioManager STREAM_MUSIC step [minStep..maxStep] to normalized [0f..1f]. */
+fun systemVolumeStepToFraction(step: Int, maxStep: Int, minStep: Int = 0): Float {
+    val safeMin = minStep.coerceAtLeast(0)
+    val safeMax = maxStep.coerceAtLeast(safeMin + 1)
+    val span = (safeMax - safeMin).toFloat()
+    return ((step.coerceIn(safeMin, safeMax) - safeMin).toFloat() / span).coerceIn(0f, 1f)
+}
+
+/** Converts normalized [0f..1f] UI slider fraction to nearest Android STREAM_MUSIC step [minStep..maxStep]. */
+fun fractionToSystemVolumeStep(fraction: Float, maxStep: Int, minStep: Int = 0): Int {
+    val safeMin = minStep.coerceAtLeast(0)
+    val safeMax = maxStep.coerceAtLeast(safeMin + 1)
+    if (!fraction.isFinite()) return safeMin
+    val span = safeMax - safeMin
+    return (safeMin + (fraction.coerceIn(0f, 1f) * span).roundToInt()).coerceIn(safeMin, safeMax)
+}
+
+/** Resolves a safe non-zero step when unmuting from minStep (falls back to 50% if no prior step saved). */
+fun resolveUnmuteVolumeStep(savedStep: Int, maxStep: Int, minStep: Int = 0): Int {
+    val safeMin = minStep.coerceAtLeast(0)
+    val safeMax = maxStep.coerceAtLeast(safeMin + 1)
+    val minActive = (safeMin + 1).coerceAtMost(safeMax)
+    return if (savedStep in minActive..safeMax) savedStep
+    else (safeMin + (safeMax - safeMin) / 2).coerceAtLeast(minActive)
+}
+
+/** Computes effective displayed volume step factoring in AudioManager's stream mute state. */
+fun computeEffectiveVolumeStep(
+    rawStep: Int,
+    isMuted: Boolean,
+    minStep: Int = 0,
+    maxStep: Int = 15,
+): Int {
+    val safeMin = minStep.coerceAtLeast(0)
+    val safeMax = maxStep.coerceAtLeast(safeMin + 1)
+    return if (isMuted) safeMin else rawStep.coerceIn(safeMin, safeMax)
+}
+
+class Session(val l: Library, initialTarget: PlaybackTarget) {
+    var t by mutableStateOf(initialTarget)
+    var p by mutableStateOf(
+        resolveSessionInitialPrefs(
+            loaded = l.vault.read(initialTarget),
+            carriedPlaySpeed = l.pendingPlaySpeed.also { l.pendingPlaySpeed = null },
+        )
+    )
+    var autoStereo by mutableStateOf(
+        detectStereoOnOpen(
+            isMvc3d = initialTarget.title?.stereo == true,
+            name = initialTarget.item.name,
+            url = initialTarget.url,
+            tags = initialTarget.item.tags,
+        )
+    )
+    var userSelectedStereoMode = false
+    var output by mutableStateOf<Output?>(null)
+    var exo by mutableStateOf<ExoPlayer?>(null)
+    var activeRenderers: ScreenRenderers? = null
+    var mvc by mutableStateOf<MvcPlaybackSession?>(null)
+    var mvcStats by mutableStateOf<MvcEngineStats?>(null)
+    var mvcNetworkDiag by mutableStateOf<MvcNetworkDiag?>(null)
+    var mvcAudioPid by mutableIntStateOf(
+        p.audio.removePrefix("pid:").toIntOrNull()
+            ?: initialTarget.title?.audioTracks?.firstOrNull()?.pid
+            ?: 0
+    )
+    var mvcPgsPid by mutableIntStateOf(
+        p.text.removePrefix("pid:").toIntOrNull()
+            ?: initialTarget.title?.pgsTracks?.firstOrNull()?.pid
+            ?: 0
+    )
+    var mvcSpatialDiag by mutableStateOf("未确认")
+    var activeSeasonId by mutableStateOf(initialTarget.selectedSeasonId)
+    var seasonEpisodes by mutableStateOf(initialTarget.episodeQueue)
+    var seasonEpisodesLoading by mutableStateOf(false)
+    private var seasonFetchJob: Job? = null
+    var time by mutableLongStateOf((l.start ?: p.pos).coerceAtLeast(0L))
+    var duration by mutableLongStateOf(initialTarget.title?.duration ?: initialTarget.item.duration)
+    var playing by mutableStateOf(true)
+    var visible by mutableStateOf(true)
+    var barIdle by mutableStateOf(false)
+    var autoNextCountdownSec by mutableIntStateOf(0)
+    var locked by mutableStateOf(false)
+    var panel by mutableStateOf("")
+    var leftPanel by mutableStateOf("")
+    var error by mutableStateOf("")
+    var loading by mutableStateOf(true)
+    var retrying by mutableStateOf(false)
+    var retryStatus by mutableStateOf("")
+    var speedBps by mutableLongStateOf(0L)
+    var danmakuList by mutableStateOf(listOf<Dan>())
+    var danmakuLoading by mutableStateOf(false)
+    var replyMode by mutableIntStateOf(3)
+    var replies by mutableStateOf(listOf<BiliReply>())
+    var replyTotal by mutableIntStateOf(0)
+    var replyNextOffset by mutableStateOf("")
+    var replyIsEnd by mutableStateOf(false)
+    var replyLoading by mutableStateOf(false)
+    var replyError by mutableStateOf("")
+    val expandedSubReplies = mutableStateMapOf<Long, List<BiliReply>>()
+    val subReplyHasMore = mutableStateMapOf<Long, Boolean>()
+    val subReplyPage = mutableStateMapOf<Long, Int>()
+    val subReplyLoading = mutableStateMapOf<Long, Boolean>()
+    var biliParts by mutableStateOf(listOf<Entry>())
+    var biliSeasonTitle by mutableStateOf("")
+    var biliSeasonEpisodes by mutableStateOf(listOf<Entry>())
+    var biliRelated by mutableStateOf(listOf<Entry>())
+    var biliMetaLoading by mutableStateOf(false)
+    var biliMetaLoaded by mutableStateOf(false)
+    private var repliesLoadedForKey = ""
+    private var lastBiliReportMs = 0L
+    private var replyJob: Job? = null
+    private var metaJob: Job? = null
+    var info by mutableStateOf("未确认")
+    private val resolutionTracker =
+        VideoResolutionTracker(
+            initialSourceW =
+                if (initialTarget.source.kind == Kind.BILI)
+                    initialTarget.activeVideoOption?.width ?: 0
+                else 0,
+            initialSourceH =
+                if (initialTarget.source.kind == Kind.BILI)
+                    initialTarget.activeVideoOption?.height ?: 0
+                else 0,
+        )
+    var srcW by mutableIntStateOf(resolutionTracker.sourceW)
+    var srcH by mutableIntStateOf(resolutionTracker.sourceH)
+    var decodedW by mutableIntStateOf(0)
+    var decodedH by mutableIntStateOf(0)
+    var hdrColor by mutableStateOf(
+        initialTarget.item.colorHint?.let { hint ->
+            mergeHdrColorInfo(
+                sampleMimeType = null,
+                codecs = null,
+                formatColorSpace = Format.NO_VALUE,
+                formatColorTransfer = Format.NO_VALUE,
+                formatColorRange = Format.NO_VALUE,
+                hint = hint,
+            )
+        } ?: HdrColorInfo.Unknown
+    )
+    private var lastVideoFormat: Format? = null
+    private var decodedColorSpace = Format.NO_VALUE
+    private var decodedColorTransfer = Format.NO_VALUE
+    private var decodedColorRange = Format.NO_VALUE
+    private var codecToneMappedToSdr = false
+    var vd by mutableStateOf("未确认")
+    var ad by mutableStateOf("未确认")
+    var pcm by mutableStateOf("未确认")
+    var spatialDiag by mutableStateOf("未确认")
+    var eyesSurfaceFormat by mutableStateOf<EyesSurfaceFormat?>(null)
+    var cue by mutableStateOf(listOf<Cue>())
+    var assBitmap by mutableStateOf<Bitmap?>(null)
+    var assActive by mutableStateOf(false)
+    var assEngineDiag by mutableStateOf("未启用")
+    var assTrackRevision by mutableIntStateOf(0)
+    val pgsCache = PgsCueCache()
+    val assSession =
+        AssSubtitleSession().apply {
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+            onEmbeddedTrackRegistered = { mainHandler.post { assTrackRevision++ } }
+        }
+    var mkvFontsScanned = false
+    var groups by mutableStateOf(Tracks.EMPTY)
+    private val audioManager: AudioManager? =
+        runCatching { l.ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
+    var systemMinVolumeStep by mutableIntStateOf(
+        (runCatching { audioManager?.getStreamMinVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: 0)
+            .coerceAtLeast(0)
+    )
+    var systemMaxVolumeStep by mutableIntStateOf(
+        (runCatching { audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: 15)
+            .coerceAtLeast(systemMinVolumeStep + 1)
+    )
+    var systemMuted by mutableStateOf(
+        runCatching { audioManager?.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrNull() ?: false
+    )
+    var systemVolumeStep by mutableIntStateOf(
+        computeEffectiveVolumeStep(
+            rawStep =
+                runCatching { audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
+                    ?: systemMaxVolumeStep,
+            isMuted = systemMuted,
+            minStep = systemMinVolumeStep,
+            maxStep = systemMaxVolumeStep,
+        )
+    )
+    var lastNonZeroVolumeStep by mutableIntStateOf(
+        if (systemVolumeStep > systemMinVolumeStep) systemVolumeStep
+        else resolveUnmuteVolumeStep(0, systemMaxVolumeStep, systemMinVolumeStep)
+    )
+    var volume by mutableFloatStateOf(
+        systemVolumeStepToFraction(systemVolumeStep, systemMaxVolumeStep, systemMinVolumeStep)
+    )
+    var volumePopoverOpen by mutableStateOf(false)
+    var hasBottomPopoverOpen by mutableStateOf(false)
+    private var lastLocalVolumeWriteAtMs = 0L
+    var last = elapsedRealtime()
+    var w by mutableIntStateOf(1920)
+    var h by mutableIntStateOf(1080)
+    var ratio by mutableFloatStateOf(16 / 9f)
+    var detectedCropLeft by mutableFloatStateOf(0f)
+    var detectedCropTop by mutableFloatStateOf(0f)
+    var detectedCropRight by mutableFloatStateOf(0f)
+    var detectedCropBottom by mutableFloatStateOf(0f)
+    var candidate by mutableStateOf<Long?>(null)
+    var skip by mutableLongStateOf(0)
+    var retry by mutableIntStateOf(0)
+    var started = false
+    var ended = false
+    val timeline = dev.njzy.purevideo.core.model.Timeline()
+    val ambientPalette = AtomicReference(EdgePalette.Black)
+    val ambientField = AtomicReference(AmbientField.Black)
+    val speedMeter = TransferSpeedMeter()
+    private val speedListener = SpeedTransferListener(speedMeter)
+    val activeDiscRef = AtomicReference<Disc?>(null)
+    val retryController = PlaybackRetryController().apply { setSeekPosition(time) }
+    private var retryJob: Job? = null
+    @Volatile var shiftUs = 0L
+
+    val isMvc3d: Boolean
+        get() = t.title?.stereo == true && !p.native && p.mode == "3D MVC"
+
+    val hasActiveAtmos: Boolean
+        get() =
+            (t.source.kind == Kind.BILI && t.activeAudioOption?.id == 30250) ||
+                t.item.name.contains("杜比全景声") ||
+                t.item.tags.any { it.contains("Atmos", ignoreCase = true) } ||
+                tracks(groups).any { tr ->
+                    tr.group.type == C.TRACK_TYPE_AUDIO &&
+                        tr.group.isTrackSelected(tr.idx) &&
+                        (tr.label.contains("Atmos", ignoreCase = true) ||
+                            tr.group.getTrackFormat(tr.idx).codecs?.contains("ec+3", ignoreCase = true) == true)
+                }
+
+    val wantCodecSdrToneMap: Boolean
+        get() =
+            shouldRequestCodecSdrToneMap(
+                mode = ColorMappingMode.fromPref(p.colorMap),
+                isNativeSurface = p.native,
+                isMvc3d = isMvc3d,
+            )
+
+    val toneMapDecision: ToneMapDecision
+        get() =
+            resolveToneMapPipeline(
+                hdrInfo = hdrColor,
+                mode = ColorMappingMode.fromPref(p.colorMap),
+                isNativeSurface = p.native,
+                isMvc3d = isMvc3d,
+            )
+
+    private fun syncResolutionStateFromTracker() {
+        srcW = resolutionTracker.sourceW
+        srcH = resolutionTracker.sourceH
+        decodedW = resolutionTracker.decodedW
+        decodedH = resolutionTracker.decodedH
+    }
+
+    fun resetVideoStreamMetrics(seedSourceW: Int = 0, seedSourceH: Int = 0) {
+        lastVideoFormat = null
+        decodedColorSpace = Format.NO_VALUE
+        decodedColorTransfer = Format.NO_VALUE
+        decodedColorRange = Format.NO_VALUE
+        codecToneMappedToSdr = false
+        resolutionTracker.reset(seedSourceW, seedSourceH)
+        syncResolutionStateFromTracker()
+        info = resolutionTracker.sourceInfo("未确认")
+    }
+
+    val canonicalVideoDimensions: Pair<Int, Int>
+        get() = resolveCanonicalVideoDimensions(srcW, srcH, decodedW, decodedH)
+
+    fun refreshVideoColorFromFormat(fmt: Format?, decW: Int = decodedW, decH: Int = decodedH) {
+        if (fmt != null) {
+            lastVideoFormat = fmt
+            if (fmt.width > 0 && fmt.height > 0) {
+                resolutionTracker.updateSourceDimensions(fmt.width, fmt.height)
+            }
+        }
+        if (decW > 0 && decH > 0) {
+            resolutionTracker.updateDecodedDimensions(decW, decH)
+        }
+        syncResolutionStateFromTracker()
+        val f = fmt ?: lastVideoFormat
+        val analyzed =
+            mergeHdrColorInfo(
+                sampleMimeType = f?.sampleMimeType,
+                codecs = f?.codecs,
+                formatColorSpace = f?.colorInfo?.colorSpace ?: Format.NO_VALUE,
+                formatColorTransfer = f?.colorInfo?.colorTransfer ?: Format.NO_VALUE,
+                formatColorRange = f?.colorInfo?.colorRange ?: Format.NO_VALUE,
+                decodedColorSpace = decodedColorSpace,
+                decodedColorTransfer = decodedColorTransfer,
+                decodedColorRange = decodedColorRange,
+                hint = t.item.colorHint,
+                codecToneMappedToSdr = codecToneMappedToSdr,
+            )
+        hdrColor = analyzed
+        val (canonW, canonH) = canonicalVideoDimensions
+        // Auto-detect container-declared SBS/OU stereo metadata (e.g. MKV StereoMode) for non-MVC 3D videos
+        val fmtStereo = f?.stereoMode ?: Format.NO_VALUE
+        if (
+            t.title?.stereo != true &&
+                !p.native &&
+                !userSelectedStereoMode &&
+                p.mode == "2D" &&
+                (fmtStereo == C.STEREO_MODE_LEFT_RIGHT || fmtStereo == C.STEREO_MODE_TOP_BOTTOM)
+        ) {
+            val updated =
+                detectStereoOnOpen(
+                    isMvc3d = false,
+                    name = t.item.name,
+                    url = t.url,
+                    tags = t.item.tags,
+                    containerStereoMode = fmtStereo,
+                    videoWidth = canonW,
+                    videoHeight = canonH,
+                )
+            if (updated.mode != "2D") {
+                autoStereo = updated
+                p = p.copy(mode = updated.mode, swap = updated.swapEyes)
+            }
+        }
+        info = resolutionTracker.sourceInfo(analyzed.displayLabel)
+    }
+
+    fun updateDecodedColor(
+        colorSpace: Int,
+        colorTransfer: Int,
+        colorRange: Int,
+        codecSdrMapped: Boolean,
+    ) {
+        if (colorSpace != Format.NO_VALUE) decodedColorSpace = colorSpace
+        if (colorTransfer != Format.NO_VALUE) decodedColorTransfer = colorTransfer
+        if (colorRange != Format.NO_VALUE) decodedColorRange = colorRange
+        if (codecSdrMapped) codecToneMappedToSdr = true
+        refreshVideoColorFromFormat(lastVideoFormat)
+    }
+
+    val isLocalPlayback: Boolean
+        get() =
+            t.source.kind == Kind.LOCAL ||
+                t.url.startsWith("content:", ignoreCase = true) ||
+                t.url.startsWith("file:", ignoreCase = true) ||
+                t.url.startsWith("/")
+
+    fun sampleCurrentSpeedBps(): Long =
+        when {
+            isLocalPlayback -> 0L
+            mvc != null -> mvc?.currentBytesPerSec() ?: 0L
+            t.title != null -> activeDiscRef.get()?.bytesPerSec() ?: 0L
+            else -> speedMeter.bytesPerSec()
+        }
+
+    fun cancelRetry() {
+        retryJob?.cancel()
+        retryJob = null
+        retrying = false
+        retryStatus = ""
+    }
+
+    fun handleRecoverableError(msg: String) {
+        if (retrying) return
+        val curPos =
+            maxOf(
+                time,
+                exo?.currentPosition?.takeIf { it > 0L } ?: 0L,
+                mvc?.currentPositionMs() ?: 0L,
+            )
+        when (val decision = retryController.onFailure(msg, curPos)) {
+            is RetryDecision.Retry -> {
+                time = decision.resumePosMs
+                error = ""
+                retrying = true
+                loading = true
+                retryStatus = "重连 ${decision.attempt}/${decision.maxAttempts}"
+                retryJob?.cancel()
+                retryJob =
+                    l.scope.launch {
+                        try {
+                            delay(decision.delayMs)
+                            val isLocalOffline =
+                                t.url.startsWith("file:", ignoreCase = true) || t.url.startsWith("/")
+                            val needsRefresh =
+                                !isLocalOffline && (t.source.isMediaServer || t.source.kind == Kind.BILI)
+                            if (needsRefresh) {
+                                retryController.markRefreshingLink()
+                                retryStatus = "刷新地址…"
+                            }
+                            mvc?.clearRedirectCache()
+                            activeDiscRef.get()?.clearRedirectCache()
+                            val refreshed =
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        refreshPlaybackTarget(
+                                            current = t,
+                                            biliFetcher = { src, item ->
+                                                if (l.shelf.source.id == src.id)
+                                                    l.shelf.bili.play(
+                                                        item,
+                                                        t.selectedVideoQn,
+                                                        t.selectedAudioId,
+                                                    )
+                                                else
+                                                    Bili(src).play(
+                                                        item,
+                                                        t.selectedVideoQn,
+                                                        t.selectedAudioId,
+                                                    )
+                                            },
+                                        )
+                                    }
+                                }
+                            val nextTarget = refreshed.getOrNull()
+                            if (nextTarget != null) {
+                                t = nextTarget
+                                retryController.markReconnecting()
+                                retryStatus = "重连 ${decision.attempt}/${decision.maxAttempts}"
+                                speedMeter.reset()
+                                retrying = false
+                                retry++
+                            } else {
+                                val cause = refreshed.exceptionOrNull()
+                                val errMsg =
+                                    (cause as? Failure)?.label
+                                        ?: cause?.javaClass?.simpleName?.let { "地址刷新失败 · $it" }
+                                        ?: msg
+                                retrying = false
+                                handleRecoverableError(errMsg)
+                            }
+                        } catch (e: CancellationException) {
+                            retrying = false
+                            throw e
+                        }
+                    }
+            }
+            is RetryDecision.Exhausted -> {
+                retrying = false
+                retryStatus = ""
+                loading = false
+                time = decision.resumePosMs
+                error = decision.errorMessage
+                touch()
+            }
+        }
+    }
+
+    fun manualRefreshAndRetry() {
+        cancelRetry()
+        val resumeAt =
+            maxOf(
+                time,
+                retryController.resumePosMs,
+                exo?.currentPosition?.takeIf { it > 0L } ?: 0L,
+                mvc?.currentPositionMs() ?: 0L,
+            )
+        time = resumeAt
+        error = ""
+        retryController.resetForManualRetry(resumeAt)
+        retrying = true
+        loading = true
+        retryStatus =
+            if (t.source.isMediaServer || t.source.kind == Kind.BILI) "刷新地址…"
+            else "重连中…"
+        retryJob =
+            l.scope.launch {
+                try {
+                    mvc?.clearRedirectCache()
+                    activeDiscRef.get()?.clearRedirectCache()
+                    val refreshed =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                refreshPlaybackTarget(
+                                    current = t,
+                                    biliFetcher = { src, item ->
+                                        if (l.shelf.source.id == src.id)
+                                            l.shelf.bili.play(
+                                                item,
+                                                t.selectedVideoQn,
+                                                t.selectedAudioId,
+                                            )
+                                        else
+                                            Bili(src).play(
+                                                item,
+                                                t.selectedVideoQn,
+                                                t.selectedAudioId,
+                                            )
+                                    },
+                                )
+                            }
+                        }
+                    val nextTarget = refreshed.getOrNull()
+                    if (nextTarget != null) {
+                        t = nextTarget
+                        speedMeter.reset()
+                        retrying = false
+                        retryStatus = ""
+                        retry++
+                    } else {
+                        val cause = refreshed.exceptionOrNull()
+                        val errMsg =
+                            (cause as? Failure)?.label
+                                ?: cause?.javaClass?.simpleName?.let { "地址刷新失败 · $it" }
+                                ?: "刷新播放地址失败"
+                        retrying = false
+                        handleRecoverableError(errMsg)
+                    }
+                } catch (e: CancellationException) {
+                    retrying = false
+                    throw e
+                }
+            }
+    }
+
+    var lastScreenTapAtMs = 0L
+
+    fun onScreenTap(nowMs: Long = elapsedRealtime()) {
+        if (!shouldAcceptScreenTap(nowMs, lastScreenTapAtMs)) return
+        lastScreenTapAtMs = nowMs
+        when {
+            panel.isNotEmpty() -> {
+                panel = ""
+                touch()
+            }
+            leftPanel == "选集" -> {
+                leftPanel = ""
+                touch()
+            }
+            locked -> touch()
+            // If barIdle already let PICO compositor auto-fade the capsule after gaze left, a screen tap summons it in 1 click
+            visible && barIdle && (nowMs - last) >= 5_800L -> touch()
+            visible -> {
+                visible = false
+                barIdle = false
+            }
+            else -> touch()
+        }
+    }
+
+    fun touch() {
+        last = elapsedRealtime()
+        visible = true
+        barIdle = false
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = sanitizePlaybackSpeed(speed)
+        p = p.copy(playSpeed = clamped)
+        if (!isMvc3d) {
+            exo?.setPlaybackParameters(PlaybackParameters(clamped))
+        }
+        touch()
+    }
+
+    fun onSeiStereoDetected(layout: String, rightFirst: Boolean) {
+        if (isMvc3d || p.native || userSelectedStereoMode || p.mode != "2D") return
+        val (canonW, canonH) = canonicalVideoDimensions
+        val updated =
+            detectStereoOnOpen(
+                isMvc3d = false,
+                name = t.item.name,
+                url = t.url,
+                tags = t.item.tags,
+                videoWidth = if (canonW > 0) canonW else w,
+                videoHeight = if (canonH > 0) canonH else h,
+                seiLayout = layout,
+                seiRightFirst = rightFirst,
+            )
+        if (updated.mode != "2D") {
+            autoStereo = updated
+            p = p.copy(mode = updated.mode, swap = updated.swapEyes)
+        }
+    }
+
+    fun selectPlayerSeason(seasonId: String) {
+        if (seasonId.isBlank() || seasonId == activeSeasonId) return
+        val seriesId = t.item.seriesId
+        if (!t.source.isMediaServer || seriesId.isBlank()) return
+        activeSeasonId = seasonId
+        seasonEpisodesLoading = true
+        seasonFetchJob?.cancel()
+        seasonFetchJob =
+            l.scope.launch {
+                val eps =
+                    withContext(Dispatchers.IO) {
+                        Emby(t.source).episodesForSeason(seriesId, seasonId)
+                    }
+                if (activeSeasonId == seasonId) {
+                    if (eps.isNotEmpty()) seasonEpisodes = eps
+                    seasonEpisodesLoading = false
+                }
+            }
+        touch()
+    }
+
+    fun playPrevEpisode() {
+        val prev = t.prevEpisode ?: return
+        switchEpisode(prev)
+    }
+
+    fun playNextEpisode() {
+        val next = t.nextEpisode ?: return
+        switchEpisode(next)
+    }
+
+    fun switchEpisode(ep: Entry, queue: List<Entry> = t.episodeQueue) {
+        autoNextCountdownSec = 0
+        cancelRetry()
+        save()
+        if (started) send("/Stopped")
+        l.play(
+            e = ep,
+            at = 0L,
+            episodeQueue = queue,
+            carrySpeed = sanitizePlaybackSpeed(p.playSpeed),
+        )
+    }
+
+    fun panel(name: String) {
+        panel = if (panel == name && name.isNotEmpty()) "" else name
+        if (panel == "评论" && t.source.kind == Kind.BILI) ensureRepliesLoaded()
+        touch()
+    }
+
+    fun leftWing(tab: String) {
+        leftPanel = if (leftPanel == tab && tab.isNotEmpty()) "" else tab
+        if (leftPanel == "选集" && t.source.kind == Kind.BILI) ensureBiliMetaLoaded()
+        touch()
+    }
+
+    fun setDanmakuMode(mode: DanmakuDisplayMode) {
+        p = p.copy(dm = true, dmMode = mode.prefValue)
+        if (mode != DanmakuDisplayMode.OVERLAY) {
+            leftPanel = "弹幕流"
+        }
+        touch()
+    }
+
+    private fun activeBili(): Bili =
+        if (l.shelf.source.id == t.source.id) l.shelf.bili else Bili(t.source)
+
+    fun switchBiliQuality(option: BiliVideoOption) {
+        if (t.source.kind != Kind.BILI) return
+        if (option.qn == t.selectedVideoQn && option.url == t.url) return
+        val resumeAt =
+            maxOf(
+                time,
+                exo?.currentPosition?.takeIf { it > 0L } ?: 0L,
+            )
+        cancelRetry()
+        l.vault.set("bili_pref_qn", "${option.qn}")
+        time = resumeAt
+        retryController.setSeekPosition(resumeAt)
+        error = ""
+        loading = true
+        t = t.withBiliStreams(option, t.activeAudioOption)
+        resetVideoStreamMetrics(option.width, option.height)
+        speedMeter.reset()
+        retry++
+        touch()
+    }
+
+    fun switchBiliAudio(option: BiliAudioOption) {
+        if (t.source.kind != Kind.BILI) return
+        if (option.id == t.selectedAudioId && option.url == t.audio) return
+        val resumeAt =
+            maxOf(
+                time,
+                exo?.currentPosition?.takeIf { it > 0L } ?: 0L,
+            )
+        cancelRetry()
+        l.vault.set("bili_pref_audio", "${option.id}")
+        time = resumeAt
+        retryController.setSeekPosition(resumeAt)
+        error = ""
+        loading = true
+        t = t.withBiliStreams(t.activeVideoOption, option)
+        speedMeter.reset()
+        retry++
+        touch()
+    }
+
+    fun ensureRepliesLoaded() {
+        val key = "${t.item.aid}:$replyMode"
+        if (repliesLoadedForKey == key && (replies.isNotEmpty() || replyIsEnd)) return
+        loadReplies(reset = true)
+    }
+
+    fun switchReplyMode(mode: Int) {
+        if (replyMode == mode) return
+        replyMode = mode
+        loadReplies(reset = true)
+    }
+
+    fun loadReplies(reset: Boolean) {
+        if (t.source.kind != Kind.BILI) return
+        if (!reset && (replyLoading || replyIsEnd)) return
+        val offset = if (reset) "" else replyNextOffset
+        val curMode = replyMode
+        val aid = t.item.aid
+        val bvid = t.item.id
+        if (reset) {
+            replyJob?.cancel()
+            replies = emptyList()
+            replyNextOffset = ""
+            replyIsEnd = false
+            replyError = ""
+            expandedSubReplies.clear()
+            subReplyHasMore.clear()
+            subReplyPage.clear()
+            subReplyLoading.clear()
+        }
+        replyLoading = true
+        replyJob =
+            l.scope.launch {
+                try {
+                    val page =
+                        withContext(Dispatchers.IO) {
+                            activeBili().replies(aid, bvid, curMode, offset)
+                        }
+                    if (replyMode == curMode && t.item.aid == aid) {
+                        repliesLoadedForKey = "$aid:$curMode"
+                        replyTotal = page.totalCount.coerceAtLeast(replyTotal)
+                        replies =
+                            if (reset) page.replies
+                            else (replies + page.replies).distinctBy { it.rpid }
+                        replyNextOffset = page.nextOffset
+                        replyIsEnd = page.isEnd
+                        replyError = ""
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    replyError = (e as? Failure)?.label ?: "评论加载失败"
+                } finally {
+                    replyLoading = false
+                }
+            }
+    }
+
+    fun loadSubReplies(rootRpid: Long, more: Boolean = false) {
+        if (t.source.kind != Kind.BILI) return
+        if (subReplyLoading[rootRpid] == true) return
+        val nextPage = if (more) (subReplyPage[rootRpid] ?: 1) + 1 else 1
+        val aid = t.item.aid
+        val bvid = t.item.id
+        subReplyLoading[rootRpid] = true
+        l.scope.launch {
+            try {
+                val (items, hasMore) =
+                    withContext(Dispatchers.IO) {
+                        activeBili().subReplies(aid, bvid, rootRpid, nextPage)
+                    }
+                val existing = if (more) expandedSubReplies[rootRpid].orEmpty() else emptyList()
+                expandedSubReplies[rootRpid] = (existing + items).distinctBy { it.rpid }
+                subReplyHasMore[rootRpid] = hasMore
+                subReplyPage[rootRpid] = nextPage
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep quiet on sub-reply transient errors
+            } finally {
+                subReplyLoading[rootRpid] = false
+            }
+        }
+    }
+
+    fun collapseSubReplies(rootRpid: Long) {
+        expandedSubReplies.remove(rootRpid)
+        subReplyHasMore.remove(rootRpid)
+        subReplyPage.remove(rootRpid)
+    }
+
+    fun ensureBiliMetaLoaded() {
+        if (t.source.kind != Kind.BILI || biliMetaLoaded || biliMetaLoading) return
+        biliMetaLoading = true
+        val item = t.item
+        metaJob?.cancel()
+        metaJob =
+            l.scope.launch {
+                try {
+                    val (detailPage, relList) =
+                        withContext(Dispatchers.IO) {
+                            val b = activeBili()
+                            val d = runCatching { b.detail(item) }.getOrNull()
+                            val rel = runCatching { b.related(item.id) }.getOrDefault(emptyList())
+                            d to rel
+                        }
+                    if (t.item.id == item.id) {
+                        biliParts =
+                            detailPage?.sections?.firstOrNull { it.name == "分 P" }?.entries.orEmpty()
+                        val seasonSec =
+                            detailPage?.sections?.firstOrNull {
+                                it.name != "分 P" && it.name != "UP 主" && it.entries.isNotEmpty()
+                            }
+                        biliSeasonTitle = seasonSec?.name.orEmpty()
+                        biliSeasonEpisodes = seasonSec?.entries.orEmpty()
+                        biliRelated = relList.filter { it.id != item.id }
+                        biliMetaLoaded = true
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } finally {
+                    biliMetaLoading = false
+                }
+            }
+    }
+
+    fun switchToBiliEntry(entry: Entry) {
+        if (t.source.kind != Kind.BILI) return
+        reportBiliHistory(force = true)
+        save()
+        l.play(entry, at = 0L)
+    }
+
+    fun reportBiliHistory(force: Boolean = false) {
+        if (!t.source.isLoggedInBili || !started) return
+        val now = elapsedRealtime()
+        if (!force && now - lastBiliReportMs < 30_000L) return
+        lastBiliReportMs = now
+        val src = t.source
+        val item = t.item
+        val posSec = (if (ended) duration else time).coerceAtLeast(0L) / 1000L
+        reports.launch { runCatching { Bili(src).reportProgress(item, posSec) } }
+    }
+
+    fun setPlayingState(play: Boolean) {
+        if (play && ended) seek(0)
+        playing = play
+        exo?.playWhenReady = play
+        mvc?.setPlaying(play)
+        touch()
+        send("/Progress")
+        if (!play) reportBiliHistory(force = true)
+    }
+
+    /** True only when user is actively in playback state (not manually paused, not ended, no fatal error). */
+    fun isActivelyPlayingForAutoPause(): Boolean = playing && !ended && error.isEmpty()
+
+    /**
+     * Graceful headset-off auto-pause for both Media3 (2D/3D) and 3D MVC Blu-ray (`MvcPlaybackSession`):
+     * pauses playback cleanly, persists local progress, reports Emby/Jellyfin/Bilibili progress,
+     * and summons the bottom control bar so resuming after donning the headset takes one pinch.
+     */
+    fun pauseForHeadsetDoff(reason: HeadsetDoffReason) {
+        if (!isActivelyPlayingForAutoPause()) return
+        autoNextCountdownSec = 0
+        playing = false
+        exo?.playWhenReady = false
+        exo?.pause()
+        mvc?.setPlaying(false)
+        save()
+        if (started) {
+            send("/Progress")
+            reportBiliHistory(force = true)
+        }
+        touch()
+    }
+
+    fun seek(ms: Long) {
+        autoNextCountdownSec = 0
+        time = ms.coerceIn(0, duration.coerceAtLeast(0))
+        retryController.setSeekPosition(time)
+        ended = false
+        pgsCache.onSeekStarted(time, elapsedRealtime())
+        exo?.seekTo(time)
+        mvc?.seekToMs(time)
+        touch()
+    }
+
+    fun seekChapter(chapterIndex: Int, atMs: Long) {
+        autoNextCountdownSec = 0
+        time = atMs.coerceIn(0, duration.coerceAtLeast(0))
+        retryController.setSeekPosition(time)
+        ended = false
+        pgsCache.onSeekStarted(time, elapsedRealtime())
+        val m = mvc
+        if (m != null) m.seekToChapter(chapterIndex) else exo?.seekTo(time)
+        touch()
+    }
+
+    fun syncVolumeFromSystem(force: Boolean = false) {
+        val am = audioManager ?: return
+        if (!force && elapsedRealtime() - lastLocalVolumeWriteAtMs < 180L) return
+        runCatching {
+            val minStep = am.getStreamMinVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(0)
+            val maxStep = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(minStep + 1)
+            val muted = am.isStreamMute(AudioManager.STREAM_MUSIC)
+            val rawStep = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val effStep = computeEffectiveVolumeStep(rawStep, muted, minStep, maxStep)
+            val frac = systemVolumeStepToFraction(effStep, maxStep, minStep)
+            if (systemMinVolumeStep != minStep) systemMinVolumeStep = minStep
+            if (systemMaxVolumeStep != maxStep) systemMaxVolumeStep = maxStep
+            if (systemMuted != (muted || effStep <= minStep)) systemMuted = (muted || effStep <= minStep)
+            if (systemVolumeStep != effStep) systemVolumeStep = effStep
+            if (effStep > minStep) lastNonZeroVolumeStep = effStep
+            if (kotlin.math.abs(volume - frac) > 1e-4f) volume = frac
+        }
+    }
+
+    fun applySystemVolumeStep(step: Int) {
+        val am = audioManager
+        val minStep =
+            (runCatching { am?.getStreamMinVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
+                ?: systemMinVolumeStep)
+                .coerceAtLeast(0)
+        val maxStep =
+            (runCatching { am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
+                ?: systemMaxVolumeStep)
+                .coerceAtLeast(minStep + 1)
+        val targetStep = step.coerceIn(minStep, maxStep)
+        lastLocalVolumeWriteAtMs = elapsedRealtime()
+        if (am != null) {
+            runCatching {
+                if (targetStep > minStep && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                }
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                var verified = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(minStep, maxStep)
+                // OEM fallback: if setStreamVolume was clamped or ignored, step safely via adjustStreamVolume
+                if (verified != targetStep) {
+                    val dir =
+                        if (verified < targetStep) AudioManager.ADJUST_RAISE
+                        else AudioManager.ADJUST_LOWER
+                    var guard = 0
+                    while (verified != targetStep && guard < (maxStep - minStep + 1)) {
+                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
+                        val nextRead =
+                            am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(minStep, maxStep)
+                        if (nextRead == verified) break
+                        verified = nextRead
+                        guard++
+                    }
+                }
+                val finalMuted = am.isStreamMute(AudioManager.STREAM_MUSIC) || verified <= minStep
+                val finalEff = computeEffectiveVolumeStep(verified, finalMuted, minStep, maxStep)
+                systemMinVolumeStep = minStep
+                systemMaxVolumeStep = maxStep
+                systemMuted = finalMuted
+                systemVolumeStep = finalEff
+                if (finalEff > minStep) lastNonZeroVolumeStep = finalEff
+                volume = systemVolumeStepToFraction(finalEff, maxStep, minStep)
+            }.onFailure {
+                systemMinVolumeStep = minStep
+                systemMaxVolumeStep = maxStep
+                systemMuted = targetStep <= minStep
+                systemVolumeStep = targetStep
+                if (targetStep > minStep) lastNonZeroVolumeStep = targetStep
+                volume = systemVolumeStepToFraction(targetStep, maxStep, minStep)
+            }
+        } else {
+            systemMinVolumeStep = minStep
+            systemMaxVolumeStep = maxStep
+            systemMuted = targetStep <= minStep
+            systemVolumeStep = targetStep
+            if (targetStep > minStep) lastNonZeroVolumeStep = targetStep
+            volume = systemVolumeStepToFraction(targetStep, maxStep, minStep)
+        }
+        // Keep internal player gain at 1.0f so hardware volume keys & UI stay 100% aligned
+        exo?.volume = 1f
+        mvc?.setVolume(1f)
+        touch()
+    }
+
+    fun setVolumeLevel(v: Float) {
+        val minStep = systemMinVolumeStep.coerceAtLeast(0)
+        val maxStep = systemMaxVolumeStep.coerceAtLeast(minStep + 1)
+        val targetStep = fractionToSystemVolumeStep(v, maxStep, minStep)
+        if (targetStep != systemVolumeStep || (systemMuted && targetStep > minStep)) {
+            applySystemVolumeStep(targetStep)
+        } else {
+            volume = systemVolumeStepToFraction(targetStep, maxStep, minStep)
+            touch()
+        }
+    }
+
+    fun stepSystemVolume(delta: Int) {
+        applySystemVolumeStep(systemVolumeStep + delta)
+    }
+
+    fun toggleSystemMute() {
+        val minStep = systemMinVolumeStep.coerceAtLeast(0)
+        if (systemVolumeStep > minStep && !systemMuted) {
+            lastNonZeroVolumeStep = systemVolumeStep
+            applySystemVolumeStep(minStep)
+        } else {
+            applySystemVolumeStep(
+                resolveUnmuteVolumeStep(lastNonZeroVolumeStep, systemMaxVolumeStep, minStep)
+            )
+        }
+    }
+
+    fun selectMvcAudio(track: DiscTrack) {
+        mvcAudioPid = track.pid
+        p = p.copy(audio = "pid:${track.pid}")
+        mvc?.setAudioTrackPid(track.pid)
+        touch()
+    }
+
+    fun selectMvcPgs(track: DiscTrack?) {
+        if (track == null) {
+            p = p.copy(text = "off")
+            mvc?.setPgsTrack(0, false)
+            cue = emptyList()
+        } else {
+            mvcPgsPid = track.pid
+            p = p.copy(text = "pid:${track.pid}")
+            mvc?.setPgsTrack(track.pid, true)
+        }
+        touch()
+    }
+
+    fun tap(delta: Long) {
+        timeline.tap(delta, elapsedRealtime())
+        skip = timeline.delta
+        touch()
+    }
+
+    val parent =
+        if (t.source.caps.files)
+            l.historyParent ?: l.frame.node.id.takeUnless { it == "home" } ?: t.source.root
+        else ""
+
+    fun save() {
+        if (started) runCatching { l.vault.write(t, p.copy(pos = if (ended) 0 else time), parent) }
+    }
+
+    fun send(event: String) {
+        if (!t.source.isMediaServer) return
+        val pos = time
+        val paused = !playing
+        reports.launch { runCatching { Emby(t.source).report(t, event, pos, paused) } }
+    }
+
+    fun create(out: Output): () -> Unit {
+        val biliSeed = if (t.source.kind == Kind.BILI) t.activeVideoOption else null
+        resetVideoStreamMetrics(biliSeed?.width ?: 0, biliSeed?.height ?: 0)
+        hdrColor =
+            t.item.colorHint?.let { hint ->
+                mergeHdrColorInfo(
+                    sampleMimeType = null,
+                    codecs = null,
+                    formatColorSpace = Format.NO_VALUE,
+                    formatColorTransfer = Format.NO_VALUE,
+                    formatColorRange = Format.NO_VALUE,
+                    hint = hint,
+                )
+            } ?: HdrColorInfo.Unknown
+        if (srcW > 0 && srcH > 0) {
+            info = resolutionTracker.sourceInfo(hdrColor.displayLabel)
+        }
+        val hintIsHdr = hdrColor.isHdr
+        val reqCodecSdr = wantCodecSdrToneMap
+        spatialDiag =
+            if (p.spatial == 2) "声道直出 (CHANNEL)" else "初始化中…"
+        val factory =
+            ScreenRenderers(
+                l.ctx,
+                if (p.spatial == 2) null else out.entity,
+                p.spatial,
+                reqCodecSdr,
+                hintIsHdr,
+                { diag -> spatialDiag = diag },
+                { cs, ct, cr, sdrMapped -> updateDecodedColor(cs, ct, cr, sdrMapped) },
+                { layout, rightFirst -> onSeiStereoDetected(layout, rightFirst) },
+            )
+        activeRenderers = factory
+        val renderer = RenderersFactory { handler, video, audio, text, meta ->
+            factory
+                .createRenderers(handler, video, audio, text, meta)
+                .map { r ->
+                    if (r is TextRenderer) {
+                        r.experimentalSetLegacyDecodingEnabled(true)
+                        object : ForwardingRenderer(r) {
+                            override fun render(positionUs: Long, elapsedRealtimeUs: Long) =
+                                super.render(positionUs - shiftUs, elapsedRealtimeUs)
+                        }
+                    } else r
+                }
+                .toTypedArray()
+        }
+        val cinemaAudioAttrs =
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
+        val player =
+            ExoPlayer.Builder(l.ctx, renderer)
+                .setAudioAttributes(cinemaAudioAttrs, true)
+                .build()
+        exo = player
+        player.addAnalyticsListener(
+            object : AnalyticsListener {
+                override fun onAudioDecoderInitialized(
+                    eventTime: AnalyticsListener.EventTime,
+                    decoderName: String,
+                    initializedTimestampMs: Long,
+                    initializationDurationMs: Long,
+                ) {
+                    ad = decoderName
+                }
+
+                override fun onVideoDecoderInitialized(
+                    eventTime: AnalyticsListener.EventTime,
+                    decoderName: String,
+                    initializedTimestampMs: Long,
+                    initializationDurationMs: Long,
+                ) {
+                    vd = decoderName
+                }
+
+                override fun onVideoInputFormatChanged(
+                    eventTime: AnalyticsListener.EventTime,
+                    format: Format,
+                    decoderReuseEvaluation: DecoderReuseEvaluation?,
+                ) {
+                    refreshVideoColorFromFormat(format)
+                }
+
+                override fun onAudioTrackInitialized(
+                    eventTime: AnalyticsListener.EventTime,
+                    audioTrackConfig: AudioSink.AudioTrackConfig,
+                ) {
+                    pcm =
+                        with(audioTrackConfig) {
+                            "$sampleRate Hz · ${Integer.bitCount(channelConfig)} ch · " +
+                                if (encoding == C.ENCODING_PCM_16BIT) "PCM 16" else "编码 $encoding"
+                        }
+                }
+            }
+        )
+        player.addListener(
+            object : Player.Listener {
+                override fun onRenderedFirstFrame() {
+                    loading = false
+                    retryStatus = ""
+                    retryController.onFirstFrame(elapsedRealtime())
+                }
+
+                override fun onCues(cues: CueGroup) {
+                    val curMs = player.currentPosition.takeIf { it >= 0L } ?: time
+                    cue = pgsCache.onCues(cues.cues.toList(), curMs, elapsedRealtime())
+                }
+
+                override fun onVideoSizeChanged(size: VideoSize) {
+                    if (size.height > 0 && size.width > 0) {
+                        w = size.width
+                        h = size.height
+                        ratio = w.toFloat() / h * size.pixelWidthHeightRatio
+                        refreshVideoColorFromFormat(
+                            lastVideoFormat ?: player.videoFormat,
+                            size.width,
+                            size.height,
+                        )
+                    }
+                }
+
+                override fun onTracksChanged(tracks: Tracks) {
+                    groups = tracks
+                    val selectedVideoFmt =
+                        tracks.groups
+                            .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                            ?.let { g ->
+                                (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let {
+                                    g.getTrackFormat(it)
+                                }
+                            }
+                            ?: player.videoFormat
+                    if (selectedVideoFmt != null) {
+                        refreshVideoColorFromFormat(selectedVideoFmt)
+                    }
+                    if (
+                        p.text == "off" &&
+                            !player.trackSelectionParameters.disabledTrackTypes.contains(
+                                C.TRACK_TYPE_TEXT
+                            )
+                    )
+                        player.trackSelectionParameters =
+                            player.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .build()
+                    tracks(tracks)
+                        .filter {
+                            (it.id == p.audio || it.id == p.text) &&
+                                !it.group.isTrackSelected(it.idx)
+                        }
+                        .forEach { it.choose(player) }
+                }
+
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (!retrying) {
+                        loading = state == Player.STATE_BUFFERING
+                    }
+                    ended = state == Player.STATE_ENDED
+                    if (ended) {
+                        playing = false
+                        touch()
+                    }
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isPlaying && !started) {
+                        started = true
+                        send("")
+                    }
+                }
+
+                override fun onPlayerError(e: PlaybackException) {
+                    val causeTag = e.cause?.javaClass?.simpleName?.takeIf { it.isNotBlank() }
+                    val msg =
+                        if (causeTag != null) "播放中断 · ${e.errorCodeName} · $causeTag"
+                        else "播放中断 · ${e.errorCodeName}"
+                    handleRecoverableError(msg)
+                }
+            }
+        )
+        speedMeter.reset()
+        activeDiscRef.set(null)
+        loading = true
+        pgsCache.reset()
+        player.volume = 1f
+        player.setPlaybackParameters(PlaybackParameters(sanitizePlaybackSpeed(p.playSpeed)))
+        player.setVideoSurface(out.surface)
+        player.setMediaSource(
+            media(
+                ctx = l.ctx,
+                t = t,
+                transferListener = speedListener,
+                onDiscOpened = { d -> activeDiscRef.set(d) },
+                assSession = assSession,
+            ),
+            time,
+        )
+        player.playWhenReady = playing
+        player.prepare()
+        return {
+            if (player.playbackState == Player.STATE_READY && player.currentPosition > 0L) {
+                time = player.currentPosition
+                retryController.notePosition(time)
+            }
+            player.release()
+            factory.close()
+            if (activeRenderers === factory) activeRenderers = null
+            activeDiscRef.set(null)
+            exo = null
+            pgsCache.reset()
+            cue = emptyList()
+            assBitmap = null
+            assActive = false
+        }
+    }
+
+    fun createMvc(out: Output): () -> Unit {
+        val title = checkNotNull(t.title) { "缺少 3D 原盘标题" }
+        resetVideoStreamMetrics()
+        loading = true
+        vd = "edge264-mvc (多核 NEON · 三缓冲)"
+        ad = "准备音频管线…"
+        pcm = "未确认"
+        mvcNetworkDiag = null
+        mvcSpatialDiag = if (p.spatial == 2 || out.entity == null) "声道直出 (CHANNEL)" else "跟随银幕 (OBJECT)"
+        val layoutInit = title.mvcLayout.ifBlank { if (title.ssif) "SSIF" else "Dual-M2TS" }
+        info = "BD 3D MVC ($layoutInit) · 初始化中"
+        val session =
+            MvcPlaybackSession(
+                ctx = l.ctx,
+                target = t,
+                title = title,
+                surface = out.surface,
+                screenEntity = if (p.spatial == 2) null else out.entity,
+                spatialMode = p.spatial,
+                initialPositionMs = time,
+                initialPlaying = playing,
+                initialSwapEyes = p.swap,
+                initialAudioPid = mvcAudioPid,
+                initialPgsPid = mvcPgsPid,
+                initialPgsEnabled = p.text != "off",
+                initialVolume = 1f,
+                shiftUsProvider = { shiftUs },
+                onSnapshot = { snap ->
+                    mvcStats = snap.stats
+                    mvcNetworkDiag = snap.networkDiag
+                    val s = snap.stats
+                    if (s.decoderThreads > 0) {
+                        vd = "edge264-mvc (${s.decoderThreads} 线程 NEON · 三缓冲)"
+                    }
+                    if (s.width > 0 && s.height > 0) {
+                        w = s.width
+                        h = s.height
+                        resolutionTracker.updateSourceDimensions(s.width, s.height)
+                        resolutionTracker.updateDecodedDimensions(s.width, s.height)
+                        syncResolutionStateFromTracker()
+                        ratio = s.width.toFloat() / s.height
+                    }
+                    if (p.aspect == 0 && isAutoCropEnabledForMode(p, isMvc3d = true)) {
+                        if (kotlin.math.abs(s.cropTopFrac - detectedCropTop) > 0.01f ||
+                            kotlin.math.abs(s.cropBottomFrac - detectedCropBottom) > 0.01f
+                        ) {
+                            detectedCropTop = s.cropTopFrac
+                            detectedCropBottom = s.cropBottomFrac
+                        }
+                    }
+                    val layoutTag =
+                        when (s.layout) {
+                            MvcStreamLayout.SSIF_INTERLEAVED -> "SSIF"
+                            MvcStreamLayout.DUAL_M2TS -> "Dual-M2TS"
+                            MvcStreamLayout.BASE_ONLY_2D -> "2D 基础视图"
+                            else -> layoutInit
+                        }
+                    val mvcColorTag =
+                        if (s.lastFrameWasTrueStereo && s.missingDependentFrames == 0L)
+                            "BD 3D MVC ($layoutTag) · FSBS ${s.sbsWidth}×${s.sbsHeight}"
+                        else if (s.renderedPairs > 0L)
+                            "依赖视图缺失 (降级单眼)"
+                        else "BD 3D MVC ($layoutTag)"
+                    info = resolutionTracker.sourceInfo(mvcColorTag)
+                    ad = snap.audioDiag.decoderName
+                    pcm = snap.audioDiag.pcmSummary
+                    mvcSpatialDiag = snap.audioDiag.spatialSummary
+                    mvcAudioPid = snap.selectedAudioPid
+                    mvcPgsPid = snap.selectedPgsPid
+                    if (snap.durationMs > 0L) duration = snap.durationMs
+                    if (candidate == null) time = snap.positionMs
+                    ended = snap.ended
+                    if (snap.ended && playing) {
+                        playing = false
+                        touch()
+                    }
+                },
+                onCues = { cues -> cue = cues },
+                onFirstFrame = {
+                    loading = false
+                    retryStatus = ""
+                    retryController.onFirstFrame(elapsedRealtime())
+                    if (!started) {
+                        started = true
+                        send("")
+                    }
+                },
+                onError = { msg ->
+                    handleRecoverableError(msg)
+                },
+                initialFeatherNorm = featherNormForLevel(p.feather),
+                initialCornerNorm = cornerNormForLevel(p.corner),
+                initialAutoCrop = isAutoCropEnabledForMode(p, isMvc3d = true) && p.aspect == 0,
+                initialManualCropTop = computeManualVerticalCrop(ratio, p.aspect, p.mode),
+                initialManualCropBottom = computeManualVerticalCrop(ratio, p.aspect, p.mode),
+                onAmbientPalette = { pal -> ambientPalette.set(pal) },
+                onAmbientField = { field -> ambientField.set(field) },
+            )
+        mvc = session
+        return {
+            session.close()
+            mvc = null
+            mvcStats = null
+            mvcNetworkDiag = null
+            cue = emptyList()
+            loading = false
+        }
+    }
+}
+
+@Composable
+fun Cinema(l: Library, t: PlaybackTarget) {
+    val a = remember { Session(l, t) }
+    val p = a.p
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val view = androidx.compose.ui.platform.LocalView.current
+    val spatialStateOwner = LocalSpatialContainerStateOwner.current
+    var activePresenceMonitor by remember { mutableStateOf<HeadsetPresenceMonitor?>(null) }
+
+    // Keep Session's autoPauseOnDoff mirror aligned with Library's live global toggle
+    LaunchedEffect(l.autoPauseOnDoff) {
+        if (a.p.autoPauseOnDoff != l.autoPauseOnDoff) {
+            a.p = a.p.copy(autoPauseOnDoff = l.autoPauseOnDoff)
+        }
+    }
+    LaunchedEffect(a.playing, activePresenceMonitor) {
+        activePresenceMonitor?.onUserPlaybackStateChanged(a.playing)
+    }
+
+    // Persist Tier 3 global cinema preferences (atmosphere, screen look, spatial audio, auto-play next,
+    // subtitle appearance, and Bilibili danmaku preferences) immediately whenever modified by the user.
+    val isBiliSource = a.t.source.kind == Kind.BILI
+    val globalProjection =
+        remember(p, isBiliSource) {
+            val existingGlobal = l.vault.readGlobalCinemaPrefs()
+            extractGlobalCinemaPrefs(
+                p = p,
+                isBili = isBiliSource,
+                previousBiliArea = existingGlobal?.biliArea,
+                previousBiliDm = existingGlobal?.biliDm,
+            )
+        }
+    var hasSyncedInitialGlobalPrefs by remember { mutableStateOf(false) }
+    LaunchedEffect(globalProjection) {
+        if (!hasSyncedInitialGlobalPrefs) {
+            hasSyncedInitialGlobalPrefs = true
+        } else {
+            l.vault.writeGlobalCinemaPrefs(globalProjection)
+        }
+    }
+
+    // Publish desired cinema environment target to app-level CinemaEnvironmentStageController
+    // (handles smooth optical curtain fade-in/out between Passthrough, Mixed Dimming, and Full Pure Black)
+    LaunchedEffect(p.pureBlack, p.envDim, p.envTint, p.pureBlackHideHands) {
+        CinemaEnvironmentState.publishTarget(
+            CinemaEnvTarget(
+                inPlayer = true,
+                pureBlack = p.pureBlack,
+                dim = p.envDim,
+                tint = p.envTint,
+                hideHands = p.pureBlackHideHands,
+            )
+        )
+    }
+
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        a.syncVolumeFromSystem()
+        val volumeReceiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (intent?.action == SYSTEM_VOLUME_CHANGED_ACTION) {
+                        a.syncVolumeFromSystem()
+                    }
+                }
+            }
+        runCatching {
+            l.ctx.registerReceiver(
+                volumeReceiver,
+                IntentFilter(SYSTEM_VOLUME_CHANGED_ACTION),
+                Context.RECEIVER_EXPORTED,
+            )
+        }
+        val presenceMonitor =
+            HeadsetPresenceMonitor(
+                ctx = l.ctx,
+                lifecycle = lifecycle,
+                spatialContainerStateOwner = spatialStateOwner,
+                isEnabled = { l.autoPauseOnDoff },
+                isPlaying = { a.isActivelyPlayingForAutoPause() },
+                onAutoPause = { reason -> a.pauseForHeadsetDoff(reason) },
+                onLifecycleStopAlwaysSave = { a.save() },
+                onLifecycleResume = { a.syncVolumeFromSystem(force = true) },
+            )
+        activePresenceMonitor = presenceMonitor
+        onDispose {
+            if (activePresenceMonitor === presenceMonitor) activePresenceMonitor = null
+            presenceMonitor.close()
+            runCatching { l.ctx.unregisterReceiver(volumeReceiver) }
+            PrewarmedMvcRegistry.release(a.t.prewarmToken)
+            a.cancelRetry()
+            a.assSession.close()
+            a.pgsCache.reset()
+            view.keepScreenOn = false
+            a.save()
+            if (a.started) {
+                a.send("/Stopped")
+                a.reportBiliHistory(force = true)
+            }
+        }
+    }
+    SideEffect { a.shiftUs = (p.delay * 1000000).toLong() }
+    LaunchedEffect(a.exo, p.playSpeed, a.isMvc3d) {
+        if (!a.isMvc3d) {
+            a.exo?.setPlaybackParameters(PlaybackParameters(sanitizePlaybackSpeed(p.playSpeed)))
+        }
+    }
+    LaunchedEffect(a.mvc, p.swap) { a.mvc?.setSwapEyes(p.swap) }
+    LaunchedEffect(a.mvc, p.feather, p.corner) {
+        a.mvc?.setEdgeFeather(featherNormForLevel(p.feather), cornerNormForLevel(p.corner))
+    }
+    val manualCropFrac = computeManualVerticalCrop(a.ratio, p.aspect, p.mode)
+    val autoCropActive = isAutoCropEnabledForMode(p, a.isMvc3d)
+    val effectiveCropLeft =
+        if (!p.native && manualCropFrac <= 0.005f && autoCropActive && p.aspect == 0) a.detectedCropLeft
+        else 0f
+    val effectiveCropRight =
+        if (!p.native && manualCropFrac <= 0.005f && autoCropActive && p.aspect == 0) a.detectedCropRight
+        else 0f
+    val effectiveCropTop =
+        when {
+            p.native -> 0f
+            manualCropFrac > 0.005f -> manualCropFrac
+            autoCropActive && p.aspect == 0 -> a.detectedCropTop
+            else -> 0f
+        }
+    val effectiveCropBottom =
+        when {
+            p.native -> 0f
+            manualCropFrac > 0.005f -> manualCropFrac
+            autoCropActive && p.aspect == 0 -> a.detectedCropBottom
+            else -> 0f
+        }
+    LaunchedEffect(a.mvc, autoCropActive, p.aspect, manualCropFrac) {
+        a.mvc?.setVerticalCrop(
+            autoCrop = (autoCropActive && p.aspect == 0),
+            manualTopFrac = manualCropFrac,
+            manualBottomFrac = manualCropFrac,
+        )
+        if (!autoCropActive || p.aspect != 0) {
+            a.detectedCropLeft = 0f
+            a.detectedCropTop = 0f
+            a.detectedCropRight = 0f
+            a.detectedCropBottom = 0f
+        }
+    }
+    val out = a.output
+    val useMvc = a.isMvc3d
+    val reqCodecSdrKey = a.wantCodecSdrToneMap
+    // Keep BOTH ExoPlayer and MvcPlaybackSession alive across Surface swaps (e.g. HDR tone-map switch,
+    // edge feathering, ambient glow) even when out briefly transitions non-null -> null -> non-null!
+    var hasInitialOutput by remember(useMvc, p.spatial, reqCodecSdrKey, a.retry) { mutableStateOf(false) }
+    if (out != null) hasInitialOutput = true
+    val playerKey: Any = resolvePlayerKeepAliveKey(useMvc = useMvc, hasInitialOutput = hasInitialOutput)
+    DisposableEffect(playerKey, p.spatial, reqCodecSdrKey, useMvc, a.retry) {
+        val curOut = a.output
+        val stop =
+            if (curOut == null || !hasInitialOutput) null
+            else
+                runCatching { if (useMvc) a.createMvc(curOut) else a.create(curOut) }
+                    .onFailure { a.error = "播放器初始化失败" }
+                    .getOrNull()
+        onDispose { stop?.invoke() }
+    }
+    LaunchedEffect(a.exo, a.mvc, out, useMvc, p.spatial) {
+        if (!useMvc) {
+            a.exo?.setVideoSurface(out?.surface)
+            a.activeRenderers?.updateScreenEntity(if (p.spatial == 2) null else out?.entity)
+        } else {
+            a.mvc?.updateSurface(out?.surface)
+        }
+    }
+    // Live bidirectional system volume polling (Android 14-16 frequently suppresses hidden
+    // VOLUME_CHANGED_ACTION broadcasts for non-system apps; poll 250ms while popover open, 800ms idle)
+    LaunchedEffect(a) {
+        while (true) {
+            delay(if (a.volumePopoverOpen) 250L else 800L)
+            a.syncVolumeFromSystem()
+        }
+    }
+    LaunchedEffect(a) {
+        var saved = elapsedRealtime()
+        while (true) {
+            delay(65)
+            val now = elapsedRealtime()
+            val exoPlayer = a.exo
+            val mvcPlayer = a.mvc
+            a.speedBps = a.sampleCurrentSpeedBps()
+            if (exoPlayer != null) {
+                if (exoPlayer.duration > 0) a.duration = exoPlayer.duration
+                if (exoPlayer.playbackState == Player.STATE_READY) {
+                    val pos = exoPlayer.currentPosition
+                    a.time = pos
+                    a.retryController.notePosition(pos)
+                }
+            } else if (mvcPlayer != null && a.time > 0L) {
+                a.retryController.notePosition(a.time)
+            }
+            if (exoPlayer != null || mvcPlayer != null) {
+                a.timeline.tick(now)?.let {
+                    a.seek(a.time + it)
+                    a.skip = 0
+                }
+                if (now - saved > 10000 && a.started) {
+                    saved = now
+                    a.save()
+                    a.send("/Progress")
+                    a.reportBiliHistory(force = false)
+                }
+                val activePlaying =
+                    if (mvcPlayer != null)
+                        a.playing && !a.ended && !a.loading && !a.retrying && a.error.isEmpty()
+                    else exoPlayer?.isPlaying == true && !a.loading && !a.retrying
+                a.retryController.onPlaybackTick(now, activePlaying)
+                if (
+                    now - a.last > 3_500 &&
+                        activePlaying &&
+                        a.panel.isEmpty() &&
+                        a.leftPanel != "选集" &&
+                        a.candidate == null &&
+                        !a.hasBottomPopoverOpen &&
+                        a.autoNextCountdownSec <= 0 &&
+                        a.error.isEmpty()
+                ) {
+                    a.barIdle = true
+                }
+            }
+        }
+    }
+    // Auto-next TV episode countdown when an Emby/Jellyfin episode completes cleanly
+    LaunchedEffect(a.ended, p.autoPlayNext, a.t.nextEpisode?.id) {
+        if (a.ended && p.autoPlayNext && a.t.nextEpisode != null) {
+            for (sec in 5 downTo 1) {
+                a.autoNextCountdownSec = sec
+                delay(1000L)
+                if (!a.ended || !a.p.autoPlayNext) {
+                    a.autoNextCountdownSec = 0
+                    return@LaunchedEffect
+                }
+            }
+            a.autoNextCountdownSec = 0
+            if (a.ended && a.p.autoPlayNext) {
+                a.playNextEpisode()
+            }
+        } else {
+            a.autoNextCountdownSec = 0
+        }
+    }
+    // Activate native libass rendering whenever an embedded or external ASS/SSA subtitle track is selected
+    LaunchedEffect(a.groups, a.assTrackRevision, p.text, p.assRichRender, a.isMvc3d, a.t.url) {
+        val selectedAss =
+            if (!p.assRichRender || a.isMvc3d || p.text == "off" || !a.assSession.isNativeReady) {
+                null
+            } else {
+                findSelectedAssTrack(a.groups, a.t)
+            }
+        if (selectedAss == null) {
+            a.assSession.activateTrack(null, false)
+            a.assActive = false
+            a.assBitmap = null
+            a.assEngineDiag = if (!p.assRichRender) "已关闭 (纯文本模式)" else "待命"
+            return@LaunchedEffect
+        }
+        val (trackKey, isExternal) = selectedAss
+        if (isExternal && !a.assSession.hasTrackData(trackKey, true)) {
+            val utf8 =
+                withContext(Dispatchers.IO) {
+                    runCatching { fetchExternalSubtitleUtf8(l.ctx, a.t, trackKey) }.getOrNull()
+                }
+            if (utf8 != null && utf8.isNotEmpty()) {
+                a.assSession.registerExternalScript(trackKey, utf8)
+            }
+        } else if (!isExternal && !a.mkvFontsScanned) {
+            a.mkvFontsScanned = true
+            l.scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val fonts = loadMkvFontsForTarget(l.ctx, a.t)
+                    if (fonts.isNotEmpty()) a.assSession.addEmbeddedFonts(fonts)
+                }
+            }
+        }
+        a.assSession.activateTrack(trackKey, isExternal)
+        a.assActive = a.assSession.hasTrackData(trackKey, isExternal)
+        android.util.Log.i(
+            "PureAssJni",
+            "ASS track key=$trackKey ext=$isExternal active=${a.assActive} native=${a.assSession.isNativeReady}",
+        )
+        a.assEngineDiag =
+            if (a.assActive) {
+                if (isExternal) "libass 原生排版 (外挂 ASS)" else "libass 原生排版 (MKV 内嵌)"
+            } else {
+                "纯文本回退"
+            }
+    }
+    // Render active libass subtitle frames at ~30 fps with zero-copy unchanged-frame skip
+    LaunchedEffect(a.assActive, a.w, a.h) {
+        if (!a.assActive) {
+            a.assBitmap = null
+            return@LaunchedEffect
+        }
+        a.assSession.updateFrameSize(a.w, a.h)
+        while (a.assActive) {
+            val renderMs = (a.time - (a.p.delay * 1000f).toLong()).coerceAtLeast(0L)
+            val (changed, bmp) =
+                withContext(Dispatchers.Default) { a.assSession.renderAt(renderMs) }
+            if (changed) {
+                a.assBitmap = bmp
+            }
+            delay(33L)
+        }
+    }
+    // Shared Bilibili danmaku loader for both center screen overlay and left-wing danmaku stream
+    val biliDanmakuSeg = if (a.t.source.kind == Kind.BILI) (a.time / 360_000L + 1L).coerceAtLeast(1L) else 0L
+    val needBiliDanmaku =
+        a.t.source.kind == Kind.BILI && (a.p.dm || a.leftPanel == "弹幕流")
+    LaunchedEffect(needBiliDanmaku, a.t.item.id, a.t.item.version, biliDanmakuSeg) {
+        if (!needBiliDanmaku || biliDanmakuSeg <= 0L) return@LaunchedEffect
+        a.danmakuLoading = true
+        val loaded =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                        val b =
+                            if (l.shelf.source.id == a.t.source.id) l.shelf.bili
+                            else Bili(a.t.source)
+                        b.comments(a.t.item, biliDanmakuSeg)
+                    }
+                    .getOrDefault(emptyList())
+            }
+        a.danmakuList = loaded
+        a.danmakuLoading = false
+    }
+    // Sync PICO OS 6 bottom CaptionBar / App Icon visibility cleanly with player controls & overlays
+    val captionBarTargetVisible =
+        resolvePlayerCaptionBarVisible(
+            visible = a.visible,
+            barIdle = a.barIdle,
+            locked = a.locked,
+            panel = a.panel,
+            leftPanel = a.leftPanel,
+            hasBottomPopoverOpen = a.hasBottomPopoverOpen,
+            hasError = a.error.isNotEmpty(),
+            autoNextCountdownSec = a.autoNextCountdownSec,
+            isScrubbing = a.candidate != null,
+        )
+    val captionBarDelayMs =
+        resolvePlayerCaptionBarTransitionDelayMs(
+            targetVisible = captionBarTargetVisible,
+            controlsVisible = a.visible,
+            barIdle = a.barIdle,
+            locked = a.locked,
+        )
+    LaunchedEffect(captionBarTargetVisible, captionBarDelayMs) {
+        if (captionBarDelayMs > 0L) {
+            delay(captionBarDelayMs)
+        }
+        l.playerControlsVisible = captionBarTargetVisible
+    }
+    DisposableEffect(a) {
+        onDispose {
+            l.playerControlsVisible = true
+        }
+    }
+
+    BackHandler {
+        when {
+            a.retrying -> {
+                a.cancelRetry()
+                l.target = null
+            }
+            a.error != "" -> a.error = ""
+            a.panel != "" -> a.panel = ""
+            a.leftPanel != "" -> a.leftPanel = ""
+            a.locked -> a.locked = false
+            else -> l.target = null
+        }
+    }
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .let { if (p.native) it.background(PVColors.playerBackdrop) else it }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                a.onScreenTap()
+            }
+    ) {
+        val windowW = maxWidth
+        val windowH = maxHeight
+        val glowActive = !p.native && p.glowEnabled && p.glow > 0.01f
+        val glowMarginDp = computeGlowMarginDp(glowActive, p.glow).dp
+        val fittedRect =
+            computeFittedVideoRect(
+                windowW = windowW.value,
+                windowH = windowH.value,
+                rawRatio = a.ratio,
+                aspectPreset = p.aspect,
+                stereoMode = p.mode,
+                glowMargin = glowMarginDp.value,
+                cropTopFrac = effectiveCropTop,
+                cropBottomFrac = effectiveCropBottom,
+                cropLeftFrac = effectiveCropLeft,
+                cropRightFrac = effectiveCropRight,
+            )
+        val augmentOffsets =
+            computePlayerAugmentOffsets(
+                windowW = windowW.value,
+                windowH = windowH.value,
+                fittedRect = fittedRect,
+            )
+
+        // Sync active video aspect ratio & glow margin into HomePage's aspect-aware window sizing
+        LaunchedEffect(fittedRect.aspect, glowMarginDp) {
+            l.updateActiveVideoGeometry(fittedRect.aspect, glowMarginDp.value)
+        }
+        // Persist manual corner-drag window resize & recover any post-resize aspect drift (>16dp)
+        LaunchedEffect(windowW, windowH, fittedRect.width, fittedRect.height, fittedRect.aspect, l.resize) {
+            delay(380L)
+            val actualW = windowW.value.roundToInt()
+            val actualH = windowH.value.roundToInt()
+            android.util.Log.i(
+                "PureVideoWindow",
+                "Cinema geometry: window=${actualW}x${actualH}dp fitted=${fittedRect.width.roundToInt()}x${fittedRect.height.roundToInt()}dp " +
+                    "(aspect=${"%.2f".format(fittedRect.aspect)}, bottomBarOffsetY=${"%.1f".format(augmentOffsets.bottomBarOffsetY)})",
+            )
+            val elapsedSinceProg = elapsedRealtime() - l.lastProgrammaticResizeAtMs
+            if (elapsedSinceProg < 1100L) {
+                delay((1150L - elapsedSinceProg).coerceAtLeast(100L))
+                l.recoverDetachedPlayerWindowIfNeeded(
+                    actualWidthDp = actualW,
+                    actualHeightDp = actualH,
+                    fittedWidthDp = fittedRect.width,
+                    fittedHeightDp = fittedRect.height,
+                    videoAspect = fittedRect.aspect,
+                )
+            } else {
+                l.noteUserDraggedWindow(
+                    actualWidthDp = actualW,
+                    actualHeightDp = actualH,
+                    fittedWidthDp = fittedRect.width,
+                    fittedHeightDp = fittedRect.height,
+                    videoAspect = fittedRect.aspect,
+                )
+            }
+        }
+
+        Screen(
+            p = p,
+            ratio = a.ratio,
+            videoW = a.w,
+            videoH = a.h,
+            isMvc3d = useMvc,
+            hdrColor = a.hdrColor,
+            toneMapDecision = a.toneMapDecision,
+            rawAmbientRef = a.ambientPalette,
+            rawAmbientFieldRef = a.ambientField,
+            cropLeftFrac = effectiveCropLeft,
+            cropTopFrac = effectiveCropTop,
+            cropRightFrac = effectiveCropRight,
+            cropBottomFrac = effectiveCropBottom,
+            allow2dAutoCrop = true,
+            onDetectedBars = { leftF, topF, rightF, botF ->
+                if (isAutoCropEnabledForMode(a.p, a.isMvc3d) && a.p.aspect == 0) {
+                    if (
+                        kotlin.math.abs(leftF - a.detectedCropLeft) > 0.005f ||
+                            kotlin.math.abs(topF - a.detectedCropTop) > 0.005f ||
+                            kotlin.math.abs(rightF - a.detectedCropRight) > 0.005f ||
+                            kotlin.math.abs(botF - a.detectedCropBottom) > 0.005f
+                    ) {
+                        a.detectedCropLeft = leftF
+                        a.detectedCropTop = topF
+                        a.detectedCropRight = rightF
+                        a.detectedCropBottom = botF
+                    }
+                }
+            },
+            onEyesSurfaceFormat = { fmt -> a.eyesSurfaceFormat = fmt },
+            onScreenTap = { a.onScreenTap() },
+            ready = { newOut ->
+                if (!a.isMvc3d) {
+                    // Synchronously detach/attach ExoPlayer BEFORE Screen onDispose releases the old Surface,
+                    // preventing MediaCodec.configure() from ever seeing a released Surface during HDR/effect swaps.
+                    runCatching { a.exo?.setVideoSurface(newOut?.surface) }
+                    a.activeRenderers?.updateScreenEntity(
+                        if (a.p.spatial == 2) null else newOut?.entity
+                    )
+                } else {
+                    // Hot-swap 3D MVC Surface on renderThread without tearing down MvcDiscEngine
+                    a.mvc?.updateSurface(newOut?.surface)
+                }
+                a.output = newOut
+            },
+            failed = { a.error = "空间银幕初始化失败" },
+        )
+        // Top-right cinema activation toast (Dolby Vision / Atmos / HDR / 3D MVC) shown once for ~4s
+        val activeHdrBadgeKind =
+            if (!a.isMvc3d && a.t.activeVideoOption?.qn !in listOf(125, 126)) a.hdrColor.hdrBadgeKind
+            else HdrBadgeKind.NONE
+        val toastSpec =
+            resolvePlaybackActivationToast(
+                hdrKind = activeHdrBadgeKind,
+                hasAtmos = a.hasActiveAtmos,
+                isMvc3d = a.isMvc3d,
+            )
+        val toastReady = !a.loading && (a.started || a.w > 0 || a.time > 0L)
+        var lastShownToastSig by remember(a.t.key) { mutableStateOf("") }
+        var showActivationToast by remember(a.t.key) { mutableStateOf(false) }
+        var activeToastSpec by remember(a.t.key) { mutableStateOf<PlaybackActivationToast?>(null) }
+        LaunchedEffect(toastReady, toastSpec) {
+            if (toastReady && toastSpec != null) {
+                val sig = "${toastSpec.hdrKind}:${toastSpec.hasAtmos}:${toastSpec.isMvc3d}"
+                if (sig != lastShownToastSig) {
+                    lastShownToastSig = sig
+                    activeToastSpec = toastSpec
+                    showActivationToast = true
+                    delay(4_200L)
+                    showActivationToast = false
+                }
+            }
+        }
+        val toastAlpha by
+            animateFloatAsState(
+                targetValue = if (showActivationToast) 1f else 0f,
+                animationSpec =
+                    composeTween(
+                        durationMillis = if (showActivationToast) 320 else 520,
+                        easing = FastOutSlowInEasing,
+                    ),
+                label = "cinemaActivationToastAlpha",
+            )
+
+        // Intro / Credits skip micro-capsule from Emby / MKV chapter markers
+        val activeChapters = a.t.title?.chapters ?: a.t.item.chapters
+        val skipSeg =
+            if (a.error.isEmpty() && !a.loading && a.autoNextCountdownSec <= 0) {
+                detectActiveSkipSegment(a.time, a.duration, activeChapters)
+            } else null
+        var dismissedSkipId by remember(a.t.key) { mutableStateOf("") }
+        val visibleSkipSeg = skipSeg?.takeIf { it.id != dismissedSkipId }
+
+        Box(
+            Modifier.align(Alignment.Center)
+                .size(fittedRect.width.dp, fittedRect.height.dp)
+                .clipToBounds()
+        ) {
+            Captions(
+                a = a,
+                videoW = fittedRect.width.dp,
+                videoH = fittedRect.height.dp,
+                cropTopFrac = effectiveCropTop,
+                cropBottomFrac = effectiveCropBottom,
+            )
+            val renderToast = activeToastSpec
+            if (renderToast != null && toastAlpha > 0.01f) {
+                CinemaActivationToast(
+                    hdrKind = renderToast.hdrKind,
+                    hasAtmos = renderToast.hasAtmos,
+                    isMvc3d = renderToast.isMvc3d,
+                    modifier =
+                        Modifier.align(Alignment.TopEnd)
+                            .padding(top = 22.dp, end = 26.dp)
+                            .zOffset { 14.dp.toPx() }
+                            .graphicsLayer { alpha = toastAlpha },
+                )
+            }
+            if (visibleSkipSeg != null) {
+                Box(
+                    Modifier.align(Alignment.BottomEnd)
+                        .padding(end = 26.dp, bottom = 26.dp)
+                        .zOffset { 16.dp.toPx() }
+                ) {
+                    Pill(
+                        name = visibleSkipSeg.label,
+                        icon = PVIcons.SkipNext,
+                        compact = true,
+                    ) {
+                        dismissedSkipId = visibleSkipSeg.id
+                        if (visibleSkipSeg.label == "跳过片尾" && a.t.nextEpisode != null) {
+                            a.playNextEpisode()
+                        } else {
+                            a.seek(visibleSkipSeg.targetMs)
+                        }
+                    }
+                }
+            }
+        }
+        if ((a.loading || a.retrying) && a.error.isEmpty()) {
+            val hudLabel =
+                when {
+                    a.retrying && a.retryStatus.isNotBlank() -> a.retryStatus
+                    !a.isLocalPlayback && a.speedBps >= 1024L -> formatSpeed(a.speedBps)
+                    else -> ""
+                }
+            ObsidianBufferingCapsule(
+                label = hudLabel,
+                frosted = true,
+                modifier = Modifier.align(Alignment.Center).zOffset { 16.dp.toPx() },
+            )
+        }
+        if (a.skip != 0L) {
+            ObsidianSkipCapsule(
+                text = (if (a.skip > 0) "+" else "") + "${a.skip / 1000}s",
+                frosted = true,
+                modifier = Modifier.align(Alignment.Center).zOffset { 14.dp.toPx() },
+            )
+        }
+        val nextEp = a.t.nextEpisode
+        if (a.autoNextCountdownSec > 0 && nextEp != null && a.error.isEmpty()) {
+            Box(
+                Modifier.align(Alignment.BottomEnd)
+                    .padding(end = 28.dp, bottom = 28.dp)
+                    .zOffset { 18.dp.toPx() }
+                    .frostedGlassIsland(RoundedCornerShape(20.dp), PVColors.navIslandGradient)
+                    .padding(horizontal = 18.dp, vertical = 14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PVText(
+                        "即将播放下一集 · ${a.autoNextCountdownSec}s",
+                        style = PicoTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                        color = PVColors.accent,
+                    )
+                    PVText(
+                        listOf(nextEp.subtitle, nextEp.name).filter { it.isNotBlank() }.joinToString(" · "),
+                        style = PicoTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Pill("立即播放", icons.PlayArrow, white = true, compact = true) {
+                            a.playNextEpisode()
+                        }
+                        Pill("取消", compact = true) {
+                            a.autoNextCountdownSec = 0
+                        }
+                    }
+                }
+            }
+        }
+        if (a.visible || a.panel.isNotBlank() || a.leftPanel == "选集") {
+            Controls(a, windowW, augmentOffsets)
+        }
+        if (a.leftPanel.isNotEmpty() && a.t.source.kind == Kind.BILI) {
+            BiliLeftWing(a, augmentOffsets)
+        } else if (
+            a.leftPanel == "选集" &&
+                (a.t.source.isMediaServer || a.t.source.kind == Kind.OFFLINE) &&
+                (a.t.episodeQueue.size > 1 || a.t.seriesSeasons.size > 1)
+        ) {
+            SeriesEpisodeLeftWing(a, augmentOffsets)
+        }
+        if (a.panel != "") Adjust(a, augmentOffsets)
+        if (a.error != "") {
+            ObsidianSheet(
+                title = "播放异常",
+                onDismissRequest = { a.error = "" },
+                width = 456.dp,
+            ) {
+                PVText(
+                    a.error,
+                    style = PicoTheme.typography.bodyMediumMultiline.copy(fontSize = 14.5.sp),
+                    color = PVColors.textSecondary,
+                    maxLines = 4,
+                )
+                if (a.time > 0L) {
+                    PVText(
+                        "已保留断点 ${clock(a.time)}（已自动重试 3 次）",
+                        style =
+                            PicoTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                        color = PVColors.textTertiary,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Pill("刷新链接并重试", icons.Refresh, white = true, compact = true) {
+                        a.manualRefreshAndRetry()
+                    }
+                    Pill("切换渲染输出", icons.Settings, compact = true) {
+                        a.error = ""
+                        a.retryController.resetForManualRetry(a.time)
+                        a.p = p.copy(native = !p.native, mode = "2D")
+                        a.retry++
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Pill("返回", icons.ArrowBack, compact = true) {
+                        a.cancelRetry()
+                        l.target = null
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Captions(
+    a: Session,
+    videoW: Dp,
+    videoH: Dp,
+    cropTopFrac: Float = 0f,
+    cropBottomFrac: Float = 0f,
+) {
+    val p = a.p
+    val subLayout =
+        computeTextSubtitleLayout(
+            videoW = videoW.value,
+            videoH = videoH.value,
+            userFontSp = p.size,
+            userHeightFrac = p.height,
+        )
+    Box(
+        Modifier.fillMaxSize()
+            .clipToBounds()
+            .zOffset { (4f + p.depth).coerceAtLeast(1f).dp.toPx() }
+    ) {
+        a.cue.forEach { c ->
+            val bmp = c.bitmap
+            if (bmp != null) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val rect =
+                        computePgsCueRect(
+                            videoW = size.width,
+                            videoH = size.height,
+                            bitmapW = bmp.width,
+                            bitmapH = bmp.height,
+                            cueSize = c.size,
+                            cueBitmapHeight = c.bitmapHeight,
+                            cuePosition = c.position,
+                            cueLine = c.line,
+                            userHeightFrac = p.height,
+                            cropTopFrac = cropTopFrac,
+                            cropBottomFrac = cropBottomFrac,
+                        )
+                    drawImage(
+                        bmp.asImageBitmap(),
+                        dstOffset = IntOffset(rect.x.roundToInt(), rect.y.roundToInt()),
+                        dstSize =
+                            IntSize(
+                                rect.width.roundToInt().coerceAtLeast(1),
+                                rect.height.roundToInt().coerceAtLeast(1),
+                            ),
+                        alpha = p.opacity,
+                        colorFilter =
+                            ColorFilter.tint(
+                                Color(p.dim, p.dim, p.dim),
+                                BlendMode.Modulate,
+                            ),
+                    )
+                }
+            }
+        }
+        val assBmp = if (a.assActive) a.assBitmap else null
+        if (assBmp != null && !assBmp.isRecycled) {
+            Image(
+                bitmap = assBmp.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.FillBounds,
+                alpha = p.opacity,
+                colorFilter =
+                    ColorFilter.tint(
+                        Color(p.dim, p.dim, p.dim),
+                        BlendMode.Modulate,
+                    ),
+            )
+        }
+        val words = if (a.assActive) "" else a.cue.mapNotNull { it.text }.joinToString("\n")
+        if (words.isNotBlank()) {
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(
+                        start = subLayout.horizontalPadding.dp,
+                        end = subLayout.horizontalPadding.dp,
+                        bottom = subLayout.bottomMargin.dp,
+                    )
+                    .widthIn(max = subLayout.maxWidth.dp)
+                    .round(12)
+                    .background(if (p.bg) Color.Black.copy(.68f) else Color.Transparent)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                val color = listOf(Color.White, Color(0xffffda77), Color(0xffabeaff))[p.color]
+                val style =
+                    TextStyle(
+                        color =
+                            Color(color.red * p.dim, color.green * p.dim, color.blue * p.dim),
+                        fontSize = subLayout.fontSizeSp.sp,
+                        lineHeight = (subLayout.fontSizeSp * 1.32f).sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                    )
+                if (p.outline)
+                    BasicText(
+                        words,
+                        style = style.copy(color = Color.Black, drawStyle = Stroke(4f)),
+                    )
+                BasicText(words, style = style)
+            }
+        }
+    }
+    val dmMode = DanmakuDisplayMode.fromPref(p.dmMode)
+    val showOverlayDanmaku =
+        p.dm && a.t.source.kind == Kind.BILI && dmMode != DanmakuDisplayMode.SIDEBAR
+    if (showOverlayDanmaku) {
+        val comments = a.danmakuList
+        val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+        Canvas(
+            Modifier.fillMaxSize()
+                .clipToBounds()
+                .zOffset { (4f + p.depth).coerceAtLeast(1f).dp.toPx() }
+        ) {
+            val scrollLaneRightEdge = HashMap<Int, Float>()
+            val centeredLaneUsed = HashSet<Int>()
+            val minGapPx = 36f
+            comments.forEachIndexed { i, d ->
+                val f = (a.time - d.at) * p.speed / 8000f
+                if (f in 0f..1f) {
+                    val placement =
+                        computeDanmakuPlacement(
+                            videoW = size.width,
+                            videoH = size.height,
+                            mode = d.mode,
+                            danSize = d.size,
+                            index = i,
+                            progress = f,
+                            areaRatio = p.area,
+                            measureWidthAtFontPx = { fontPx ->
+                                paint.textSize = fontPx
+                                paint.measureText(d.text)
+                            },
+                            dmScale = p.dmScale,
+                        )
+                    val laneKey = (placement.topY / placement.laneHeight.coerceAtLeast(1f)).toInt()
+                    val isCentered = d.mode == 4 || d.mode == 5
+                    if (isCentered) {
+                        val key = if (d.mode == 4) -1 - laneKey else laneKey
+                        if (!centeredLaneUsed.add(key)) return@forEachIndexed
+                    } else {
+                        val prevRight = scrollLaneRightEdge[laneKey]
+                        if (prevRight != null && placement.x < prevRight + minGapPx) {
+                            return@forEachIndexed
+                        }
+                        scrollLaneRightEdge[laneKey] = placement.x + placement.measuredWidthPx
+                    }
+                    paint.textSize = placement.fontSizePx
+                    paint.color =
+                        android.graphics.Color.argb(
+                            (p.dmAlpha * 255).toInt().coerceIn(0, 255),
+                            ((d.color shr 16) and 255) * (p.dmDim * 255).toInt() / 255,
+                            ((d.color shr 8) and 255) * (p.dmDim * 255).toInt() / 255,
+                            (d.color and 255) * (p.dmDim * 255).toInt() / 255,
+                        )
+                    paint.setShadowLayer(3f, 1f, 1f, android.graphics.Color.BLACK)
+                    drawContext.canvas.nativeCanvas.drawText(
+                        d.text,
+                        placement.x,
+                        placement.baselineY,
+                        paint,
+                    )
+                }
+            }
+        }
+    }
+}

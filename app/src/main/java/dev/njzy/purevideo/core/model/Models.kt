@@ -1,0 +1,863 @@
+package dev.njzy.purevideo.core.model
+
+import java.security.MessageDigest
+import java.util.UUID
+
+enum class Kind {
+    EMBY,
+    JELLYFIN,
+    BILI,
+    LOCAL,
+    DAV,
+    SMB,
+    LINK,
+    OFFLINE,
+}
+
+class SourceInstance(
+    val kind: Kind,
+    val name: String,
+    val root: String = "",
+    val user: String = "",
+    val secret: String = "",
+    val accountScope: String = "guest",
+    val id: String = UUID.randomUUID().toString(),
+) {
+    val isMediaServer: Boolean
+        get() = kind == Kind.EMBY || kind == Kind.JELLYFIN
+
+    val caps
+        get() =
+            Capabilities(
+                isMediaServer || kind == Kind.BILI,
+                isMediaServer || (kind == Kind.BILI && secret.isNotBlank()),
+                kind == Kind.BILI,
+                kind == Kind.LOCAL || kind == Kind.DAV || kind == Kind.SMB,
+            )
+
+    val isLoggedInBili: Boolean
+        get() = kind == Kind.BILI && secret.isNotBlank()
+}
+
+data class Capabilities(
+    val search: Boolean,
+    val serverProgress: Boolean,
+    val comments: Boolean,
+    val files: Boolean,
+)
+
+data class NavigationNode(val id: String, val name: String, val type: String = "")
+
+data class Chapter(val name: String, val at: Long, val art: String = "", val markerType: String = "")
+
+data class CastMember(
+    val id: String,
+    val name: String,
+    val role: String = "",
+    val art: String = "",
+)
+
+data class VideoColorHint(
+    val sampleMimeType: String = "",
+    val codecs: String = "",
+    val colorSpace: Int = -1,
+    val colorTransfer: Int = -1,
+    val colorRange: Int = -1,
+    val hdrFormatTag: String = "",
+)
+
+enum class FileViewMode(val prefValue: String, val label: String) {
+    LIST("list", "列表"),
+    GRID("grid", "网格");
+
+    companion object {
+        fun fromPref(value: String?): FileViewMode =
+            entries.firstOrNull { it.prefValue.equals(value, ignoreCase = true) } ?: LIST
+    }
+}
+
+data class VersionSpec(
+    val rawName: String = "",
+    val path: String = "",
+    val resolution: String = "",
+    val hdrLabel: String = "",
+    val is3d: Boolean = false,
+    val isIso: Boolean = false,
+    val videoCodec: String = "",
+    val audioLabel: String = "",
+    val container: String = "",
+    val sizeBytes: Long = 0L,
+    val bitrateBps: Long = 0L,
+)
+
+data class DistinctVersionLabel(
+    val primary: String,
+    val secondary: String,
+    val diffBadge: String = "",
+)
+
+data class Entry(
+    val id: String,
+    val name: String,
+    val art: String = "",
+    val banner: String = art,
+    val note: String = "",
+    val folder: Boolean = false,
+    val version: String = "",
+    val progress: Long = 0,
+    val duration: Long = 0,
+    val tags: List<String> = emptyList(),
+    val subs: List<String> = emptyList(),
+    val chapters: List<Chapter> = emptyList(),
+    val iso: Boolean = false,
+    val aid: String = "",
+    val size: Long = 0,
+    val time: Long = 0,
+    val fav: Boolean = false,
+    val itemType: String = "",
+    val subtitle: String = "",
+    val seriesId: String = "",
+    val year: Int = 0,
+    val rating: String = "",
+    val colorHint: VideoColorHint? = null,
+    val versionSpec: VersionSpec? = null,
+    val logo: String = "",
+)
+
+data class Section(
+    val name: String,
+    val entries: List<Entry>,
+    val wide: Boolean = true,
+    val action: String = "detail",
+    val grid: Boolean = false,
+    val total: Int = 0,
+)
+
+data class Page(
+    val sections: List<Section>,
+    val hero: Entry? = null,
+    val next: Boolean = false,
+    val nodes: List<NavigationNode> = emptyList(),
+    val seasons: List<NavigationNode> = emptyList(),
+    val selectedSeasonId: String = "",
+    val sortable: Boolean = false,
+    val total: Int = 0,
+    val cursor: String = "",
+    val filters: List<NavigationNode> = emptyList(),
+    val selectedFilterId: String = "",
+    val focusEpisodeId: String = "",
+    val themeAudioUrl: String = "",
+    val cast: List<CastMember> = emptyList(),
+    val heroes: List<Entry> = emptyList(),
+)
+
+data class BiliVideoOption(
+    val qn: Int,
+    val label: String,
+    val shortLabel: String,
+    val width: Int,
+    val height: Int,
+    val fps: String,
+    val codecs: String,
+    val codecLabel: String,
+    val bandwidth: Long,
+    val url: String,
+)
+
+data class BiliAudioOption(
+    val id: Int,
+    val label: String,
+    val detail: String,
+    val codecs: String,
+    val bandwidth: Long,
+    val url: String,
+)
+
+data class BiliReply(
+    val rpid: Long,
+    val uname: String,
+    val avatar: String,
+    val timeDesc: String,
+    val location: String,
+    val likes: Int,
+    val message: String,
+    val replyCount: Int,
+    val pinned: Boolean = false,
+    val upLiked: Boolean = false,
+    val previewReplies: List<BiliReply> = emptyList(),
+)
+
+data class BiliReplyPage(
+    val totalCount: Int,
+    val replies: List<BiliReply>,
+    val nextOffset: String,
+    val isEnd: Boolean,
+)
+
+enum class DanmakuDisplayMode(val prefValue: Int, val label: String) {
+    OVERLAY(0, "画面弹幕"),
+    SIDEBAR(1, "仅侧边流"),
+    BOTH(2, "双显");
+
+    companion object {
+        fun fromPref(value: Int): DanmakuDisplayMode =
+            entries.firstOrNull { it.prefValue == value } ?: OVERLAY
+    }
+}
+
+data class DiscTrack(
+    val pid: Int,
+    val codingType: Int,
+    val language: String,
+    val codecLabel: String,
+) {
+    val label: String
+        get() =
+            listOf(codecLabel, language.takeIf { it.isNotBlank() && it != "und" } ?: "默认")
+                .joinToString(" · ")
+}
+
+data class Title(
+    val index: Int,
+    val id: String,
+    val duration: Long,
+    val main: Boolean,
+    val stereo: Boolean,
+    val chapters: List<Chapter>,
+    val tracks: String,
+    val ssif: Boolean = false,
+    val mvcLayout: String = "",
+    val baseRight: Boolean = false,
+    val audioTracks: List<DiscTrack> = emptyList(),
+    val pgsTracks: List<DiscTrack> = emptyList(),
+)
+
+data class ExternalSubtitle(
+    val url: String,
+    val label: String,
+    val language: String = "",
+    val mimeType: String = "",
+    val codec: String = "",
+    val isDefault: Boolean = false,
+    val isForced: Boolean = false,
+)
+
+class PlaybackTarget(
+    val source: SourceInstance,
+    val item: Entry,
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val audio: String = "",
+    val titles: List<Title> = emptyList(),
+    val title: Title? = null,
+    val session: String = UUID.randomUUID().toString(),
+    val videoOptions: List<BiliVideoOption> = emptyList(),
+    val audioOptions: List<BiliAudioOption> = emptyList(),
+    val selectedVideoQn: Int = 0,
+    val selectedAudioId: Int = 0,
+    val externalSubs: List<ExternalSubtitle> = emptyList(),
+    val episodeQueue: List<Entry> = emptyList(),
+    val prewarmToken: String = "",
+    val seriesSeasons: List<NavigationNode> = emptyList(),
+    val selectedSeasonId: String = "",
+) {
+    val key
+        get() =
+            historyKey(source.id, source.accountScope, item.id, item.version, title?.id.orEmpty())
+
+    val activeVideoOption: BiliVideoOption?
+        get() = videoOptions.firstOrNull { it.qn == selectedVideoQn } ?: videoOptions.firstOrNull()
+
+    val activeAudioOption: BiliAudioOption?
+        get() = audioOptions.firstOrNull { it.id == selectedAudioId } ?: audioOptions.firstOrNull()
+
+    val prevEpisode: Entry?
+        get() {
+            if (episodeQueue.size <= 1) return null
+            val idx = episodeQueue.indexOfFirst { it.id == item.id }
+            return if (idx > 0) episodeQueue[idx - 1] else null
+        }
+
+    val nextEpisode: Entry?
+        get() {
+            if (episodeQueue.size <= 1) return null
+            val idx = episodeQueue.indexOfFirst { it.id == item.id }
+            return if (idx in 0 until episodeQueue.lastIndex) episodeQueue[idx + 1] else null
+        }
+
+    fun withBiliStreams(video: BiliVideoOption?, audioOpt: BiliAudioOption?): PlaybackTarget =
+        PlaybackTarget(
+            source = source,
+            item = item,
+            url = video?.url ?: url,
+            headers = headers,
+            audio = audioOpt?.url ?: audio,
+            titles = titles,
+            title = title,
+            videoOptions = videoOptions,
+            audioOptions = audioOptions,
+            selectedVideoQn = video?.qn ?: selectedVideoQn,
+            selectedAudioId = audioOpt?.id ?: selectedAudioId,
+            externalSubs = externalSubs,
+            episodeQueue = episodeQueue,
+            seriesSeasons = seriesSeasons,
+            selectedSeasonId = selectedSeasonId,
+        )
+}
+
+fun digest(s: String, algorithm: String = "SHA-256") =
+    MessageDigest.getInstance(algorithm).digest(s.toByteArray()).joinToString("") {
+        "%02x".format(it)
+    }
+
+fun historyKey(vararg parts: String) = digest(parts.joinToString("") { "${it.length}:$it" })
+
+data class History(
+    val id: String,
+    val version: String,
+    val aid: String,
+    val name: String,
+    val parent: String,
+    val key: String,
+    val pos: Long,
+    val title: String,
+)
+
+enum class CinemaEnvMode(val prefIndex: Int, val label: String) {
+    PASSTHROUGH(0, "透视"),
+    DIMMED(1, "柔暗"),
+    PURE_BLACK(2, "纯黑影院");
+
+    companion object {
+        fun fromIndex(index: Int): CinemaEnvMode =
+            entries.firstOrNull { it.prefIndex == index } ?: PASSTHROUGH
+    }
+}
+
+fun resolveCinemaEnvMode(pureBlack: Boolean, envDim: Float): CinemaEnvMode =
+    when {
+        pureBlack -> CinemaEnvMode.PURE_BLACK
+        envDim > 0.01f -> CinemaEnvMode.DIMMED
+        else -> CinemaEnvMode.PASSTHROUGH
+    }
+
+data class Prefs(
+    // --- Tier 2: Per-video persisted state (stored per `t.key`, never leaks across videos) ---
+    val pos: Long = 0,
+    val audio: String = "",
+    val text: String = "",
+    // --- Tier 1: Session-only state (ALWAYS reset / auto-detected on open, NEVER persisted) ---
+    val mode: String = "2D",
+    val swap: Boolean = false,
+    val native: Boolean = false,
+    val aspect: Int = 0,
+    val delay: Float = 0f,
+    val colorMap: Int = DEFAULT_COLOR_MAP_PREF,
+    // 0 = auto-crop symmetric black bars ON, 1 = OFF (2D default OFF preserves 100% zero-copy P010 HDR passthrough)
+    val autoCrop: Int = DEFAULT_AUTO_CROP_PREF,
+    // Dedicated 3D MVC Blu-ray letterbox auto-crop (0 = ON default, 1 = OFF; resets on every open)
+    val mvcAutoCrop: Int = DEFAULT_MVC_AUTO_CROP_PREF,
+    // Fine stereo convergence / parallax comfort adjustment for PICO VideoComponent.setStereoDisparity
+    // Safe micro-range [-MAX_SAFE_STEREO_DISPARITY, +MAX_SAFE_STEREO_DISPARITY] (±0.15f ≈ ±32 px/eye)
+    val stereoDisparity: Float = 0f,
+    // Playback rate (0.5x..2.5x, default 1.0x; never persisted, only carried in-memory across episode switches)
+    val playSpeed: Float = 1.0f,
+    // --- Tier 3: Global persisted preferences (`GlobalCinemaPrefs`, shared across videos & restarts) ---
+    val size: Float = 28f,
+    val color: Int = 0,
+    val outline: Boolean = true,
+    val bg: Boolean = false,
+    val height: Float = .1f,
+    val dim: Float = .7f,
+    val depth: Float = 0f,
+    val opacity: Float = 1f,
+    val assRichRender: Boolean = true,
+    val dm: Boolean = false,
+    val dmMode: Int = 0,
+    val dmScale: Float = 1f,
+    val dmAlpha: Float = .7f,
+    val speed: Float = 1f,
+    val area: Float = .5f,
+    val dmDim: Float = .7f,
+    val spatial: Int = 0,
+    val feather: Int = 0,
+    val glow: Float = 0f,
+    val glowEnabled: Boolean = false,
+    val envDim: Float = 0f,
+    val envTint: Boolean = true,
+    // Pure Black Void Cinema (single-stage opaque #000000 seal; globally persisted)
+    val pureBlack: Boolean = false,
+    // Stored as hide-flag (default false = hands VISIBLE) so Gson deserializing legacy prefs defaults to visible hands
+    val pureBlackHideHands: Boolean = false,
+    val corner: Int = 0,
+    // Auto-advance to the next TV episode after a short countdown when current episode finishes
+    val autoPlayNext: Boolean = true,
+    // Auto-pause playback when headset is removed / screen turns off (Tier 3 global pref, default true)
+    val autoPauseOnDoff: Boolean = true,
+)
+
+const val DEFAULT_COLOR_MAP_PREF = 2 // ColorMappingMode.PASSTHROUGH.prefValue
+const val DEFAULT_AUTO_CROP_PREF = 1 // 1 = OFF (guarantees default 100% zero-copy P010 HDR passthrough)
+const val DEFAULT_MVC_AUTO_CROP_PREF = 0 // 0 = ON (crops baked-in 2.39:1 Blu-ray bars for 3D MVC)
+
+/**
+ * Tier 2 per-video persisted record stored under `t.key`.
+ * Strictly persists ONLY resume position and selected audio/subtitle tracks (`pos`, `audio`, `text`).
+ * All Tier 1 session-only overrides and Tier 3 global preferences are omitted.
+ */
+data class PersistedVideoPrefs(
+    val pos: Long = 0L,
+    val audio: String = "",
+    val text: String = "",
+)
+
+fun extractPersistedVideoPrefs(p: Prefs): PersistedVideoPrefs =
+    PersistedVideoPrefs(
+        pos = p.pos.coerceAtLeast(0L),
+        audio = p.audio,
+        text = p.text,
+    )
+
+val PLAYBACK_SPEED_PRESETS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+fun sanitizePlaybackSpeed(raw: Float): Float {
+    if (!raw.isFinite() || raw <= 0.1f) return 1.0f
+    return raw.coerceIn(0.5f, 2.5f)
+}
+
+/**
+ * Safe PICO OS 6 VideoComponent.setStereoDisparity comfort bound.
+ * Measured on PICO 6.3.1 spatial compositor: 1.0 unit ≈ 214 px per-eye horizontal offset,
+ * so ±0.15f spans ±32 px/eye (±64 px binocular convergence, ~±3% of active screen width)
+ * without ever shifting the cinema frame off-center or colliding with floating side drawers.
+ */
+const val MAX_SAFE_STEREO_DISPARITY = 0.15f
+
+fun sanitizeStereoDisparity(raw: Float): Float {
+    if (!raw.isFinite()) return 0f
+    if (kotlin.math.abs(raw) > 0.5f) return 0f
+    val clamped = raw.coerceIn(-MAX_SAFE_STEREO_DISPARITY, MAX_SAFE_STEREO_DISPARITY)
+    return if (kotlin.math.abs(clamped) < 0.008f) 0f else clamped
+}
+
+/**
+ * Strips ALL Tier 1 session-only overrides (and deprecated `native`) before per-video persistence,
+ * keeping strictly Tier 2 per-video fields (`pos`, `audio`, `text`) with all Tier 1 fields reset.
+ */
+fun sanitizePrefsForPersistence(p: Prefs): Prefs =
+    Prefs(
+        pos = p.pos.coerceAtLeast(0L),
+        audio = p.audio,
+        text = p.text,
+    )
+
+/**
+ * Resolves effective automatic black-bar crop state:
+ * - 3D Blu-ray MVC (`isMvc3d == true`): controlled by `mvcAutoCrop` (default ON = 0, zero HDR cost).
+ * - 2D / non-MVC Media3: controlled by `autoCrop` (default OFF = 1 to preserve 100% zero-copy P010 HDR).
+ */
+fun isAutoCropEnabledForMode(p: Prefs, isMvc3d: Boolean): Boolean =
+    if (isMvc3d) p.mvcAutoCrop == 0 else p.autoCrop == 0
+
+/** Human-friendly Chinese labels for non-MVC 3D stereo layout modes (replacing opaque HSBS/FSBS/HOU/FOU). */
+data class StereoLayoutOption(
+    val modeKey: String,
+    val label: String,
+    val shortTag: String,
+)
+
+val NON_MVC_STEREO_LAYOUT_OPTIONS =
+    listOf(
+        StereoLayoutOption("2D", "2D", "2D"),
+        StereoLayoutOption("HSBS", "左右半宽", "3D 左右半宽"),
+        StereoLayoutOption("FSBS", "左右全宽", "3D 左右全宽"),
+        StereoLayoutOption("HOU", "上下半高", "3D 上下半高"),
+        StereoLayoutOption("FOU", "上下全高", "3D 上下全高"),
+    )
+
+fun stereoModeDisplayLabel(modeKey: String): String =
+    when (modeKey) {
+        "3D MVC" -> "3D MVC"
+        else -> NON_MVC_STEREO_LAYOUT_OPTIONS.firstOrNull { it.modeKey == modeKey }?.label ?: "2D"
+    }
+
+/** Extensible spatial cinema scene descriptor driving the bottom Scene Popover & Screen drawer. */
+data class CinemaSceneDescriptor(
+    val id: String,
+    val mode: CinemaEnvMode,
+    val title: String,
+    val subtitle: String,
+)
+
+val CINEMA_SCENE_CATALOG =
+    listOf(
+        CinemaSceneDescriptor("passthrough", CinemaEnvMode.PASSTHROUGH, "透视", "真实空间"),
+        CinemaSceneDescriptor("dimmed", CinemaEnvMode.DIMMED, "柔暗", "沉浸压暗"),
+        CinemaSceneDescriptor("pure_black", CinemaEnvMode.PURE_BLACK, "纯黑影院", "无光虚空"),
+    )
+
+/** Per-open automatic 3D stereo layout & eye-order detection result (never persisted). */
+data class StereoAutoDetect(
+    val mode: String,
+    val swapEyes: Boolean,
+    val autoRightFirst: Boolean,
+    val detectedFromMetadata: Boolean,
+)
+
+private val STEREO_FSBS_REGEX =
+    Regex("""(?i)(?:^|[^a-z0-9])(f[-_. ]?sbs|full[-_. ]?sbs|sbs[-_. ]?full|3d[-_. ]?fsbs)(?:$|[^a-z0-9])""")
+private val STEREO_HSBS_REGEX =
+    Regex("""(?i)(?:^|[^a-z0-9])(h[-_. ]?sbs|half[-_. ]?sbs|sbs[-_. ]?half|3d[-_. ]?hsbs|3d[-_. ]?sbs|sbs[-_. ]?3d|sbs)(?:$|[^a-z0-9])""")
+private val STEREO_FOU_REGEX =
+    Regex("""(?i)(?:^|[^a-z0-9])(f[-_. ]?ou|f[-_. ]?tab|full[-_. ]?(?:ou|tb|tab)|3d[-_. ]?fou)(?:$|[^a-z0-9])""")
+private val STEREO_HOU_REGEX =
+    Regex("""(?i)(?:^|[^a-z0-9])(h[-_. ]?ou|h[-_. ]?tab|half[-_. ]?(?:ou|tb|tab)|3d[-_. ]?(?:hou|ou|tb|tab)|(?:ou|tab)[-_. ]?3d|htab)(?:$|[^a-z0-9])""")
+private val STEREO_RL_REGEX =
+    Regex("""(?i)(?:^|[^a-z0-9])(rl|r-l|right[-_. ]?left|right[-_. ]?first|(?:h|f)?(?:sbs|ou|tab)[-_. ]?r)(?:$|[^a-z0-9])""")
+
+/**
+ * Automatically detects 3D layout and eye order every time a video opens:
+ * - 3D Blu-ray MVC discs: always authoritative from MPLS `mvc_base_view_r_flag` (`swapEyes = false`).
+ * - Non-MVC 3D videos: detects FSBS/HSBS/FOU/HOU from filename/tags or container `stereoMode`
+ *   (Media3 C.STEREO_MODE_LEFT_RIGHT=2, C.STEREO_MODE_TOP_BOTTOM=1) and detects RL (Right-First).
+ */
+fun detectStereoOnOpen(
+    isMvc3d: Boolean,
+    name: String,
+    url: String = "",
+    tags: List<String> = emptyList(),
+    containerStereoMode: Int = -1,
+    videoWidth: Int = 0,
+    videoHeight: Int = 0,
+    seiLayout: String? = null,
+    seiRightFirst: Boolean = false,
+): StereoAutoDetect {
+    if (isMvc3d) {
+        return StereoAutoDetect(
+            mode = "3D MVC",
+            swapEyes = false,
+            autoRightFirst = false,
+            detectedFromMetadata = true,
+        )
+    }
+    val rawPath = url.substringBefore('?')
+    val decodedLeaf =
+        runCatching { java.net.URLDecoder.decode(rawPath.substringAfterLast('/'), "UTF-8") }
+            .getOrDefault(rawPath.substringAfterLast('/'))
+    val haystack = listOf(name, decodedLeaf, tags.joinToString(" ")).joinToString(" ")
+    val aspect = if (videoWidth > 0 && videoHeight > 0) videoWidth.toFloat() / videoHeight else 0f
+
+    val validSeiLayout = seiLayout?.takeIf { it in setOf("HSBS", "FSBS", "HOU", "FOU") }
+    val mode =
+        when {
+            validSeiLayout != null -> validSeiLayout
+            STEREO_FSBS_REGEX.containsMatchIn(haystack) -> "FSBS"
+            STEREO_HSBS_REGEX.containsMatchIn(haystack) -> "HSBS"
+            STEREO_FOU_REGEX.containsMatchIn(haystack) -> "FOU"
+            STEREO_HOU_REGEX.containsMatchIn(haystack) -> "HOU"
+            containerStereoMode == 2 -> if (aspect >= 2.8f) "FSBS" else "HSBS"
+            containerStereoMode == 1 -> if (aspect in 0.2f..1.1f) "FOU" else "HOU"
+            else -> "2D"
+        }
+    val rightFirst =
+        mode != "2D" &&
+            (if (validSeiLayout != null) seiRightFirst else STEREO_RL_REGEX.containsMatchIn(haystack))
+    return StereoAutoDetect(
+        mode = mode,
+        swapEyes = rightFirst,
+        autoRightFirst = rightFirst,
+        detectedFromMetadata = mode != "2D",
+    )
+}
+
+/**
+ * Tier 3 global spatial cinema preferences persisted across all videos and cold restarts:
+ * - Spatial atmosphere & screen look: `pureBlack`, `pureBlackHideHands`, `envDim`, `envTint`,
+ *   `feather`, `glowEnabled`, `glow`, `corner`
+ * - Spatial audio & series habit: `spatial`, `autoPlayNext`
+ * - Subtitle appearance: `size`, `color`, `outline`, `bg`, `height`, `dim`, `depth`, `opacity`, `assRichRender`
+ * - Bilibili danmaku preferences: `dmMode`, `dmScale`, `dmAlpha`, `speed`, `dmDim`, `biliArea`, `biliDm`
+ *
+ * Tier 1 session-only controls (`colorMap`, `autoCrop`, `mvcAutoCrop`, `aspect`, `mode`, `swap`,
+ * `stereoDisparity`, `delay`, `playSpeed`, `native`) are NEVER persisted here; legacy JSON keys
+ * are ignored on deserialization and removed on rewrite.
+ */
+data class GlobalCinemaPrefs(
+    val size: Float = 28f,
+    val color: Int = 0,
+    val outline: Boolean = true,
+    val bg: Boolean = false,
+    val height: Float = .1f,
+    val dim: Float = .7f,
+    val depth: Float = 0f,
+    val opacity: Float = 1f,
+    val dmAlpha: Float = .7f,
+    val speed: Float = 1f,
+    val dmDim: Float = .7f,
+    val spatial: Int = 0,
+    val feather: Int = 0,
+    val glow: Float = 0f,
+    val glowEnabled: Boolean = false,
+    val envDim: Float = 0f,
+    val envTint: Boolean = true,
+    val pureBlack: Boolean = false,
+    val pureBlackHideHands: Boolean = false,
+    val corner: Int = 0,
+    val dmMode: Int = 0,
+    val dmScale: Float = 1f,
+    val biliArea: Float? = null,
+    val biliDm: Boolean? = null,
+    val autoPlayNext: Boolean = true,
+    val assRichRender: Boolean = true,
+    val autoPauseOnDoff: Boolean = true,
+)
+
+/**
+ * Backward-compatible Gson parser for `GlobalCinemaPrefs`.
+ * Guarantees newly introduced default-`true` flags (such as `autoPauseOnDoff`) stay `true`
+ * when deserializing legacy JSON saved by older app versions (or explicit `null`), preventing
+ * Gson zero-initialization from silently disabling features on upgrade.
+ */
+fun parseGlobalCinemaPrefsJson(
+    raw: String,
+    gson: com.google.gson.Gson = com.google.gson.Gson(),
+): GlobalCinemaPrefs? {
+    if (raw.isBlank()) return null
+    val jsonObj =
+        runCatching { com.google.gson.JsonParser.parseString(raw).asJsonObject }.getOrNull()
+            ?: return null
+    val parsed =
+        runCatching { gson.fromJson(jsonObj, GlobalCinemaPrefs::class.java) }.getOrNull()
+            ?: return null
+    val resolved =
+        parsed.copy(
+            autoPauseOnDoff =
+                if (jsonObj.has("autoPauseOnDoff") && !jsonObj.get("autoPauseOnDoff").isJsonNull)
+                    parsed.autoPauseOnDoff
+                else true,
+        )
+    return sanitizeGlobalCinemaPrefs(resolved)
+}
+
+private fun clampFinite(v: Float, fallback: Float, min: Float, max: Float): Float =
+    if (v.isFinite()) v.coerceIn(min, max) else fallback
+
+fun sanitizeGlobalCinemaPrefs(g: GlobalCinemaPrefs): GlobalCinemaPrefs =
+    GlobalCinemaPrefs(
+        size = clampFinite(g.size, 28f, 18f, 52f),
+        color = g.color.coerceIn(0, 2),
+        outline = g.outline,
+        bg = g.bg,
+        height = clampFinite(g.height, 0.1f, 0f, 0.7f),
+        dim = clampFinite(g.dim, 0.7f, 0.4f, 1f),
+        depth = clampFinite(g.depth, 0f, 0f, 48f),
+        opacity = clampFinite(g.opacity, 1f, 0f, 1f),
+        dmAlpha = clampFinite(g.dmAlpha, 0.7f, 0f, 1f),
+        speed = clampFinite(g.speed, 1f, 0.5f, 2f),
+        dmDim = clampFinite(g.dmDim, 0.7f, 0.4f, 1f),
+        spatial = g.spatial.coerceIn(0, 3),
+        feather = g.feather.coerceIn(0, 2),
+        glow = clampFinite(g.glow, 0f, 0f, 1f),
+        glowEnabled = g.glowEnabled,
+        envDim = clampFinite(g.envDim, 0f, 0f, 0.90f),
+        envTint = g.envTint,
+        pureBlack = g.pureBlack,
+        pureBlackHideHands = g.pureBlackHideHands,
+        corner = g.corner.coerceIn(0, 2),
+        dmMode = g.dmMode.coerceIn(0, 2),
+        dmScale =
+            if (!g.dmScale.isFinite() || g.dmScale <= 0f) 1f else g.dmScale.coerceIn(0.65f, 1.6f),
+        biliArea = g.biliArea?.takeIf { it.isFinite() }?.coerceIn(0.2f, 1f),
+        biliDm = g.biliDm,
+        autoPlayNext = g.autoPlayNext,
+        assRichRender = g.assRichRender,
+        autoPauseOnDoff = g.autoPauseOnDoff,
+    )
+
+fun extractGlobalCinemaPrefs(
+    p: Prefs,
+    isBili: Boolean = false,
+    previousBiliArea: Float? = null,
+    previousBiliDm: Boolean? = null,
+): GlobalCinemaPrefs =
+    sanitizeGlobalCinemaPrefs(
+        GlobalCinemaPrefs(
+            size = p.size,
+            color = p.color,
+            outline = p.outline,
+            bg = p.bg,
+            height = p.height,
+            dim = p.dim,
+            depth = p.depth,
+            opacity = p.opacity,
+            dmAlpha = p.dmAlpha,
+            speed = p.speed,
+            dmDim = p.dmDim,
+            spatial = p.spatial,
+            feather = p.feather,
+            glow = p.glow,
+            glowEnabled = p.glowEnabled,
+            envDim = p.envDim,
+            envTint = p.envTint,
+            pureBlack = p.pureBlack,
+            pureBlackHideHands = p.pureBlackHideHands,
+            corner = p.corner,
+            dmMode = p.dmMode,
+            dmScale = p.dmScale,
+            biliArea = if (isBili) p.area else previousBiliArea,
+            biliDm = if (isBili) p.dm else previousBiliDm,
+            autoPlayNext = p.autoPlayNext,
+            assRichRender = p.assRichRender,
+            autoPauseOnDoff = p.autoPauseOnDoff,
+        )
+    )
+
+/**
+ * Applies Tier 3 `GlobalCinemaPrefs` onto a per-video `base` while:
+ * - Preserving ONLY Tier 2 per-video state (`pos`, `audio`, `text`) from `base`;
+ * - Guaranteeing ALL Tier 1 session-only fields are reset to clean defaults / `detectedStereo`;
+ * - Scoping Bilibili danmaku toggle (`biliDm`) & area (`biliArea`) strictly to Bilibili sources
+ *   so Emby/Jellyfin/Local/SMB/WebDAV always keep `dm = false`.
+ */
+fun applyGlobalCinemaPrefs(
+    base: Prefs,
+    global: GlobalCinemaPrefs,
+    isBili: Boolean = false,
+    detectedStereo: StereoAutoDetect? = null,
+): Prefs {
+    val g = sanitizeGlobalCinemaPrefs(global)
+    return Prefs(
+        // Tier 2: per-video persisted state
+        pos = base.pos.coerceAtLeast(0L),
+        audio = base.audio,
+        text = base.text,
+        // Tier 1: always reset / auto-detected on open (never inherited from legacy JSON)
+        mode = detectedStereo?.mode ?: "2D",
+        swap = detectedStereo?.swapEyes ?: false,
+        native = false,
+        aspect = 0,
+        delay = 0f,
+        colorMap = DEFAULT_COLOR_MAP_PREF,
+        autoCrop = DEFAULT_AUTO_CROP_PREF,
+        mvcAutoCrop = DEFAULT_MVC_AUTO_CROP_PREF,
+        stereoDisparity = 0f,
+        playSpeed = 1.0f,
+        // Tier 3: global cinema preferences
+        size = g.size,
+        color = g.color,
+        outline = g.outline,
+        bg = g.bg,
+        height = g.height,
+        dim = g.dim,
+        depth = g.depth,
+        opacity = g.opacity,
+        assRichRender = g.assRichRender,
+        dm = if (isBili) (g.biliDm ?: true) else false,
+        dmMode = g.dmMode,
+        dmScale = g.dmScale,
+        dmAlpha = g.dmAlpha,
+        speed = g.speed,
+        area = if (isBili) (g.biliArea ?: 0.35f) else 0.5f,
+        dmDim = g.dmDim,
+        spatial = g.spatial,
+        feather = g.feather,
+        glow = g.glow,
+        glowEnabled = g.glowEnabled,
+        envDim = g.envDim,
+        envTint = g.envTint,
+        pureBlack = g.pureBlack,
+        pureBlackHideHands = g.pureBlackHideHands,
+        corner = g.corner,
+        autoPlayNext = g.autoPlayNext,
+        autoPauseOnDoff = g.autoPauseOnDoff,
+    )
+}
+
+/**
+ * Pure JVM 3-tier opener invoked by `Vault.read()` so every open guarantees:
+ * - Tier 1: reset / auto-detected (`colorMap`, `autoCrop`, `mvcAutoCrop`, `aspect`, `mode`, `swap`,
+ *   `stereoDisparity`, `delay`, `playSpeed`, `native`);
+ * - Tier 2: per-video `pos`, `audio`, `text` (falling back to `defaultPos` when unseen);
+ * - Tier 3: `GlobalCinemaPrefs` overlay when present (or clean source defaults).
+ */
+fun resolveOpenedVideoPrefs(
+    savedVideo: PersistedVideoPrefs?,
+    global: GlobalCinemaPrefs?,
+    isBili: Boolean,
+    defaultPos: Long,
+    detectedStereo: StereoAutoDetect,
+): Prefs {
+    val safePos = (savedVideo?.pos ?: defaultPos).coerceAtLeast(0L)
+    val safeAudio = savedVideo?.audio.orEmpty()
+    val safeText = savedVideo?.text.orEmpty()
+    val base =
+        Prefs(
+            pos = safePos,
+            audio = safeAudio,
+            text = safeText,
+            mode = detectedStereo.mode,
+            swap = detectedStereo.swapEyes,
+            native = false,
+            aspect = 0,
+            delay = 0f,
+            colorMap = DEFAULT_COLOR_MAP_PREF,
+            autoCrop = DEFAULT_AUTO_CROP_PREF,
+            mvcAutoCrop = DEFAULT_MVC_AUTO_CROP_PREF,
+            stereoDisparity = 0f,
+            playSpeed = 1.0f,
+            dm = isBili,
+            area = if (isBili) 0.35f else 0.5f,
+        )
+    return if (global != null) {
+        applyGlobalCinemaPrefs(
+            base = base,
+            global = global,
+            isBili = isBili,
+            detectedStereo = detectedStereo,
+        )
+    } else {
+        base
+    }
+}
+
+/**
+ * Resolves initial playback speed for a new `Session`:
+ * - Normal open (`carriedPlaySpeed == null`): always `1.0f` (never restored from disk).
+ * - In-memory series transition (`Library.pendingPlaySpeed` from auto-next / prev / next): carries speed.
+ */
+fun resolveSessionInitialPrefs(loaded: Prefs, carriedPlaySpeed: Float?): Prefs =
+    loaded.copy(
+        playSpeed =
+            if (carriedPlaySpeed != null) sanitizePlaybackSpeed(carriedPlaySpeed)
+            else 1.0f,
+    )
+
+class Generation {
+    private var current = 0L
+
+    fun next() = ++current
+
+    fun valid(n: Long) = current == n
+}
+
+class Timeline {
+    var candidate: Long? = null
+    var delta = 0L
+    var due = 0L
+
+    fun tap(ms: Long, now: Long) {
+        if (candidate == null) {
+            delta += ms
+            due = now + 350
+        }
+    }
+
+    fun tick(now: Long): Long? = if (delta != 0L && now >= due) delta.also { delta = 0 } else null
+
+    fun hold(ms: Long) {
+        delta = 0
+        candidate = ms
+    }
+
+    fun release(cancel: Boolean = false) = candidate.also { candidate = null }.takeUnless { cancel }
+}

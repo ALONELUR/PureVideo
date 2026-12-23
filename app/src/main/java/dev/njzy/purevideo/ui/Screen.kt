@@ -1,0 +1,959 @@
+package dev.njzy.purevideo.ui
+
+import android.graphics.Rect
+import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.pico.spatial.core.ecs.CollisionComponent
+import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.ecs.InteractableComponent
+import com.pico.spatial.core.ecs.ModelComponent
+import com.pico.spatial.core.ecs.SortAsUIElementComponent
+import com.pico.spatial.core.ecs.TransformComponent
+import com.pico.spatial.core.ecs.VideoComponent
+import com.pico.spatial.core.ecs.resource.BlendingMode
+import com.pico.spatial.core.ecs.resource.MaterialCullingMode
+import com.pico.spatial.core.ecs.resource.MeshResource
+import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
+import com.pico.spatial.core.ecs.resource.ShapeResource
+import com.pico.spatial.core.ecs.resource.SurfaceRenderTexture
+import com.pico.spatial.core.ecs.resource.TextureCreateOption
+import com.pico.spatial.core.ecs.resource.TextureEncoding
+import com.pico.spatial.core.ecs.resource.TextureMipmapMode
+import com.pico.spatial.core.ecs.resource.TextureResource
+import com.pico.spatial.core.ecs.resource.UnlitMaterial
+import com.pico.spatial.core.ecs.resource.VideoMaterial
+import com.pico.spatial.core.ecs.video.DisplayMode
+import com.pico.spatial.core.ecs.video.VideoDimensionMode
+import com.pico.spatial.core.math.Color4
+import com.pico.spatial.core.math.Vector3
+import com.pico.spatial.ui.foundation.content.SpatialView
+import com.pico.spatial.ui.foundation.geometry.DpOffset3D
+import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
+import com.pico.spatial.ui.foundation.gesture.TargetEntity
+import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
+import com.pico.spatial.ui.foundation.layout.DepthAlignment
+import com.pico.spatial.ui.foundation.layout.alignDepth
+import com.pico.spatial.ui.foundation.layout.depth
+import com.pico.spatial.ui.foundation.window.Augment
+import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
+import com.pico.spatial.ui.platform.LengthUnit
+import com.pico.spatial.ui.platform.LocalPhysicalLengthConverter
+import dev.njzy.purevideo.core.model.Prefs
+import dev.njzy.purevideo.core.model.sanitizeStereoDisparity
+import dev.njzy.purevideo.player.ColorMappingMode
+import dev.njzy.purevideo.player.Eyes
+import dev.njzy.purevideo.player.EyesSurfaceFormat
+import dev.njzy.purevideo.player.HdrColorInfo
+import dev.njzy.purevideo.player.ShaderTransfer
+import dev.njzy.purevideo.player.ToneMapDecision
+import dev.njzy.purevideo.player.computeVideoTrimMarginRect
+import dev.njzy.purevideo.player.shouldBypassEyesForHdrPassthrough
+import dev.njzy.purevideo.player.shouldUseDolbyVisionFp16
+import dev.njzy.purevideo.player.shouldUseDolbyVisionScrgbLinear
+import dev.njzy.purevideo.player.shouldUsePureBlackZeroCopyVignette
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+class Output(val surface: Surface, val entity: Entity?)
+
+/**
+ * Determines whether the 3D `VideoMaterial` uses `BlendingMode.TRANSPARENT` + `depthWrite = false`.
+ *
+ * For 3D MVC (`isMvc3d == true`), we ALWAYS keep `BlendingMode.TRANSPARENT` fixed: PureMvc's native
+ * GLES3 shader outputs `alpha = 1.0` when `uFeather == 0` and modulates alpha live via uniform when
+ * feathering is enabled. Keeping `transparentVideo` invariant under 3D MVC makes toggling edge
+ * feathering a 0 ms instant uniform switch with ZERO Surface/VideoMaterial/engine rebuild!
+ */
+fun shouldUseTransparentVideoMaterial(
+    isMvc3d: Boolean,
+    featherActive: Boolean,
+    usePureBlackZeroCopyVignette: Boolean,
+): Boolean = isMvc3d || (featherActive && !usePureBlackZeroCopyVignette)
+
+/**
+ * Computes the physical 3D corner radius (meters) for `MeshResource.createVideoPanel`.
+ *
+ * Never drops corner radius to 0f when edge feathering is active: because the feathered SDF outer
+ * zero-alpha contour has normalized corner radius `r = max(cornerNorm, featherNorm * 1.15)` (in
+ * height units), clamping the mesh corner radius to `<= 0.92 * r * heightMeter` guarantees ZERO
+ * clipping of any semi-transparent pixel while keeping the 3D panel geometry genuinely rounded at
+ * all four corners (preventing ugly 90° corners from ever showing).
+ */
+fun computeVideoPanelCornerRadiusMeter(
+    widthMeter: Float,
+    heightMeter: Float,
+    rawCornerMeter: Float,
+    featherNorm: Float,
+    cornerNorm: Float,
+): Float {
+    val safeW = widthMeter.coerceAtLeast(0.05f)
+    val safeH = heightMeter.coerceAtLeast(0.05f)
+    val baseCap = minOf(safeW, safeH) * 0.12f
+    val clamped = rawCornerMeter.coerceIn(0f, baseCap)
+    if (featherNorm <= 0.0005f) return clamped
+    val sdfCornerNorm = maxOf(cornerNorm, featherNorm * 1.15f).coerceIn(0f, 0.34f)
+    val featherSafeCap = (sdfCornerNorm * safeH * 0.92f).coerceAtMost(baseCap)
+    return clamped.coerceAtMost(featherSafeCap)
+}
+
+@Composable
+fun Screen(
+    p: Prefs,
+    ratio: Float,
+    videoW: Int,
+    videoH: Int,
+    isMvc3d: Boolean,
+    hdrColor: HdrColorInfo = HdrColorInfo.Unknown,
+    toneMapDecision: ToneMapDecision,
+    rawAmbientRef: AtomicReference<EdgePalette>,
+    rawAmbientFieldRef: AtomicReference<AmbientField> = remember { AtomicReference(AmbientField.Black) },
+    cropLeftFrac: Float = 0f,
+    cropTopFrac: Float = 0f,
+    cropRightFrac: Float = 0f,
+    cropBottomFrac: Float = 0f,
+    allow2dAutoCrop: Boolean = true,
+    onDetectedBars: ((Float, Float, Float, Float) -> Unit)? = null,
+    onEyesSurfaceFormat: ((EyesSurfaceFormat?) -> Unit)? = null,
+    onScreenTap: () -> Unit = {},
+    ready: (Output?) -> Unit,
+    failed: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val latestScreenTap by rememberUpdatedState(onScreenTap)
+    val conv = LocalPhysicalLengthConverter.current
+    val aspect =
+        effectiveVideoAspect(
+            ratio,
+            p.aspect,
+            p.mode,
+            cropTopFrac,
+            cropBottomFrac,
+            cropLeftFrac,
+            cropRightFrac,
+        )
+
+    val colorMode = ColorMappingMode.fromPref(p.colorMap)
+    val needsEyesSwap = p.swap && p.mode != "2D" && !isMvc3d
+    val rawBaseAspect = effectiveVideoAspect(ratio, aspectPreset = 0, stereoMode = p.mode)
+    val glowActive = !p.native && p.glowEnabled && p.glow > 0.01f
+    val envTintActive = !p.native && !p.pureBlack && p.envDim > 0.01f && p.envTint
+    val featherActive = !p.native && p.feather > 0
+    val wants2dAutoCropScan =
+        !isMvc3d &&
+            !p.native &&
+            allow2dAutoCrop &&
+            p.autoCrop == 0 &&
+            p.aspect == 0 &&
+            rawBaseAspect in 1.25f..1.95f
+    val needsManualCrop =
+        !isMvc3d &&
+            !p.native &&
+            computeManualVerticalCrop(ratio, p.aspect, p.mode) > 0.005f
+    // Use zero-copy VideoComponent.trimMarginRect for 2D manual aspect crop when video dimensions are known
+    val canUseZeroCopyTrimMargin =
+        needsManualCrop &&
+            p.mode == "2D" &&
+            videoW >= 32 &&
+            videoH >= 32
+    val needsEyesManualCrop = needsManualCrop && !canUseZeroCopyTrimMargin
+
+    val usePureBlackZeroCopyVignette =
+        shouldUsePureBlackZeroCopyVignette(
+            pureBlack = p.pureBlack,
+            mode = colorMode,
+            hdrInfo = hdrColor,
+            featherLevel = p.feather,
+            isMvc3d = isMvc3d,
+            isNativeSurface = p.native,
+            glowActive = glowActive,
+            needsEyesSwap = needsEyesSwap,
+            wants2dAutoCropScan = wants2dAutoCropScan,
+            needsEyesManualCrop = needsEyesManualCrop,
+        )
+
+    val hasActiveSpatialEffectsForEyes =
+        needsEyesSwap ||
+            (featherActive && !usePureBlackZeroCopyVignette) ||
+            glowActive ||
+            envTintActive ||
+            needsEyesManualCrop ||
+            wants2dAutoCropScan
+    val bypassEyesForHdrPassthrough =
+        shouldBypassEyesForHdrPassthrough(
+            mode = colorMode,
+            hdrInfo = hdrColor,
+            isMvc3d = isMvc3d,
+            isNativeSurface = p.native,
+            needsEyesSwap = needsEyesSwap,
+            hasActiveSpatialEffects = hasActiveSpatialEffectsForEyes,
+        )
+
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().alignDepth(DepthAlignment.DepthBack),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Reserve a lush optical diffusion halo margin inside the transparent WindowContainer when Ambient Glow is on
+        // so the 2D Gaussian colored aura blooms organically to 0% alpha before reaching the quad boundary.
+        val glowMarginDp = computeGlowMarginDp(glowActive, p.glow).dp
+        val fitted =
+            computeFittedVideoRect(
+                windowW = maxWidth.value,
+                windowH = maxHeight.value,
+                rawRatio = ratio,
+                aspectPreset = p.aspect,
+                stereoMode = p.mode,
+                glowMargin = glowMarginDp.value,
+                cropTopFrac = cropTopFrac,
+                cropBottomFrac = cropBottomFrac,
+                cropLeftFrac = cropLeftFrac,
+                cropRightFrac = cropRightFrac,
+            )
+        val width = fitted.width.dp
+        val height = fitted.height.dp
+
+        val viewW = (width + glowMarginDp * 2).coerceAtMost(maxWidth)
+        val viewH = (height + glowMarginDp * 2).coerceAtMost(maxHeight)
+
+        if (p.native) {
+            Box(
+                modifier =
+                    Modifier.size(width, height)
+                        .clip(RoundedCornerShape(20.dp))
+                        .semantics {
+                            contentDescription = "银幕 · 显示或隐藏控制条"
+                            onClick(label = "显示或隐藏控制条") {
+                                latestScreenTap()
+                                true
+                            }
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            latestScreenTap()
+                        }
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewCtx ->
+                        SurfaceView(viewCtx).apply {
+                            holder.addCallback(
+                                object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(h: SurfaceHolder) =
+                                        ready(Output(h.surface, null))
+
+                                    override fun surfaceChanged(
+                                        h: SurfaceHolder,
+                                        f: Int,
+                                        w: Int,
+                                        y: Int,
+                                    ) {}
+
+                                    override fun surfaceDestroyed(h: SurfaceHolder) = ready(null)
+                                }
+                            )
+                        }
+                    },
+                )
+            }
+        } else {
+            val widthMeter = conv.dpToLength(width, LengthUnit.Meters).coerceAtLeast(0.05f)
+            val heightMeter = conv.dpToLength(height, LengthUnit.Meters).coerceAtLeast(0.05f)
+            // Unclipped behind-screen Augment halo dimensions (~140-340 dp per side, zero video shrinking!)
+            val haloDp = computeGlowHaloDp(width.value, height.value, glowActive, p.glow).dp
+            val glowAugWidth = width + haloDp * 2
+            val glowAugHeight = height + haloDp * 2
+
+            val cornerDp =
+                when (p.corner.coerceIn(0, 2)) {
+                    2 -> 32.dp
+                    1 -> 14.dp
+                    else -> 22.dp
+                }
+            val effectiveFeatherNormForGeometry = featherNormForLevel(p.feather)
+            val cornerNorm = cornerNormForLevel(p.corner)
+            val cornerRadiusMeter =
+                computeVideoPanelCornerRadiusMeter(
+                    widthMeter = widthMeter,
+                    heightMeter = heightMeter,
+                    rawCornerMeter = conv.dpToLength(cornerDp, LengthUnit.Meters),
+                    featherNorm = if (featherActive) effectiveFeatherNormForGeometry else 0f,
+                    cornerNorm = cornerNorm,
+                )
+            val glowPadXFrac =
+                if (glowAugWidth.value > 1f) (haloDp.value / glowAugWidth.value).coerceIn(0.05f, 0.40f)
+                else 0.14f
+            val glowPadYFrac =
+                if (glowAugHeight.value > 1f) (haloDp.value / glowAugHeight.value).coerceIn(0.05f, 0.40f)
+                else 0.22f
+
+            // Smooth 24 Hz Photon ambient glow bitmap + stage wash smoother (persists cleanly across slider drags)
+            val curGlow by rememberUpdatedState(p.glow)
+            val curPadX by rememberUpdatedState(glowPadXFrac)
+            val curPadY by rememberUpdatedState(glowPadYFrac)
+            val curAspect by rememberUpdatedState(aspect)
+            val curCornerNorm by rememberUpdatedState(cornerNorm)
+            val curGlowFeatherNorm by rememberUpdatedState(if (featherActive) effectiveFeatherNormForGeometry else 0f)
+            val fieldSmoother = remember { AmbientFieldSmoother(tauSec = 0.22f) }
+            val photonGlowEngine = remember { PhotonGlowBitmapRenderer() }
+            val glowRenderGate = remember { PhotonGlowRenderGate() }
+            var glowImageBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+
+            LaunchedEffect(glowActive, envTintActive) {
+                if (!glowActive) {
+                    glowImageBitmap = null
+                    glowRenderGate.markCleared()
+                }
+                if (!glowActive && !envTintActive) return@LaunchedEffect
+
+                var lastMs = SystemClock.elapsedRealtime()
+                var lastEnvAvg: Rgb? = null
+                while (true) {
+                    val rawField = rawAmbientFieldRef.get()
+                    if (glowRenderGate.shouldSkipBlackIdle(rawField, fieldSmoother)) {
+                        // Startup loading or settled black fade: 0 blur, 0 Bitmap allocation, 0 CPU contention
+                        if (glowImageBitmap != null) {
+                            glowImageBitmap = null
+                            glowRenderGate.markCleared()
+                        }
+                        lastMs = SystemClock.elapsedRealtime()
+                        delay(80L)
+                        continue
+                    }
+
+                    val now = SystemClock.elapsedRealtime()
+                    val dtSec = ((now - lastMs).coerceAtLeast(16L)) / 1000f
+                    lastMs = now
+                    val smoothedField = fieldSmoother.step(rawField, dtSec)
+                    if (glowActive) {
+                        val intensity = curGlow
+                        val padX = curPadX
+                        val padY = curPadY
+                        val asp = curAspect
+                        val cNorm = curCornerNorm
+                        val fNorm = curGlowFeatherNorm
+                        when (
+                            glowRenderGate.evaluateAfterStep(
+                                smoothedField = smoothedField,
+                                intensity = intensity,
+                                padX = padX,
+                                padY = padY,
+                                aspect = asp,
+                                cornerNorm = cNorm,
+                                featherNorm = fNorm,
+                            )
+                        ) {
+                            GlowRenderAction.SKIP -> Unit
+                            GlowRenderAction.CLEAR -> {
+                                glowImageBitmap = null
+                                glowRenderGate.markCleared()
+                            }
+                            GlowRenderAction.RENDER -> {
+                                val nextBmp =
+                                    withContext(Dispatchers.Default) {
+                                        photonGlowEngine.renderBitmap(
+                                            field = smoothedField,
+                                            intensity = intensity,
+                                            padXFrac = padX,
+                                            padYFrac = padY,
+                                            aspect = asp,
+                                            cornerNorm = cNorm,
+                                            featherNorm = fNorm,
+                                        )
+                                    }
+                                glowImageBitmap = nextBmp?.asImageBitmap()
+                                if (nextBmp != null) {
+                                    glowRenderGate.markRendered(
+                                        smoothedField = smoothedField,
+                                        intensity = intensity,
+                                        padX = padX,
+                                        padY = padY,
+                                        aspect = asp,
+                                        cornerNorm = cNorm,
+                                        featherNorm = fNorm,
+                                    )
+                                } else {
+                                    glowRenderGate.markCleared()
+                                }
+                            }
+                        }
+                    }
+                    if (envTintActive) {
+                        val avg = smoothedField.average
+                        val prev = lastEnvAvg
+                        if (
+                            prev == null ||
+                                abs(avg.r - prev.r) > 0.003f ||
+                                abs(avg.g - prev.g) > 0.003f ||
+                                abs(avg.b - prev.b) > 0.003f
+                        ) {
+                            lastEnvAvg = avg
+                            CinemaEnvironmentState.updateAvgColor(avg)
+                        }
+                    }
+                    delay(42L)
+                }
+            }
+
+            // Unclipped Photon optical halo mounted in a dedicated behind-screen Augment (z = -36dp)
+            // so WindowContainer never clips the luminous aura radiating into physical space and the
+            // Augment sorts cleanly behind videoEntity (-0.008m bias) for seamless transparent feather blend.
+            if (glowActive) {
+                val activeGlowBmp = glowImageBitmap
+                Augment(
+                    anchor = NormalizedPoint3D(0.5f, 0.5f, 0f),
+                    alignment = AugmentContentAlignment.Center,
+                    offset = DpOffset3D(0.dp, 0.dp, (-36).dp),
+                    cornerRadius = 0.dp,
+                    enableMaterialBackground = false,
+                ) {
+                    Box(Modifier.size(glowAugWidth, glowAugHeight)) {
+                        if (activeGlowBmp != null) {
+                            Image(
+                                bitmap = activeGlowBmp,
+                                contentDescription = null,
+                                contentScale = ContentScale.FillBounds,
+                                filterQuality = FilterQuality.High,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val surfaceModeKey =
+                when (p.mode) {
+                    "3D MVC",
+                    "HSBS",
+                    "FSBS" -> "SBS"
+                    "HOU",
+                    "FOU" -> "OU"
+                    else -> "MONO"
+                }
+            val stereoLayoutInt =
+                when (surfaceModeKey) {
+                    "SBS" -> 1
+                    "OU" -> 2
+                    else -> 0
+                }
+            // Insert GPU processor ONLY when active spatial effects, eye swap, crop, or GPU HDR
+            // tone-mapping/calibration are enabled; bypass 100% zero-copy when HDR passthrough has no Eyes-dependent effects!
+            val needsMedia3Processor =
+                !isMvc3d &&
+                    !bypassEyesForHdrPassthrough &&
+                    (hasActiveSpatialEffectsForEyes || toneMapDecision.needsEyesForColor)
+            val transparentVideo =
+                shouldUseTransparentVideoMaterial(
+                    isMvc3d = isMvc3d,
+                    featherActive = featherActive,
+                    usePureBlackZeroCopyVignette = usePureBlackZeroCopyVignette,
+                )
+            val shaderTransfer =
+                if (toneMapDecision.useGpuToneMap) toneMapDecision.shaderTransfer
+                else ShaderTransfer.SDR
+            val shaderBt2020 = toneMapDecision.useGpuToneMap && toneMapDecision.shaderBt2020
+            val hdrPassthroughTransfer =
+                if (
+                    needsMedia3Processor &&
+                        colorMode == ColorMappingMode.PASSTHROUGH &&
+                        hdrColor.isHdr &&
+                        !hdrColor.codecToneMappedToSdr
+                ) {
+                    hdrColor.effectiveTransfer
+                } else {
+                    ShaderTransfer.SDR
+                }
+            val hdrPassthroughBt2020 =
+                hdrPassthroughTransfer != ShaderTransfer.SDR && hdrColor.effectiveBt2020
+            val useDolbyVisionFp16 =
+                needsMedia3Processor && shouldUseDolbyVisionFp16(hdrColor)
+            val useDolbyVisionBt2020Scrgb =
+                needsMedia3Processor && shouldUseDolbyVisionScrgbLinear(hdrColor)
+
+            val featherNorm =
+                if (usePureBlackZeroCopyVignette) 0f else effectiveFeatherNormForGeometry
+            val vignetteFeatherNorm =
+                if (usePureBlackZeroCopyVignette) effectiveFeatherNormForGeometry else 0f
+
+            key(
+                surfaceModeKey,
+                needsMedia3Processor,
+                needsEyesSwap,
+                transparentVideo,
+                isMvc3d,
+                hdrPassthroughTransfer,
+                useDolbyVisionFp16,
+                useDolbyVisionBt2020Scrgb,
+                usePureBlackZeroCopyVignette,
+            ) {
+                val videoEntity = remember { Entity() }
+                val vignetteEntity = remember { if (usePureBlackZeroCopyVignette) Entity() else null }
+                val eyesRef = remember { arrayOfNulls<Eyes>(1) }
+                var activeSurface by remember { mutableStateOf<Surface?>(null) }
+                var entityInScene by remember { mutableStateOf(false) }
+
+                // Emit Output ONLY after BOTH Surface is ready AND videoEntity is live inside SpatialView's scene,
+                // guaranteeing SpatialAudioTrackExtension.attachToEntityWithBuilder always binds a live 3D Entity.
+                LaunchedEffect(activeSurface, entityInScene, videoEntity) {
+                    val s = activeSurface
+                    if (s != null && entityInScene) {
+                        ready(Output(s, videoEntity))
+                    }
+                }
+
+                var lastW by remember { mutableFloatStateOf(0f) }
+                var lastH by remember { mutableFloatStateOf(0f) }
+                var lastCorner by remember { mutableFloatStateOf(0f) }
+
+                // PICO SDK 6.3.4 SpatialView computes entity center offset from Android SpaceView.width/height
+                // inside AndroidView's update block, which runs BEFORE Android View.layout() finishes after a
+                // window resize. Re-triggering SpatialView.update across post-layout frames re-runs
+                // updateViewGlobalMatrix(Matrix4.identity()) with final bounds so the video stays dead-center.
+                var layoutSyncTick by remember { mutableIntStateOf(0) }
+                LaunchedEffect(maxWidth, maxHeight, viewW, viewH) {
+                    withFrameNanos {}
+                    layoutSyncTick++
+                    delay(48)
+                    layoutSyncTick++
+                    delay(160)
+                    layoutSyncTick++
+                }
+                val activeLayoutSyncTick = layoutSyncTick
+
+                SideEffect {
+                    eyesRef[0]?.updateEffects(
+                        feather = featherNorm,
+                        corner = cornerNorm,
+                        sampleAmbientColor = glowActive || envTintActive,
+                        aspect = aspect,
+                        transfer = shaderTransfer,
+                        bt2020 = shaderBt2020,
+                        cropLeft = cropLeftFrac,
+                        cropTop = cropTopFrac,
+                        cropRight = cropRightFrac,
+                        cropBottom = cropBottomFrac,
+                        autoCrop = wants2dAutoCropScan,
+                        rawAspect = rawBaseAspect,
+                        passthroughBt2020 = hdrPassthroughBt2020,
+                    )
+                }
+
+                DisposableEffect(videoEntity) {
+                    var texture: SurfaceRenderTexture? = null
+                    var surface: Surface? = null
+                    var eyes: Eyes? = null
+                    var vignetteTex: TextureResource? = null
+                    var vignetteMat: UnlitMaterial? = null
+                    var vignetteMesh: MeshResource? = null
+                    runCatching {
+                            // Primary spatial cinema video plane
+                            val mesh =
+                                MeshResource.createVideoPanel(
+                                    widthMeter,
+                                    heightMeter,
+                                    cornerRadiusMeter,
+                                )
+                            val mode =
+                                when (surfaceModeKey) {
+                                    "SBS" -> VideoDimensionMode.SIDE_BY_SIDE
+                                    "OU" -> VideoDimensionMode.TOP_AND_DOWN
+                                    else -> VideoDimensionMode.MONO
+                                }
+                            val material =
+                                VideoMaterial(
+                                    if (transparentVideo) BlendingMode.TRANSPARENT
+                                    else BlendingMode.OPAQUE,
+                                    mode,
+                                    MaterialCullingMode.BACK,
+                                )
+                            val defaultDepthWrite = runCatching { material.getDepthWrite() }.getOrNull()
+                            val defaultDepthTest = runCatching { material.getDepthTest() }.getOrNull()
+                            if (transparentVideo) {
+                                // CRITICAL: Transparent feathered video MUST NOT write to depth buffer,
+                                // otherwise transparent alpha=0 pixels depth-occlude the behind-screen
+                                // Photon glow Augment and punch a razor-sharp cutout out of the halo!
+                                runCatching {
+                                    material.setDepthTest(true)
+                                    material.setDepthWrite(false)
+                                }
+                            }
+                            Log.i(
+                                "PureVideoColor",
+                                ("VideoMaterial init transparent=$transparentVideo cornerRadiusM=%.4f " +
+                                    "defaultDepth=(test=$defaultDepthTest,write=$defaultDepthWrite) " +
+                                    "appliedDepth=(test=${runCatching { material.getDepthTest() }.getOrNull()},write=${runCatching { material.getDepthWrite() }.getOrNull()})")
+                                    .format(cornerRadiusMeter),
+                            )
+                            // Pre-size 3D MVC Full-Width SBS SurfaceRenderTexture (3840x1080, 3 buffers) from Frame 0
+                            // so native EGL never has to destroy & recreate the window surface mid-stream.
+                            val srt =
+                                if (isMvc3d) SurfaceRenderTexture(3840, 1080, 3)
+                                else SurfaceRenderTexture()
+                            texture = srt
+                            srt.toGlobal()
+                            material.bindSurfaceRenderTexture(srt)
+
+                            videoEntity.components.set(TransformComponent())
+                            val videoComp = VideoComponent(mesh, material)
+                            videoEntity.components.set(videoComp)
+                            // Pure Black Cinema zero-copy front vignette overlay (+1.5mm in front of video,
+                            // SortAsUIElementComponent(-0.05f), NO CollisionComponent so gaze clicks pass straight through!)
+                            if (usePureBlackZeroCopyVignette && vignetteEntity != null) {
+                                runCatching {
+                                    val bmp =
+                                        createVignetteOverlayBitmap(
+                                            featherNorm = vignetteFeatherNorm,
+                                            cornerNorm = cornerNorm,
+                                            aspect = aspect,
+                                        )
+                                    val opt =
+                                        TextureCreateOption().apply {
+                                            textureEncoding = TextureEncoding.LINEAR
+                                            mipmapMode = TextureMipmapMode.NONE
+                                        }
+                                    val tex = TextureResource.create(bmp, opt)
+                                    bmp.recycle()
+                                    vignetteTex = tex
+                                    val vMat =
+                                        UnlitMaterial.create(BlendingMode.TRANSPARENT).apply {
+                                            setBaseColor(Color4(1f, 1f, 1f, 1f))
+                                            setBaseColorTexture(tex)
+                                            setCullingMode(MaterialCullingMode.BACK)
+                                            setDepthTest(true)
+                                            setDepthWrite(false)
+                                        }
+                                    vignetteMat = vMat
+                                    val vMesh =
+                                        MeshResource.createVideoPanel(
+                                            widthMeter,
+                                            heightMeter,
+                                            cornerRadiusMeter,
+                                        )
+                                    vignetteMesh = vMesh
+                                    vignetteEntity.components.set(
+                                        TransformComponent().apply {
+                                            setPosition(Vector3(0f, 0f, 0.0015f))
+                                        }
+                                    )
+                                    vignetteEntity.components.set(ModelComponent(vMesh, vMat))
+                                    vignetteEntity.components.set(
+                                        SortAsUIElementComponent(distanceBias = -0.004f)
+                                    )
+                                    Log.i(
+                                        "PureVideoColor",
+                                        "PureBlack zero-copy vignette mounted z=+0.0015m bias=-0.004 feather=$vignetteFeatherNorm cornerR=%.4f size=%.3fx%.3fm"
+                                            .format(cornerRadiusMeter, widthMeter, heightMeter),
+                                    )
+                                }.onFailure { err ->
+                                    Log.w("PureVideoColor", "Failed to mount PureBlack vignette overlay", err)
+                                }
+                            }
+                            // Explicitly configure stereoscopic DisplayMode & disparity comfort for 3D playback
+                            val defaultDisplayMode = runCatching { videoComp.getDisplayMode() }.getOrNull()
+                            val defaultDisparity = runCatching { videoComp.getStereoDisparity() }.getOrNull()
+                            val targetDisplayMode =
+                                if (surfaceModeKey == "MONO") DisplayMode.MONO else DisplayMode.STEREO
+                            val targetDisparity =
+                                if (surfaceModeKey == "MONO") 0f
+                                else sanitizeStereoDisparity(p.stereoDisparity)
+                            runCatching {
+                                videoComp.setDisplayMode(targetDisplayMode)
+                                if (surfaceModeKey != "MONO") {
+                                    videoComp.setStereoDisparity(targetDisparity)
+                                }
+                            }
+                            Log.i(
+                                "PureVideo3D",
+                                "VideoComponent init mode=$surfaceModeKey isMvc3d=$isMvc3d swap=${p.swap} " +
+                                    "defaultDisplayMode=$defaultDisplayMode defaultDisparity=$defaultDisparity " +
+                                    "appliedDisplayMode=${runCatching { videoComp.getDisplayMode() }.getOrNull()} " +
+                                    "appliedDisparity=${runCatching { videoComp.getStereoDisparity() }.getOrNull()} " +
+                                    "size=%.3fx%.3fm".format(widthMeter, heightMeter),
+                            )
+                            // Keep 3D video strictly behind 2D Compose overlays (subtitles/HUD at 0f)
+                            // while sorting IN FRONT OF the behind-screen Photon glow Augment (z = -36dp)
+                            // so transparent feathered video blends cleanly OVER the glow without occluding it!
+                            videoEntity.components.set(
+                                SortAsUIElementComponent(distanceBias = -0.008f)
+                            )
+                            // Enable true PICO OS 6 eye-gaze + pinch & controller ray hit-testing on the video plane
+                            runCatching {
+                                videoEntity.components.set(
+                                    CollisionComponent(
+                                        collisionShape =
+                                            listOf(
+                                                ShapeResource.createBox(
+                                                    Vector3(widthMeter, heightMeter, 0.02f)
+                                                )
+                                            ),
+                                        physicsMaterial = PhysicsMaterialResource(),
+                                    )
+                                )
+                                videoEntity.components.set(InteractableComponent())
+                            }.onFailure { err ->
+                                Log.w("PureVideoTap", "Failed to attach videoEntity collider/interactable", err)
+                            }
+
+                            lastW = widthMeter
+                            lastH = heightMeter
+                            lastCorner = cornerRadiusMeter
+
+                            val srf = checkNotNull(srt.acquireSurface())
+                            surface = srf
+                            Log.i(
+                                "PureVideoColor",
+                                "Surface pipeline ready mode=$colorMode hdr=${hdrColor.isHdr} " +
+                                    "bypassEyes=$bypassEyesForHdrPassthrough needsEyes=$needsMedia3Processor " +
+                                    "pureBlackVignette=$usePureBlackZeroCopyVignette zeroCopyTrim=$canUseZeroCopyTrimMargin " +
+                                    "shaderTransfer=$shaderTransfer hdrPassthroughTransfer=$hdrPassthroughTransfer " +
+                                    "dvFp16=$useDolbyVisionFp16 dvBt2020Scrgb=$useDolbyVisionBt2020Scrgb",
+                            )
+                            if (needsMedia3Processor) {
+                                eyes =
+                                    Eyes(
+                                        output = srf,
+                                        stereoLayout = stereoLayoutInt,
+                                        swapEyes = needsEyesSwap,
+                                        w = videoW.coerceAtLeast(16),
+                                        h = videoH.coerceAtLeast(16),
+                                        initialFeather = featherNorm,
+                                        initialCorner = cornerNorm,
+                                        initialSampleAmbient = glowActive || envTintActive,
+                                        initialToneMapTransfer = shaderTransfer,
+                                        initialToneMapBt2020 = shaderBt2020,
+                                        initialCropLeft = cropLeftFrac,
+                                        initialCropTop = cropTopFrac,
+                                        initialCropRight = cropRightFrac,
+                                        initialCropBottom = cropBottomFrac,
+                                        initialAutoCrop = wants2dAutoCropScan,
+                                        initialRawAspect = rawBaseAspect,
+                                        hdrPassthroughTransfer = hdrPassthroughTransfer,
+                                        initialHdrPassthroughBt2020 = hdrPassthroughBt2020,
+                                        useDolbyVisionFp16 = useDolbyVisionFp16,
+                                        useDolbyVisionBt2020Scrgb = useDolbyVisionBt2020Scrgb,
+                                        onSurfaceFormatResolved = { fmt ->
+                                            onEyesSurfaceFormat?.invoke(fmt)
+                                        },
+                                        onAmbientPalette = { pal -> rawAmbientRef.set(pal) },
+                                        onAmbientField = { field -> rawAmbientFieldRef.set(field) },
+                                        onDetectedBars = onDetectedBars,
+                                    ) {
+                                        if (it == null) failed() else activeSurface = it
+                                    }
+                                eyesRef[0] = eyes
+                            } else {
+                                onEyesSurfaceFormat?.invoke(null)
+                                activeSurface = srf
+                            }
+                        }
+                        .onFailure { failed() }
+
+                    onDispose {
+                        activeSurface = null
+                        entityInScene = false
+                        ready(null)
+                        eyesRef[0] = null
+                        runCatching { eyes?.close() }
+                        runCatching { surface?.release() }
+                        runCatching { vignetteEntity?.destroy() }
+                        runCatching { vignetteMesh?.close() }
+                        runCatching { vignetteMat?.close() }
+                        runCatching { vignetteTex?.close() }
+                        runCatching { videoEntity.destroy() }
+                        runCatching { texture?.close() }
+                    }
+                }
+
+                // Live zero-copy VideoComponent.trimMarginRect update for 2D manual aspect crop (no Eyes rebuild!)
+                LaunchedEffect(
+                    videoEntity,
+                    entityInScene,
+                    needsMedia3Processor,
+                    videoW,
+                    videoH,
+                    cropLeftFrac,
+                    cropTopFrac,
+                    cropRightFrac,
+                    cropBottomFrac,
+                    p.mode,
+                ) {
+                    if (!entityInScene) return@LaunchedEffect
+                    runCatching {
+                        val vc = videoEntity.components[VideoComponent::class.java] ?: return@LaunchedEffect
+                        if (!needsMedia3Processor) {
+                            val pxRect =
+                                computeVideoTrimMarginRect(
+                                    videoW = videoW,
+                                    videoH = videoH,
+                                    cropLeftFrac = cropLeftFrac,
+                                    cropTopFrac = cropTopFrac,
+                                    cropRightFrac = cropRightFrac,
+                                    cropBottomFrac = cropBottomFrac,
+                                    stereoMode = p.mode,
+                                )
+                            val androidRect =
+                                if (pxRect != null)
+                                    Rect(pxRect.left, pxRect.top, pxRect.right, pxRect.bottom)
+                                else Rect(0, 0, 0, 0)
+                            vc.trimMarginRect(androidRect)
+                            Log.i(
+                                "PureVideoColor",
+                                "VideoComponent.trimMarginRect applied rect=${androidRect.toShortString()} video=${videoW}x${videoH} zeroCopy=true",
+                            )
+                        } else {
+                            vc.trimMarginRect(Rect(0, 0, 0, 0))
+                        }
+                    }.onFailure { err ->
+                        Log.w("PureVideoColor", "trimMarginRect failed", err)
+                    }
+                }
+
+                // Update Pure Black vignette texture live when feather level, corner, or aspect changes
+                LaunchedEffect(
+                    vignetteEntity,
+                    entityInScene,
+                    vignetteFeatherNorm,
+                    cornerNorm,
+                    aspect,
+                ) {
+                    if (!entityInScene || vignetteEntity == null || vignetteFeatherNorm <= 0f) return@LaunchedEffect
+                    runCatching {
+                        val modelComp = vignetteEntity.components[ModelComponent::class.java] ?: return@runCatching
+                        val unlitMat = modelComp.materials[0] as? UnlitMaterial ?: return@runCatching
+                        val bmp =
+                            withContext(Dispatchers.Default) {
+                                createVignetteOverlayBitmap(
+                                    featherNorm = vignetteFeatherNorm,
+                                    cornerNorm = cornerNorm,
+                                    aspect = aspect,
+                                )
+                            }
+                        val opt =
+                            TextureCreateOption().apply {
+                                textureEncoding = TextureEncoding.LINEAR
+                                mipmapMode = TextureMipmapMode.NONE
+                            }
+                        val newTex = TextureResource.create(bmp, opt)
+                        bmp.recycle()
+                        val oldTex = unlitMat.getBaseColorTexture()
+                        unlitMat.setBaseColorTexture(newTex)
+                        runCatching { oldTex?.close() }
+                    }
+                }
+
+                // Apply live 3D stereo disparity comfort updates immediately without rebuilding surfaces
+                LaunchedEffect(videoEntity, surfaceModeKey, p.stereoDisparity) {
+                    if (surfaceModeKey != "MONO") {
+                        runCatching {
+                            val clamped = sanitizeStereoDisparity(p.stereoDisparity)
+                            videoEntity.components[VideoComponent::class.java]?.apply {
+                                setDisplayMode(DisplayMode.STEREO)
+                                setStereoDisparity(clamped)
+                            }
+                            Log.i("PureVideo3D", "Updated stereoDisparity=$clamped")
+                        }
+                    }
+                }
+
+                SpatialView(
+                    modifier =
+                        Modifier.fillMaxSize()
+                            .depth(0.dp)
+                            .semantics {
+                                contentDescription = "银幕 · 显示或隐藏控制条"
+                                onClick(label = "显示或隐藏控制条") {
+                                    latestScreenTap()
+                                    true
+                                }
+                            }
+                            .pointerInput(ctx, videoEntity) {
+                                detectSpatialTapGesture(
+                                    context = ctx,
+                                    targetedToEntity = TargetEntity.hit(videoEntity),
+                                ) {
+                                    latestScreenTap()
+                                }
+                            }
+                            .pointerInput(ctx) {
+                                detectTapGestures(onTap = { latestScreenTap() })
+                            },
+                    initial = { content, _ ->
+                        content.addEntity(videoEntity)
+                        if (vignetteEntity != null) content.addEntity(vignetteEntity)
+                        entityInScene = true
+                    },
+                    update = { _, _ ->
+                        // Capture activeLayoutSyncTick so Compose re-invokes SpatialView's AndroidView.update
+                        // after WindowContainer resize completes Android View.layout(), keeping video centered.
+                        if (activeLayoutSyncTick < 0) return@SpatialView
+                        val videoChanged =
+                            abs(widthMeter - lastW) > 1e-4f ||
+                                abs(heightMeter - lastH) > 1e-4f ||
+                                abs(cornerRadiusMeter - lastCorner) > 1e-4f
+                        if (videoChanged) {
+                            runCatching {
+                                val newMesh =
+                                    MeshResource.createVideoPanel(
+                                        widthMeter,
+                                        heightMeter,
+                                        cornerRadiusMeter,
+                                    )
+                                videoEntity.components[VideoComponent::class.java]?.setMesh(newMesh)
+                                videoEntity.components[CollisionComponent::class.java]
+                                    ?.collisionShape =
+                                    listOf(
+                                        ShapeResource.createBox(
+                                            Vector3(widthMeter, heightMeter, 0.02f)
+                                        )
+                                    )
+                                if (vignetteEntity != null) {
+                                    val newVignetteMesh =
+                                        MeshResource.createVideoPanel(
+                                            widthMeter,
+                                            heightMeter,
+                                            cornerRadiusMeter,
+                                        )
+                                    vignetteEntity.components[ModelComponent::class.java]?.mesh =
+                                        newVignetteMesh
+                                }
+                                lastW = widthMeter
+                                lastH = heightMeter
+                                lastCorner = cornerRadiusMeter
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+}

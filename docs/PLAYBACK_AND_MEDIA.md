@@ -1,0 +1,125 @@
+# 播放引擎、HDR/杜比视界、3D MVC、多源流媒体与字幕（`docs/PLAYBACK_AND_MEDIA.md`）
+
+本文档详述 PureVideo **`v1.0.38`** 的双播放引擎调度、B3110 真机 HDR 零拷贝与 `RGBA16F` 浮点特效管线、杜比视界 DM v4.0 实证红线、2D & 3D MVC 自动去黑边防抖锁死、分辨率单一真相来源、摘下头显自动暂停、3D 蓝光 MVC 秒开架构、多协议媒体源与原生 `libpureass.so` 字幕系统。
+
+---
+
+## 1. 双播放引擎调度（`ui/Cinema.kt`）
+
+| 媒体类型 | 播放引擎 | 输出与合成路径 |
+| --- | --- | --- |
+| Emby / Jellyfin / SMB / WebDAV / B 站 / 本机 2D、HDR10、HDR10+、HDR Vivid、HLG、杜比视界、非 MVC 3D（SBS/OU）、2D 蓝光 ISO | **Media3 `1.6.1`（`Media.kt`）** | 默认 **100% 零拷贝直连 `SurfaceRenderTexture`**（`P010` / `NV12`）；仅在开启透视羽化、动态柔光、环境染色、自动去黑边、3D 换眼或 GPU 色调映射时按需接入 `Eyes.kt` |
+| 3D 蓝光原盘 MVC ISO（SSIF / 双 M2TS） | **`PureMvc.aar`（`MvcPipeline.kt`）** | `SpaceMvcEngine` 多线程 NEON `edge264-mvc` → Triple-Buffered GLES 3.0 真双眼全宽 SBS（`3840×1080`）→ `videoEntity` |
+
+---
+
+## 2. HDR 方案 A：零拷贝 `P010` 直通与 `RGBA16F` 浮点特效（B3110 实证）
+
+`LaunchActivity` 显式设置 `window.colorMode = COLOR_MODE_HDR`（回退 `WIDE_COLOR_GAMUT`）。在 `v1.0.27+` 三层策略下，每次打开视频默认以 **`ColorMappingMode.PASSTHROUGH (2)`** 与 **2D `autoCrop = OFF`** 起播，确保开箱即享最高画质与最低功耗。
+
+### 2.1 四级硬件加速与画质保真路径（`VideoColorPolicy.kt` + `Eyes.kt` + `VignetteOverlay.kt`）
+
+1. **纯零拷贝 `P010` 直通（默认路径）**
+   - 当 `shouldBypassEyesForHdrPassthrough()` 为真（无透视羽化、无柔光、无环境染色、无自动去黑边、无 3D 换眼与 3D 裁切）时，完全绕过 `Eyes.kt`，由 MediaCodec 将 10-bit `P010` + `HAL_DATASPACE_BT2020_PQ / HLG` 硬件帧零拷贝直出至 PICO `SurfaceRenderTexture`。
+2. **纯黑影院零拷贝无损羽化（`VignetteOverlay.kt`）**
+   - 当处于 **纯黑影院（`pureBlack`）+ HDR 直通 + 开启边缘羽化 + 未开启柔光/换眼/去黑边**（`shouldUsePureBlackZeroCopyVignette()`）时，主视频 `videoEntity` **继续保持 100% 零拷贝 `P010`（`BlendingMode.OPAQUE`）**；
+   - 在银幕前方 `+1.5 mm`（`SortAsUIElementComponent(distanceBias = -0.004f)`，**无 `CollisionComponent`** 不拦截眼控）挂载轻量 `#000000` `UnlitMaterial(BlendingMode.TRANSPARENT)` 遮罩，采用与 `Eyes.kt` 同源的 C2 五次 Smootherstep 圆角 SDF，并施加双坐标 Interleaved Gradient Noise 蓝噪声三角抖动（`[-0.5, +0.5]` LSB）根治暗部 8-bit 色带。
+3. **2D 手动画幅裁切 100% 零拷贝（`VideoComponent.trimMarginRect`）**
+   - `computeVideoTrimMarginRect()` 为 2D 下的 `16:9` / `2.39:1` 手动裁切计算像素矩形，直接下发给 `VideoComponent.trimMarginRect(Rect)`，无需进入 `Eyes.kt`（3D 打包 SBS/OU 自动回退 `Eyes.kt` 逐眼 UV 裁切）。
+4. **开启空间光学特效时的 `RGBA16F` 浮点管线（`Eyes.kt` + `VideoColorPolicy.kt` + `Screen.kt` + `ScreenRenderers.java`）**
+   - **HDR10 / HDR10+ / HDR Vivid / HLG**：协商 **GLES 3.0 `RGBA16F`（`EGL_COLOR_COMPONENT_TYPE_EXT = 0x3339 / FLOAT = 0x333B`, `visual = 0x16 HAL_PIXEL_FORMAT_RGBA_FP16`）+ `EGL_GL_COLORSPACE_SCRGB_LINEAR_EXT (0x3350)`**。片元着色器使用 fp32 精确执行 ST.2084 PQ / HLG EOTF，标定至 B3110 原生 `156.0 nit` 参考白（`0..62.5 nit` 1:1 零损耗保持 `p0 = 0.0` 纯黑，`62.5..1000+ nit` 施加 ITU-R BT.2390-10 MaxRGB 柔肩高光滚降防止 `spruntime` 线性高光硬裁切）；同时通过 `resolveHdrLinearPrimaryBt2020()` 保留 **`uBt2020 == 0` 非 BT.2020 原色兜底**（罕见 BT.709 原色 PQ/HLG 流不做误增益矩阵转换）。独立的 `36×144` 采样 FBO 执行 BT.709 sRGB 色调映射，为 `24×14` 动态柔光与四边黑边扫描提供准确色场。
+   - **杜比视界 DM v4.0 实证与防发灰红线（`v1.0.36` / `v1.0.37`）**：
+     - **B3110 实证硬件行为**：PICO Space Pro（B3110）系统配置 `/vendor/etc/dolby_vision.cfg`（`TPrimaries = BT.2020`、`TEOTF = POWER`、`Tgamma = 2.16`、`Tmax = 156`）下，`c2.dolby.decoder.hevc`（DM v4.0）在 `PASSTHROUGH` / `FILMIC` 模式下**直接输出 `BT.2020 + POWER gamma 2.16`** 像素（且 4K DV 硬解实出 `2560×1440`、`cs = 6 (BT.2020)`）；而在 `AUTO` 模式（`COLOR_TRANSFER_SDR_VIDEO`）下输出 `3840×2160`、`cs = 1 (BT.709)`。
+     - **不可破坏的代码红线**：`ScreenRenderers.java` 通过 `onOutputFormatChanged()` 上报解码输出色域写入 `HdrColorInfo.decodedOutputBt2020`。当 DV 启用空间特效（羽化 / 动态柔光 / 自动去黑边）且 `decodedOutputBt2020 == true`（`shouldUseDolbyVisionScrgbLinear()`）时，`Eyes.kt` **必须**协商 **`DV_RGBA16F + EGL_GL_COLORSPACE_SCRGB_LINEAR_EXT (0x3350)`**，并在主着色器走 `uHdrLinearMode == 3`：**`pow(sampled, 2.16) → bt2020ToExtendedSrgbLinear()`**（实机色差降至 **`~1.3/255`**，与零拷贝直出几乎完全一致；8-bit 采样 FBO 与非 scRGB 回退路径走 `ShaderTransfer.DV_BT2020_SDR`）。**严禁**将其误当 ST.2084 PQ 重复做 EOTF，也**严禁**直接输出至 `EGL_NONE`（sRGB/BT.709）导致广色域坍缩发灰；仅当 `decodedOutputBt2020 == false`（如 `AUTO` 模式 `cs = 1`）时才协商 `DV_RGBA16F + EGL_NONE` 1:1 透传。无原生 DV 解码器环境下由 `ScreenRenderers.java` 自动回退至 **HEVC Main10 HDR10 基础层**。
+   - **硬件映射（`AUTO`）与电影映射（`BT.2390`）**：`AUTO` 模式在 API 31+ 开启 `KEY_COLOR_TRANSFER_REQUEST = COLOR_TRANSFER_SDR_VIDEO`，并通过 `onOutputFormatChanged` 避免双重映射；针对高通 `c2.qti.*` 偏暗的 1000→100 nit 保守 LUT 启用 `ShaderTransfer.HW_SDR_LIFT` 校准（杜比视界 DM v4.0 跳过不重复提亮）；`BT.2390` 模式执行 GPU ITU-R BT.2390-10 MaxRGB 保色相映射。
+
+### 2.2 B3110 实机硬件排雷结论（严禁回退）
+
+- **绝不回归 HDR10 零拷贝 `P010` 直通路径**：无需要 `Eyes.kt` 的空间特效时必须保持 `shouldBypassEyesForHdrPassthrough() == true`。
+- **绝不破坏 B3110 杜比视界 `BT.2020 + POWER gamma 2.16 → SCRGB_LINEAR` 路径**：`decodedOutputBt2020 == true` 必须走 `DV_RGBA16F + SCRGB_LINEAR (0x3350)`，严禁回退至 `EGL_NONE` 发灰或误走 PQ EOTF。
+- **保留非 BT.2020 PQ/HLG 原色兜底**：`resolveHdrLinearPrimaryBt2020()` 在 `uBt2020 == 0` 时直通线性原色，不强乘 BT.2020→sRGB 矩阵。
+- **禁用 `EGL_GL_COLORSPACE_BT2020_PQ_EXT (0x3340)` 于 RGB `SurfaceRenderTexture`**：PICO `spruntime` 对 RGB 纹理的 `BT2020_PQ` 仅做色域矩阵而不做完整 PQ EOTF，会将纯黑底噪抬灰至 `p0 = 2.5–3.4`。
+- **定量择优保留 `SCRGB_LINEAR (0x3350)` 而非 `BT2020_LINEAR (0x333F)`**：两者在 B3110 上均维持 `p0 = 0.0`，但在高饱和色域像素对比零拷贝 `P010` 时，`SCRGB_LINEAR` 的 MAE 更低。
+- **勿依赖 `MeshModel.colors` 顶点 Alpha 或 `RAW_AND_BLURRED` `Blurred` 路径**：B3110 实测默认 `VideoMaterial` 忽略顶点颜色；`RAW_AND_BLURRED` 的 `mx_videoreflectiontexture.glsl` 跳过 PQ/HLG EOTF 与暗场门控导致暗场灰雾且在 `SpatialView` 中遮挡画面。
+
+---
+
+## 2.3 2D & 3D MVC 自动去黑边防抖锁死（`v1.0.37`）
+
+为彻底消除暗场、字幕、胶片噪点与不对称夜空触发的自动裁切频繁闪烁与窗口跳变，2D 与 3D MVC 双引擎采用统一的防抖与画幅吸附策略：
+
+- **2D `Eyes.kt`（`detectFrameBlackBarsFromRgba` + `snapDetectedBlackBars` + `BlackBarStabilizer`）**：
+  - **高精度采样 FBO**：离屏采样 FBO 升级至 **`36×144`**（`0.69%/行`，`< 0.25 ms` GPU），按单调时钟 **`~5.5 Hz`（`>= 180 ms`）** 独立节奏扫描，与 24/30/60 fps 视频帧率解耦；
+  - **抗噪点与内嵌字幕侧翼采样**：允许单行/列约 `7%` 异常噪点（`lum <= 18`），并通过左右外侧翼黑边校验容忍居中内嵌字幕落入底/顶黑边区；暗场、字幕卡、不对称夜空/暗地一律返回 `null` 保持现有锁定；
+  - **标准影院画幅吸附**：将对称上下/左右黑边吸附至经典画幅（`2.39:1`、`2.20:1`、`2.00:1`、`2.76:1` 及 `3:2`、`4:3`、`1:1`），消除 1–2% 量化漂移；
+  - **单调时钟防抖状态机**：首锁需连续稳定 **`2.2s`**（`minInitialSamples = 6`）；一旦锁定真实电影黑边（`>= 7%`）**严禁暗场继续加深裁切**；仅当上下两侧均出现大面积真实亮画面（真 IMAX 全画幅）且持续 **`3.5s`**（`minShrinkSamples = 10`）才允许解锁回弹；每次裁切提交后强制 **`10.0s` 冷却期**；
+  - **重建无缝继承**：`Eyes` 因开关羽化/柔光重建时通过 `initialActive` 无缝继承当前锁定黑边，不弹回 16:9。
+- **3D MVC `SpaceMvcEngine`（`PureMvc.aar` · `detectLetterboxYuv420` + `snapMvcLetterboxFrac` + `MvcLetterboxStabilizer`）**：
+  - **硬性红线**：当 Y 平面扫描遇到暗场、不对称夜空/地面或单侧模糊黑边时，**必须返回 `false` 保持上一帧裁切，严禁返回 `0.0f`**（历史上返回 `0.0f` 曾导致频繁瞬时退回满屏闪烁）；仅当上下黑边均 `< 32 px` 且双侧边缘均为真实亮画面时才可上报 `0.0f`；
+  - 同样内置抗噪点（16 列容忍 `<= 1` 离群列）、居中字幕外侧翼验证、标准蓝光画幅吸附（`2.40:1 = 0.128f` / `2.20:1 = 0.096f` / `2.00:1 = 0.056f`）、锁定 `>= 7%` 禁止暗场加深、10 样本（`~1.7s`）首锁、18 样本（`~3.0s`）真 3D IMAX 解锁以及 **`220 帧 + 9,000 ms`（`~9s`）双条件冷却期**。
+
+---
+
+## 2.4 分辨率单一真相来源与宽幅精准分档（`v1.0.38`）
+
+针对硬解缩放（如 B3110 4K 杜比视界在 `PASSTHROUGH` 下输出 `2560×1440`）和 2.39:1 宽幅裁切片源（如 `3840×1600`、`1920×800`）曾导致底控徽章与右侧技术面板不一致的问题，`VideoColorPolicy.kt` 建立单一真相来源：
+
+- **`VideoResolutionTracker` & `resolveCanonicalVideoDimensions()`**：严格分离「片源原始分辨率（`sourceW × sourceH`）」与「解码器输出分辨率（`decodedW × decodedH`）」，始终优先以片源原始分辨率作为 UI 徽章与片源规格基准，仅在容器元数据缺失时回退解码输出尺寸；切集、切画质或引擎重建时统一 `reset()` 清除残留。
+- **`formatVideoResolutionBadge()`**：同时兼容 16:9 与 2.39:1/2.40:1 宽幅裁切的精准分档——`8K`（`w >= 7600 || h >= 4300`）、`4K`（`w >= 3400 || h >= 2000`）、`2K`（`w >= 2400 || h >= 1350`）、`1080P`（`w >= 1800 || h >= 1000`）、`720P`（`w >= 1200 || h >= 680`）。
+- **`formatVideoSourceInfo()`**：当解码输出尺寸与片源尺寸差异超出宏块对齐（`> 16 px` 且非 90°/270° 旋转）时，底控继续准确显示片源徽章（如 `4K`），右侧诊断面板透明展示 `3840 × 2160（解码输出 2560×1440）· 杜比视界 ...`。
+
+---
+
+## 2.5 摘下头显自动暂停红线（`v1.0.33` / `v1.0.36`）
+
+- **`HeadsetPresenceMonitor` / `HeadsetPresenceStateMachine`（`player/HeadsetPresenceMonitor.kt`）**：
+  - **严禁在 `Lifecycle.Event.ON_STOP` 或 `SpatialContainerStateEvent.ON_UNSTAGED` 触发自动暂停**：B3110 真机实测表明，在 PICO OS 6 透视多窗口（`SHARED_SPACE`）下打开其他 App 会触发焦点切换、`ON_STOP` / `ON_UNSTAGED`，若据此暂停会导致多任务观影误停。`ON_STOP` **仅用于静默保存本地播放进度**。
+  - **仅认两路真实摘下/息屏信号**：
+    1. Android `Sensor.TYPE_PROXIMITY`（近距传感器，`450 ms` 防抖，且要求先观测到 `NEAR` 才允许 `FAR` 触发以免疫默认 `FAR` 模拟器）；
+    2. Android `Intent.ACTION_SCREEN_OFF`（息屏硬信号，立即触发）。
+  - 触发后统一通过 `Session.pauseForHeadsetDoff()` 平滑暂停 Media3 与 3D MVC 双引擎、保存并上报云端进度、唤出底控栏；戴回或亮屏仅解除锁存，**绝不突兀自动续播**。全局开关 `autoPauseOnDoff` 默认 `true`（经 `parseGlobalCinemaPrefsJson()` 向后兼容旧版 JSON）。
+
+---
+
+## 3. 3D 蓝光 MVC 原盘秒开与 0ms 热切（`MvcPipeline.kt` / `Disc.kt` / `AuthReader.java`）
+
+### 3.1 预热句柄零拷贝移交与随机 Seek 防风暴
+- **消除二次冷扫盘**：`resolveDisc()` 以 `decoderThreads = 0`（全核自适应 NEON）打开 `MvcBlockSource` 与 `MvcDiscEngine.open()`，对包含 3D 立体标题的原盘将其连同已热好的 **32 MiB UDF/MPLS/CLPI 缓存与 302 直链缓存** 注册至线程安全的 `PrewarmedMvcRegistry`（60 秒自动过期，取消标题选择、切 2D 标题或退出播放立即 `release()`）。选片进入 `MvcPlaybackSession` 时原子 `take()` 接管，**`open_ms = 0`、`selectTitle_ms = 0–1 ms`**，从头起播首帧压至 **`~279 ms`**。
+- **`AuthReader` 紧凑随机探测窗口**：针对 `BdavDemuxer::findSsifSeekOffset()` 的 SSIF 二分 Seek 小包读取，随机小探测（`sequentialStreak == 0 && length <= 256 KiB`）采用 `256 KiB` 探测窗口且不触发 `12 MiB` 后台预读；仅顺序流或 `>= 512 KiB` 大媒体块启用 `2 MiB` 窗口 + `12 MiB` 双线程异步预读，将断点续播 HTTP 请求减少 **60%**、首帧提速 **6×**。
+
+### 3.2 播放中开关虚化 / 柔光 0ms 热切
+- **引擎保活 + Surface 热切**：`MvcPlaybackSession.updateSurface()` 结合 `MvcSurfaceSwapController` 在 `renderThread` 安全执行 `eng.setSurface()` 并在解绑期挂起渲染循环；`Cinema.kt` 通过 `resolvePlayerKeepAliveKey()` 保持引擎在 Surface 变更时绝不销毁重建。
+- **3D MVC 恒定透明材质**：`shouldUseTransparentVideoMaterial()` 在 `isMvc3d == true` 时恒定使用 `VideoMaterial(BlendingMode.TRANSPARENT)` + `setDepthWrite(false)`（`PureMvc` GLES3 着色器在 `uFeather == 0` 时输出 `alpha = 1.0`），开关羽化/柔光仅实时更新 uniform，**0 ms 瞬切、0 次重扫盘、0 黑屏**。
+
+### 3.3 3D 独立自动去黑边、防晕与空间音频
+- **独立 `mvcAutoCrop`**：与 2D HDR 的 `autoCrop`（默认关）分离，3D MVC 独立默认开启 `mvcAutoCrop = 0`（不破坏 2D HDR 零拷贝），避免硬编码 `2.39:1` 蓝光上下黑边吞噬羽化圆角与上下柔光，且支持 IMAX 全画幅镜头自动回弹。
+- **立体模式与眼序自动识别**：每次打开经 MPLS（3D MVC）、SEI `payloadType = 45`（`SeiStereoParser.kt`）、容器 `StereoMode` 与文件名自动识别，**永不持久化 `mode`/`swap`/`stereoDisparity`**；视差偏移经 `sanitizeStereoDisparity()` 严格钳位在 **`±0.15f`** 内防晕。
+- **无损多声道与 PICO 空间音频**：`DtsHdFramer`（`TrueHd.kt`）将 BDAV `0x85` 的 DTS Core（`7F FE 80 01`）与 XLL（`64 58 20 25`）配对为完整 AU 送入 `FfmpegPcmBridge`；`SpatialAudioTrackExtension` 严格在 **Android 主线程** 于 `AudioTrack.Builder.build()` 前同步挂载并随后显式 `enableSpatialAudio(true, track)`；Auto 模式自动将 `<= 2ch` 路由至 `OBJECT`（银幕定位），`>= 3ch`（5.1/7.1）路由至 `AMBIENT`（头部追踪 HRTF 空间环绕声）。
+
+---
+
+## 4. 全媒体源与传输韧性
+
+- **SMB v2/v3（`Smb.kt` + `SmbDataSource.kt`）**：
+  - 引用计数 20s 保活 `SmbSessionPool` 消除视频 + 字幕 + MKV 字体并发关闭时的 TCP 撕毁竞态；
+  - `SmbDataSource` 实现有序 **4 路并发 SMB 3.1.1 预读流水线**（首块 `256 KiB` 快启 → 顺序播放自动拉升至 4×1 MiB，局域网实测峰值 `34.55 MB/s`）；
+  - `SmbMvcBlockSource` 提供 **32 MiB（`64 × 512 KiB`）无锁 LRU + 4 线程并行预取**，47 GiB 3D 蓝光原盘局域网稳锁 `24.0 fps / 0 丢帧`。
+- **WebDAV（`Files.kt` + `Http.kt`）**：支持 `PROPFIND`、Basic/Digest 鉴权、跨源 302 自动剥离鉴权头（适配云盘代理/OpenList CDN 直链）与同目录 `.srt/.vtt/.ass/.ssa` 外挂字幕自动配对。
+- **Emby / Jellyfin（`Emby.kt` + `Http.kt`）**：支持透明 `ClearLogo`、结构化 `VersionSpec` 多版本自动去重命名、演职员与相似推荐、片头片尾章节标记（`IntroStart`/`IntroEnd`/`CreditsStart`）、服务端外挂字幕拉取、Frame-0 `MediaStreams` HDR 预注入及 302 过期直链自动刷新；
+  - **详情页主题背景音乐加固（`v1.0.36`）**：请求 `ThemeMedia` 时显式携带 `EnableThemeSongs=true&EnableThemeVideos=true`，同时兼容 `ThemeSongsResult` / `SoundtrackSongsResult` / `ThemeVideosResult`，自动识别并从可见剧集列表中隐藏 Emby 4.10+ 误扫入的伪 `"theme"` 剧集（`theme.strm` / `theme.mp3`，经 `isEmbyFauxThemeEpisode()` 与 `extractEmbyThemeFromRawEpisodes()` 提取播放），且所有跨主机 302 重定向由 `secureRedirectInterceptor` 强制剥离 `Cookie`/`Authorization`/`X-Emby-Token`/`X-Emby-Authorization` 鉴权头；
+  - **合并多目录动画库封面回退（`v1.0.36`）**：针对 Emby 多目录合并剧集在 `DateCreated` 排序下顶层 `ImageTags` 为空的场景，`resolveEmbySeriesFallbackArtwork()` / `fillMissingSeriesArtwork()` 自动回退至同源季/剧主封面与背景图。
+- **哔哩哔哩（`Bili.kt` + `Media.kt`）**：VIP QR 登录、WBI 签名、推荐换一换与无缝自动分页、**2 MiB 分片 `BiliChunkedDataSource`**（防 CDN 断流限速）、4K/HDR/DV/Hi-Res/Dolby Atmos 原位切换、云端进度心跳、左翼气泡弹幕流与右翼原生评论。
+- **统一自动重试与测速（`PlaybackResilience.kt` + `AuthReader.java`）**：`PlaybackRetryController` 统一处理 Media3 与 3D MVC 异常（最多 3 次指数退避 `800 → 1600 → 3000 ms`，保留断点与蓝光标题索引、刷新过期直链与 302 缓存，稳定播放 5 秒后归零）；实时 1 秒滑动窗口网速（20×50ms 桶）直显诊断面板。
+- **高铁 / 无网级离线缓存与本地优先秒播（`core/offline/*` + `Media.kt` + `Disc.kt` + `AssSubtitleEngine.kt`）**：
+  - 缓存目录 `getExternalFilesDir("offline")/<taskId>/`（零额外权限、卸载自动清理），内含 `media.<ext>`（下载中 `.part` 完成原子 rename，3D 原盘保持 `.iso`）、本地 `poster.jpg`、`subs/sub_<i>.<ext>`（ASS/SRT/VTT/SUP）与原子替换 `index.json`（不存任何凭据）；
+  - HTTP（Emby/Jellyfin/WebDAV）走 `Range` 206/200 断点续传，遇 `401/403/410` 自动刷新 302 直链继续；SMB 复用 `Vault` 凭据走 `512 KiB` 分块续传；单任务串行下载并强制 `StatFs` 剩余空间 `>= 剩余需下载 + 2 GiB` 门禁；
+  - 连网在 Emby/Jellyfin/SMB/WebDAV 点播已完整缓存版本时，由 `findCompletedOfflineMatch()` 自动切换至本地 `file://` 零流量秒播；本地播放全面打通 HDR 零拷贝直通、杜比视界、本地 `libpureass.so` 外挂字幕（`fetchExternalSubtitleUtf8` 支持 `file://`）、本地 2D/3D MVC 蓝光 ISO（`FileMvcBlockSource` + `Disc` 本地只读句柄）与离线剧集左翼选集连播。
+
+---
+
+## 5. 原生 `libpureass.so` 字幕与图形字幕系统
+
+- **原生 `libpureass.so`（`pure_ass_jni.c` + `AssSubtitleEngine.kt`）**：自编译 16 KiB 对齐静态版 `libass 0.17.3 + harfbuzz 10.1.0 + fribidi 10.16 + freetype 2.13.3`，同时支持外挂 `.ass/.ssa` 与 MKV 内嵌 `S_TEXT/ASS`（`AssCapturingExtractorsFactory` 截流原始 `CodecPrivate` 与对话事件）；右侧字幕面板可随时切换原生排版/纯文本模式。
+- **内嵌字体与系统字体回退（`MkvFontScanner.kt`）**：异步扫描 MKV EBML 附件提取 `.ttf/.otf/.ttc` 字体注入 `libass`，缺失时自动回退 PICO `PICOSansSC` / `NotoSansCJK`。
+- **字幕编码自动转码（`SubtitleCharset.kt`）**：`SubtitleTranscodingDataSource` 自动识别并无损转码 UTF-8 BOM、UTF-16 LE/BE、GB18030/GBK、Big5、Shift_JIS、EUC-KR 至 UTF-8。
+- **PGS 图形字幕与黑边坐标重映射（`PgsCueCache.kt` + `OverlayLayout.kt`）**：`PgsCueCache` 在拖进度落入已见 PGS 区间时即时恢复显示；`computePgsCueRect()` 根据黑边裁切比例自动重映射并钳位在有效画布内。

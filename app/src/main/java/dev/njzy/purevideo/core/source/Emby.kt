@@ -1,0 +1,1942 @@
+package dev.njzy.purevideo.core.source
+
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import dev.njzy.purevideo.core.model.*
+import java.net.URLEncoder
+import org.json.*
+
+private const val EMBY_FIELDS =
+    "Overview,MediaSources,MediaStreams,Chapters,Path,ImageTags,BackdropImageTags," +
+        "ParentBackdropItemId,ParentBackdropImageTags,ParentThumbItemId,ParentThumbImageTag," +
+        "ParentLogoItemId,ParentLogoImageTag," +
+        "SeriesPrimaryImageTag,SeriesName,ParentIndexNumber,IndexNumber,ProductionYear," +
+        "CommunityRating,ChildCount,RecursiveItemCount"
+
+private const val EMBY_EPISODE_FIELDS =
+    "Overview,MediaSources,MediaStreams,Path,ImageTags,ParentThumbItemId,ParentThumbImageTag," +
+        "ParentBackdropItemId,ParentBackdropImageTags,SeriesPrimaryImageTag,SeriesName," +
+        "ParentIndexNumber,IndexNumber,ProductionYear,CommunityRating"
+
+private const val EMBY_SEASON_ART_FIELDS =
+    "Overview,ImageTags,SeriesPrimaryImageTag,ParentBackdropItemId,ParentBackdropImageTags," +
+        "ParentLogoItemId,ParentLogoImageTag"
+
+private val TOKEN_3D_REGEX =
+    Regex("""(?i)(?:^|[.\s_\-\[\(/])(3D|MVC|HSBS|FSBS|HOU|FOU)(?:[.\s_\-\]\)/]|$)""")
+
+fun connectEmby(name: String, base: String, user: String, pw: String, key: String): SourceInstance =
+    connectMediaServer(Kind.EMBY, name, base, user, pw, key)
+
+fun connectJellyfin(
+    name: String,
+    base: String,
+    user: String,
+    pw: String,
+    key: String,
+): SourceInstance = connectMediaServer(Kind.JELLYFIN, name, base, user, pw, key)
+
+fun connectMediaServer(
+    kind: Kind,
+    name: String,
+    base: String,
+    user: String,
+    pw: String,
+    key: String,
+): SourceInstance {
+    require(kind == Kind.EMBY || kind == Kind.JELLYFIN)
+    val b = safe(base).toString().trimEnd('/')
+    require(safe(b).query == null)
+    val s = SourceInstance(kind, name, b, user, key)
+    if (key.isBlank()) {
+        val j =
+            json(
+                "$b/Users/AuthenticateByName",
+                s.auth(),
+                JSONObject().put("Username", user).put("Pw", pw),
+            )
+        return SourceInstance(
+            s.kind,
+            name,
+            b,
+            user,
+            j.getString("AccessToken"),
+            j.getJSONObject("User").getString("Id"),
+            s.id,
+        )
+    }
+    val users = request("$b/Users", s.auth()).use { JSONArray(it.body!!.string()) }
+    val account =
+        (0 until users.length())
+            .map { users.getJSONObject(it) }
+            .singleOrNull { user.isBlank() || it.getString("Name") == user }
+            ?: throw Failure("请指定此密钥对应的用户名")
+    return SourceInstance(s.kind, name, b, user, key, account.getString("Id"), s.id)
+}
+
+private val NON_VIDEO_COLLECTION_TYPES =
+    setOf("music", "books", "audiobooks", "photos", "playlists", "livetv")
+
+fun parseEmbyViews(j: JSONObject): List<NavigationNode> {
+    val order = mapOf("movies" to 0, "tvshows" to 1, "boxsets" to 3)
+    return j.rows("Items")
+        .map {
+            NavigationNode(
+                id = it.getString("Id"),
+                name = it.optString("Name"),
+                type = it.optString("CollectionType").lowercase(),
+            )
+        }
+        .filterNot { it.type in NON_VIDEO_COLLECTION_TYPES }
+        .sortedBy { order[it.type] ?: 2 }
+}
+
+fun embySortQuery(sort: Int): String =
+    when (sort) {
+        1 -> "SortBy=SortName&SortOrder=Ascending"
+        2 -> "SortBy=CommunityRating,SortName&SortOrder=Descending"
+        else -> "SortBy=DateCreated,SortName&SortOrder=Descending"
+    }
+
+fun embyItemsQuery(
+    nodeId: String,
+    collectionType: String,
+    sort: Int = 0,
+    startIndex: Int = 0,
+    limit: Int = 60,
+    fields: String = EMBY_FIELDS,
+): String {
+    val sortParams = embySortQuery(sort)
+    val filter =
+        when {
+            nodeId == "fav" ->
+                "Recursive=true&Filters=IsFavorite&IncludeItemTypes=Movie,Series,Episode,BoxSet&$sortParams"
+            nodeId.startsWith("q:") ->
+                "Recursive=true&IncludeItemTypes=Movie,Series,Episode,BoxSet&SearchTerm=" +
+                    URLEncoder.encode(nodeId.drop(2), "UTF-8")
+            collectionType == "movies" ->
+                "ParentId=$nodeId&Recursive=true&IncludeItemTypes=Movie&$sortParams"
+            collectionType == "tvshows" ->
+                "ParentId=$nodeId&Recursive=true&IncludeItemTypes=Series&$sortParams"
+            collectionType == "boxsets" ->
+                "ParentId=$nodeId&Recursive=true&IncludeItemTypes=BoxSet&SortBy=SortName&SortOrder=Ascending"
+            else -> "ParentId=$nodeId&SortBy=IsFolder,SortName&SortOrder=Ascending"
+        }
+    return "$filter&Limit=$limit&StartIndex=$startIndex&Fields=$fields&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb,Logo"
+}
+
+fun parseEmbyTags(item: JSONObject, source: JSONObject): List<String> {
+    val tags = LinkedHashSet<String>()
+    val streams = source.rows("MediaStreams")
+    val video = streams.find { it.optString("Type") == "Video" } ?: JSONObject()
+    val audioStreams = streams.filter { it.optString("Type") == "Audio" }
+    val sourceName = source.optString("Name")
+    val sourcePath = source.optString("Path")
+    val container = source.optString("Container")
+    val videoType = source.optString("VideoType")
+
+    val iso =
+        container.equals("iso", true) ||
+            sourcePath.endsWith(".iso", true) ||
+            videoType.equals("Iso", true) ||
+            sourceName.endsWith("/ISO", true)
+    if (iso) tags += "BD ISO"
+
+    val has3d =
+        (item.has("Video3DFormat") &&
+            !item.isNull("Video3DFormat") &&
+            item.optString("Video3DFormat").isNotBlank()) ||
+            TOKEN_3D_REGEX.containsMatchIn(sourceName) ||
+            TOKEN_3D_REGEX.containsMatchIn(sourcePath)
+    if (has3d) tags += "3D"
+
+    if (video.optInt("Width") >= 3800 || item.optInt("Width") >= 3800) tags += "4K"
+
+    val range =
+        listOf(
+            video.optString("VideoRangeType"),
+            video.optString("VideoRange"),
+            video.optString("DisplayTitle"),
+            video.optString("Title"),
+            sourceName,
+            sourcePath,
+        ).joinToString(" ")
+    if (
+        range.contains("Dolby Vision", true) ||
+            range.contains("DOVI", true) ||
+            Regex("""(?i)(?:^|[^a-z0-9])DV(?:$|[^a-z0-9])""").containsMatchIn(range)
+    ) {
+        tags += "DV"
+    } else if (
+        range.contains("HDR Vivid", true) ||
+            range.contains("HDRVivid", true) ||
+            range.contains("HDR.Vivid", true) ||
+            range.contains("HDR_Vivid", true) ||
+            range.contains("CUVA", true)
+    ) {
+        tags += "HDR Vivid"
+    } else if (range.contains("HDR10+", true) || range.contains("HDR10Plus", true)) {
+        tags += "HDR10+"
+    } else if (
+        range.contains("HDR10", true) ||
+            Regex("""(?i)(?:^|[.\s_\-])hdr(?:$|[.\s_\-])""").containsMatchIn(range)
+    ) {
+        tags += "HDR10"
+    } else if (range.contains("HLG", true)) {
+        tags += "HLG"
+    }
+
+    val audioBlob =
+        buildString {
+            append(sourceName)
+            append(' ')
+            append(sourcePath)
+            audioStreams.forEach { st ->
+                append(' ')
+                append(st.optString("Codec"))
+                append(' ')
+                append(st.optString("Profile"))
+                append(' ')
+                append(st.optString("DisplayTitle"))
+                append(' ')
+                append(st.optString("Title"))
+            }
+        }
+    val hasTrueHd =
+        audioStreams.any { it.optString("Codec").equals("truehd", true) } ||
+            audioBlob.contains("TrueHD", true)
+    val hasAtmos =
+        audioBlob.contains("Atmos", true) ||
+            item.optString("Name").contains("杜比全景声") ||
+            item.optString("Name").contains("Atmos", true)
+    val hasDtsHd =
+        audioBlob.contains("DTS-HD", true) || audioBlob.contains("DTSHD", true)
+    val hasDtsX = audioBlob.contains("DTS:X", true) || audioBlob.contains("DTS-X", true)
+    val maxCh = audioStreams.maxOfOrNull { it.optInt("Channels", 0) } ?: 0
+
+    if (hasTrueHd) {
+        val chTag =
+            when {
+                maxCh >= 8 || audioBlob.contains("7.1") -> "TrueHD 7.1"
+                maxCh >= 6 || audioBlob.contains("5.1") -> "TrueHD 5.1"
+                else -> "TrueHD"
+            }
+        tags += chTag
+    } else if (hasDtsHd) {
+        tags += "DTS-HD"
+    }
+    if (hasAtmos) tags += "Atmos"
+    else if (hasDtsX) tags += "DTS:X"
+
+    return tags.toList()
+}
+
+private val EDITION_PATTERNS: List<Pair<Regex, String>> =
+    listOf(
+        Regex("""(?i)导演剪辑版|导剪版|director'?s?[\s._-]*cut""") to "导演剪辑版",
+        Regex("""(?i)终极剪辑版|终极版|ultimate[\s._-]*(?:cut|edition)""") to "终极剪辑版",
+        Regex("""(?i)加长版|extended[\s._-]*(?:cut|edition)?""") to "加长版",
+        Regex("""(?i)剧场版|theatrical[\s._-]*(?:cut|edition)?""") to "剧场版",
+        Regex("""(?i)imax[\s._-]*enhanced|imax[\s._-]*版|(?:^|[.\s_\-\[(])imax(?:$|[.\s_\-\])])""") to "IMAX 版",
+        Regex("""(?i)未删减版?|uncut|unrated""") to "未删减版",
+        Regex("""(?i)重制版|remastered""") to "重制版",
+    )
+
+private val LANGUAGE_PATTERNS: List<Pair<Regex, String>> =
+    listOf(
+        Regex("""(?i)国粤双语""") to "国粤双语",
+        Regex("""(?i)国英双语|中英双语""") to "国英双语",
+        Regex("""(?i)国语配音|国语版?|国配|中配|mandarin""") to "国语配音",
+        Regex("""(?i)粤语版?|粤配|cantonese""") to "粤语",
+        Regex("""(?i)原声版?|原音版?""") to "原声版",
+    )
+
+private fun normalizeVideoCodecLabel(rawCodec: String, fallbackBlob: String): String {
+    val c = rawCodec.trim().lowercase()
+    return when {
+        c in setOf("hevc", "h265", "hvc1", "hev1") -> "HEVC"
+        c in setOf("av1", "av01") -> "AV1"
+        c in setOf("h264", "avc", "avc1") -> "H.264"
+        c == "vp9" -> "VP9"
+        c == "vc1" -> "VC-1"
+        c == "mpeg2video" -> "MPEG-2"
+        Regex("""(?i)(?:^|[.\s_\-])(hevc|h\.?265|x265)(?:$|[.\s_\-])""").containsMatchIn(fallbackBlob) -> "HEVC"
+        Regex("""(?i)(?:^|[.\s_\-])(av1)(?:$|[.\s_\-])""").containsMatchIn(fallbackBlob) -> "AV1"
+        Regex("""(?i)(?:^|[.\s_\-])(h\.?264|x264|avc)(?:$|[.\s_\-])""").containsMatchIn(fallbackBlob) -> "H.264"
+        else -> ""
+    }
+}
+
+private fun formatVersionSize(bytes: Long): String =
+    when {
+        bytes >= 1073741824L -> String.format(java.util.Locale.US, "%.1f GB", bytes / 1073741824.0)
+        bytes >= 1048576L -> "${bytes / 1048576L} MB"
+        else -> ""
+    }
+
+private fun formatVersionBitrate(bps: Long): String =
+    when {
+        bps >= 1_000_000L -> String.format(java.util.Locale.US, "%.0f Mbps", bps / 1_000_000.0)
+        bps >= 100_000L -> String.format(java.util.Locale.US, "%.1f Mbps", bps / 1_000_000.0)
+        else -> ""
+    }
+
+fun parseEmbyVersionSpec(item: JSONObject, source: JSONObject): VersionSpec {
+    val streams = source.rows("MediaStreams")
+    val video = streams.find { it.optString("Type").equals("Video", true) } ?: JSONObject()
+    val audioStreams = streams.filter { it.optString("Type").equals("Audio", true) }
+    val rawName = source.optString("Name").trim()
+    val path = source.optString("Path").trim()
+    val container =
+        source.optString("Container").trim().uppercase().ifBlank {
+            path.substringAfterLast('/', "").substringAfterLast('.', "").uppercase()
+        }.let { if (it == "STRM") "" else it }
+    val videoType = source.optString("VideoType")
+    val isIso =
+        container.equals("ISO", true) ||
+            path.endsWith(".iso", true) ||
+            videoType.equals("Iso", true) ||
+            rawName.endsWith("/ISO", true)
+    val blob = "$rawName $path ${video.optString("DisplayTitle")} ${video.optString("Title")}"
+    val is3d =
+        (item.has("Video3DFormat") &&
+            !item.isNull("Video3DFormat") &&
+            item.optString("Video3DFormat").isNotBlank()) ||
+            TOKEN_3D_REGEX.containsMatchIn(rawName) ||
+            TOKEN_3D_REGEX.containsMatchIn(path)
+
+    val vw = video.optInt("Width", 0).takeIf { it > 0 } ?: item.optInt("Width", 0)
+    val vh = video.optInt("Height", 0).takeIf { it > 0 } ?: item.optInt("Height", 0)
+    val resolution =
+        when {
+            vw >= 7000 || vh >= 4000 || Regex("""(?i)(?:^|[.\s_\-])(8k|4320p)(?:$|[.\s_\-])""").containsMatchIn(blob) -> "8K"
+            vw >= 3600 || vh >= 2000 || Regex("""(?i)(?:^|[.\s_\-])(4k|2160p|uhd)(?:$|[.\s_\-])""").containsMatchIn(blob) -> "4K"
+            vw >= 1800 || vh >= 1000 || Regex("""(?i)(?:^|[.\s_\-])(1080p|1080i|fhd)(?:$|[.\s_\-])""").containsMatchIn(blob) -> "1080P"
+            vw >= 1200 || vh >= 700 || Regex("""(?i)(?:^|[.\s_\-])(720p)(?:$|[.\s_\-])""").containsMatchIn(blob) -> "720P"
+            else -> ""
+        }
+
+    val colorHint = parseEmbyVideoColorHint(source)
+    val tags = parseEmbyTags(item, source)
+    val hdrTag = colorHint?.hdrFormatTag.orEmpty().ifBlank {
+        tags.firstOrNull { it in setOf("DV", "HDR Vivid", "HDR10+", "HDR10", "HLG") }.orEmpty()
+    }
+    val hasGenericHdrInName =
+        hdrTag.isBlank() && Regex("""(?i)(?:^|[.\s_\-])hdr(?:$|[.\s_\-])""").containsMatchIn(blob)
+    val hdrLabel =
+        when {
+            hdrTag == "DV" -> "杜比视界"
+            hdrTag == "HDR Vivid" -> "HDR Vivid"
+            hdrTag == "HDR10+" -> "HDR10+"
+            hdrTag == "HDR10" -> "HDR10"
+            hdrTag == "HLG" -> "HLG"
+            hasGenericHdrInName -> "HDR"
+            else -> ""
+        }
+
+    val videoCodec = normalizeVideoCodecLabel(video.optString("Codec"), blob)
+
+    val audioBlob =
+        buildString {
+            append(rawName)
+            append(' ')
+            append(path)
+            audioStreams.forEach { st ->
+                append(' ')
+                append(st.optString("Codec"))
+                append(' ')
+                append(st.optString("Profile"))
+                append(' ')
+                append(st.optString("DisplayTitle"))
+                append(' ')
+                append(st.optString("Title"))
+            }
+        }
+    val maxCh = audioStreams.maxOfOrNull { it.optInt("Channels", 0) } ?: 0
+    val chSuffix =
+        when {
+            maxCh >= 8 || audioBlob.contains("7.1") -> " 7.1"
+            maxCh >= 6 || audioBlob.contains("5.1") -> " 5.1"
+            else -> ""
+        }
+    val audioLabel =
+        when {
+            audioBlob.contains("Atmos", true) -> "Atmos"
+            audioBlob.contains("DTS:X", true) || audioBlob.contains("DTS-X", true) -> "DTS:X"
+            audioStreams.any { it.optString("Codec").equals("truehd", true) } || audioBlob.contains("TrueHD", true) ->
+                "TrueHD$chSuffix"
+            audioBlob.contains("DTS-HD MA", true) || audioBlob.contains("DTS-HD.MA", true) ->
+                "DTS-HD MA$chSuffix"
+            audioBlob.contains("DTS-HD", true) || audioBlob.contains("DTSHD", true) ->
+                "DTS-HD$chSuffix"
+            audioStreams.any { it.optString("Codec").equals("dts", true) || it.optString("Codec").equals("dca", true) } ->
+                "DTS$chSuffix"
+            audioStreams.any { it.optString("Codec").equals("eac3", true) } ->
+                "EAC3$chSuffix"
+            audioStreams.any { it.optString("Codec").equals("ac3", true) } ->
+                "AC-3$chSuffix"
+            audioStreams.any { it.optString("Codec").equals("flac", true) } -> "FLAC"
+            audioStreams.any { it.optString("Codec").equals("aac", true) } -> "AAC"
+            else -> ""
+        }
+
+    return VersionSpec(
+        rawName = rawName,
+        path = path,
+        resolution = resolution,
+        hdrLabel = hdrLabel,
+        is3d = is3d,
+        isIso = isIso,
+        videoCodec = videoCodec,
+        audioLabel = audioLabel,
+        container = container,
+        sizeBytes = source.optLong("Size", 0L),
+        bitrateBps = source.optLong("Bitrate", 0L),
+    )
+}
+
+private fun stripCommonEdges(names: List<String>): List<String> {
+    if (names.size <= 1) return names.map { it.trim() }
+    val cleaned =
+        names.map { raw ->
+            raw.substringAfterLast('/')
+                .replace(Regex("""(?i)\.(mkv|mp4|iso|m2ts|ts|mov|avi|webm)$"""), "")
+                .trim()
+        }
+    var prefixLen = cleaned.minOf { it.length }
+    for (i in 1 until cleaned.size) {
+        var j = 0
+        while (j < prefixLen && cleaned[0][j].equals(cleaned[i][j], ignoreCase = true)) j++
+        prefixLen = j
+    }
+    // Snap prefix back to separator boundary so we never chop a word in half
+    val first = cleaned[0]
+    while (prefixLen > 0 && first[prefixLen - 1].isLetterOrDigit()) {
+        // Keep full boundary if the next char is a separator across all strings
+        val allAtSep = cleaned.all { it.length == prefixLen || !it[prefixLen].isLetterOrDigit() }
+        if (allAtSep) break
+        prefixLen--
+    }
+    val afterPrefix = cleaned.map { it.drop(prefixLen).trimStart('.', '_', '-', ' ', '[', '(', '/') }
+    var suffixLen = afterPrefix.minOf { it.length }
+    for (i in 1 until afterPrefix.size) {
+        var j = 0
+        val a = afterPrefix[0]
+        val b = afterPrefix[i]
+        while (j < suffixLen && a[a.length - 1 - j].equals(b[b.length - 1 - j], ignoreCase = true)) j++
+        suffixLen = j
+    }
+    val firstPost = afterPrefix[0]
+    while (suffixLen > 0 && firstPost[firstPost.length - suffixLen].isLetterOrDigit()) {
+        val allAtSep =
+            afterPrefix.all { it.length == suffixLen || !it[it.length - suffixLen - 1].isLetterOrDigit() }
+        if (allAtSep) break
+        suffixLen--
+    }
+    return afterPrefix.map { s ->
+        s.dropLast(suffixLen)
+            .trim('.', '_', '-', ' ', '[', ']', '(', ')', '/')
+            .replace(Regex("""[._]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+}
+
+private fun inferSpecForEntry(e: Entry): VersionSpec {
+    e.versionSpec?.let { return it }
+    val raw = e.name.trim()
+    val tags = e.tags
+    val isIso = e.iso || tags.any { it.equals("BD ISO", true) } || raw.endsWith(".iso", true)
+    val is3d =
+        tags.any { it.equals("3D", true) || it.equals("3D MVC", true) } ||
+            TOKEN_3D_REGEX.containsMatchIn(raw)
+    val res =
+        when {
+            tags.any { it.equals("4K", true) } || Regex("""(?i)(?:^|[.\s_\-])(4k|2160p|uhd)(?:$|[.\s_\-])""").containsMatchIn(raw) -> "4K"
+            Regex("""(?i)(?:^|[.\s_\-])(1080p|fhd)(?:$|[.\s_\-])""").containsMatchIn(raw) -> "1080P"
+            Regex("""(?i)(?:^|[.\s_\-])(720p)(?:$|[.\s_\-])""").containsMatchIn(raw) -> "720P"
+            else -> ""
+        }
+    val hdr =
+        when {
+            tags.any { it.equals("DV", true) } || Regex("""(?i)dolby[\s._-]*vision|dovi|(?:^|[.\s_\-])dv(?:$|[.\s_\-])""").containsMatchIn(raw) -> "杜比视界"
+            tags.any { it.equals("HDR Vivid", true) } || raw.contains("HDR Vivid", true) -> "HDR Vivid"
+            tags.any { it.equals("HDR10+", true) } || raw.contains("HDR10+", true) -> "HDR10+"
+            tags.any { it.equals("HDR10", true) || it.equals("HDR", true) } || Regex("""(?i)(?:^|[.\s_\-])hdr(?:10)?(?:$|[.\s_\-])""").containsMatchIn(raw) -> "HDR10"
+            tags.any { it.equals("HLG", true) } || Regex("""(?i)(?:^|[.\s_\-])hlg(?:$|[.\s_\-])""").containsMatchIn(raw) -> "HLG"
+            else -> ""
+        }
+    val codec = normalizeVideoCodecLabel("", raw)
+    val audio =
+        when {
+            tags.any { it.equals("Atmos", true) } || raw.contains("Atmos", true) -> "Atmos"
+            tags.any { it.equals("DTS:X", true) } || raw.contains("DTS:X", true) -> "DTS:X"
+            tags.any { it.startsWith("TrueHD", true) } -> tags.first { it.startsWith("TrueHD", true) }
+            tags.any { it.startsWith("DTS-HD", true) } -> tags.first { it.startsWith("DTS-HD", true) }
+            raw.contains("TrueHD", true) -> "TrueHD"
+            raw.contains("DTS-HD", true) -> "DTS-HD"
+            else -> ""
+        }
+    val container = raw.substringAfterLast('.', "").uppercase().takeIf { it in setOf("ISO", "MKV", "MP4", "M2TS", "TS") }.orEmpty()
+    return VersionSpec(
+        rawName = raw,
+        resolution = res,
+        hdrLabel = hdr,
+        is3d = is3d,
+        isIso = isIso,
+        videoCodec = codec,
+        audioLabel = audio,
+        container = container,
+        sizeBytes = e.size,
+    )
+}
+
+/**
+ * Compares all media versions of a title and synthesizes ultra-clear, non-truncated two-line labels
+ * (`primary` + `secondary` + optional `diffBadge`) that highlight the exact differences between
+ * versions (e.g., 4K 杜比视界 vs 3D MVC 原盘, 导演剪辑版 vs 剧场版, 62.5 GB Remux vs 18.2 GB,
+ * or stripped unique filename fragments when technical specs are otherwise identical).
+ */
+fun buildDistinctVersionLabels(versions: List<Entry>): List<DistinctVersionLabel> {
+    if (versions.isEmpty()) return emptyList()
+    val specs = versions.map { inferSpecForEntry(it) }
+    val rawNames = specs.mapIndexed { idx, sp -> sp.rawName.ifBlank { versions[idx].name } }
+    val uniqueFrags = stripCommonEdges(rawNames)
+
+    val editions =
+        specs.mapIndexed { idx, sp ->
+            val blob = "${sp.rawName} ${sp.path} ${versions[idx].name}"
+            EDITION_PATTERNS.firstOrNull { (rx, _) -> rx.containsMatchIn(blob) }?.second.orEmpty()
+        }
+    val languages =
+        specs.mapIndexed { idx, sp ->
+            val blob = "${sp.rawName} ${sp.path} ${versions[idx].name}"
+            LANGUAGE_PATTERNS.firstOrNull { (rx, _) -> rx.containsMatchIn(blob) }?.second.orEmpty()
+        }
+    val isRemuxFlags =
+        specs.mapIndexed { idx, sp ->
+            val blob = "${sp.rawName} ${sp.path} ${versions[idx].name}"
+            !sp.isIso && Regex("""(?i)(?:^|[.\s_\-])remux(?:$|[.\s_\-])""").containsMatchIn(blob)
+        }
+
+    val hasAnyHdrSameRes =
+        specs.groupBy { it.resolution }.mapValues { (_, list) -> list.any { it.hdrLabel.isNotBlank() } }
+
+    val basePrimaries =
+        specs.mapIndexed { idx, sp ->
+            when {
+                sp.isIso && sp.is3d ->
+                    if (sp.resolution == "4K") "4K 3D 原盘" else "3D MVC 原盘"
+                sp.isIso ->
+                    if (sp.resolution.isNotBlank()) "${sp.resolution} 蓝光原盘" else "蓝光原盘"
+                sp.is3d ->
+                    listOf(sp.resolution, "3D").filter { it.isNotBlank() }.joinToString(" ")
+                sp.resolution.isNotBlank() && sp.hdrLabel.isNotBlank() ->
+                    "${sp.resolution} ${sp.hdrLabel}"
+                sp.resolution.isNotBlank() ->
+                    if (hasAnyHdrSameRes[sp.resolution] == true) "${sp.resolution} SDR"
+                    else sp.resolution
+                sp.hdrLabel.isNotBlank() -> sp.hdrLabel
+                uniqueFrags[idx].isNotBlank() -> uniqueFrags[idx].take(20)
+                else -> "版本 ${idx + 1}"
+            }
+        }
+
+    // Group indices with identical base primary labels to highlight exact differentiators
+    val primaries = basePrimaries.toMutableList()
+    val diffBadges = MutableList(versions.size) { "" }
+    val groups = basePrimaries.indices.groupBy { basePrimaries[it] }
+
+    // Even without primary collision, surface notable edition cues (e.g. 导演剪辑版 / 剧场版) when editions vary
+    val distinctEditions = editions.toSet()
+    if (distinctEditions.size > 1) {
+        editions.forEachIndexed { idx, ed ->
+            if (ed.isNotBlank()) diffBadges[idx] = ed
+        }
+    }
+
+    for ((_, indices) in groups) {
+        if (indices.size <= 1) continue
+
+        // Try differentiators in descending human clarity order
+        val edSet = indices.map { editions[it] }.toSet()
+        if (edSet.size == indices.size && edSet.all { it.isNotBlank() }) {
+            indices.forEach { i -> diffBadges[i] = editions[i] }
+            continue
+        }
+        val langSet = indices.map { languages[it] }.toSet()
+        if (langSet.size == indices.size && langSet.all { it.isNotBlank() }) {
+            indices.forEach { i -> diffBadges[i] = languages[i] }
+            continue
+        }
+        val remuxSet = indices.map { isRemuxFlags[it] }.toSet()
+        if (remuxSet.size == indices.size) {
+            indices.forEach { i ->
+                diffBadges[i] = if (isRemuxFlags[i]) "Remux" else formatVersionSize(specs[i].sizeBytes).ifBlank { "精压版" }
+            }
+            continue
+        }
+        val codecSet = indices.map { specs[it].videoCodec }.toSet()
+        if (codecSet.size == indices.size && codecSet.all { it.isNotBlank() }) {
+            indices.forEach { i -> diffBadges[i] = specs[i].videoCodec }
+            continue
+        }
+        val audioSet = indices.map { specs[it].audioLabel }.toSet()
+        if (audioSet.size == indices.size && audioSet.all { it.isNotBlank() }) {
+            indices.forEach { i -> diffBadges[i] = specs[i].audioLabel }
+            continue
+        }
+        val sizeLabels = indices.map { formatVersionSize(specs[it].sizeBytes) }
+        if (sizeLabels.toSet().size == indices.size && sizeLabels.all { it.isNotBlank() }) {
+            indices.forEachIndexed { pos, i -> diffBadges[i] = sizeLabels[pos] }
+            continue
+        }
+        val brLabels = indices.map { formatVersionBitrate(specs[it].bitrateBps) }
+        if (brLabels.toSet().size == indices.size && brLabels.all { it.isNotBlank() }) {
+            indices.forEachIndexed { pos, i -> diffBadges[i] = brLabels[pos] }
+            continue
+        }
+        val fragLabels = indices.map { uniqueFrags[it] }
+        if (fragLabels.toSet().size == indices.size && fragLabels.all { it.isNotBlank() }) {
+            indices.forEachIndexed { pos, i -> diffBadges[i] = fragLabels[pos].take(16) }
+            continue
+        }
+        // Mixed partial diffs (e.g. one has edition/language/remux, others differ by size/frag)
+        val used = HashSet<String>()
+        indices.forEachIndexed { pos, i ->
+            val candidate =
+                listOf(
+                    editions[i],
+                    languages[i],
+                    if (isRemuxFlags[i]) "Remux" else "",
+                    formatVersionSize(specs[i].sizeBytes),
+                    formatVersionBitrate(specs[i].bitrateBps),
+                    uniqueFrags[i].take(16),
+                ).firstOrNull { it.isNotBlank() && used.add(it) } ?: "版本 ${pos + 1}"
+            diffBadges[i] = candidate
+        }
+    }
+
+    return versions.indices.map { i ->
+        val sp = specs[i]
+        val sizeText = formatVersionSize(sp.sizeBytes)
+        val brText = formatVersionBitrate(sp.bitrateBps)
+        val badge = diffBadges[i]
+        val secParts = LinkedHashSet<String>()
+        if (sp.isIso && sp.resolution.isNotBlank() && sp.resolution !in primaries[i]) {
+            secParts += sp.resolution
+        }
+        if (editions[i].isNotBlank() && editions[i] != badge) secParts += editions[i]
+        if (languages[i].isNotBlank() && languages[i] != badge) secParts += languages[i]
+        if (sp.videoCodec.isNotBlank() && sp.videoCodec != badge) secParts += sp.videoCodec
+        if (sp.audioLabel.isNotBlank() && sp.audioLabel != badge) secParts += sp.audioLabel
+        if (sizeText.isNotBlank() && sizeText != badge) {
+            secParts += sizeText
+        } else if (brText.isNotBlank() && brText != badge) {
+            secParts += brText
+        }
+        if (secParts.isEmpty() && sp.container.isNotBlank() && !sp.isIso) {
+            secParts += sp.container
+        }
+        if (secParts.isEmpty() && uniqueFrags[i].isNotBlank() && uniqueFrags[i] != primaries[i] && uniqueFrags[i] != badge) {
+            secParts += uniqueFrags[i].take(24)
+        }
+        if (secParts.isEmpty() && sizeText.isNotBlank()) {
+            secParts += sizeText
+        }
+        if (secParts.isEmpty() && brText.isNotBlank()) {
+            secParts += brText
+        }
+        DistinctVersionLabel(
+            primary = primaries[i],
+            secondary = secParts.take(3).joinToString(" · ").ifBlank { sp.container.ifBlank { "默认流" } },
+            diffBadge = badge,
+        )
+    }
+}
+
+/**
+ * Extracts authoritative ffprobe-derived HDR / Dolby Vision / colorimetry metadata from an Emby
+ * MediaSource so Frame 0 enters the right GPU tone-mapping pipeline even when Matroska omits EBML
+ * Colour elements (0x55B0) and carries transfer/primaries solely in HEVC SPS VUI.
+ */
+fun parseEmbyVideoColorHint(source: JSONObject): VideoColorHint? {
+    val video =
+        source.rows("MediaStreams").firstOrNull { it.optString("Type").equals("Video", true) }
+            ?: return null
+    val codec = video.optString("Codec").trim().lowercase()
+    val rangeType = video.optString("VideoRangeType").trim()
+    val range = video.optString("VideoRange").trim()
+    val title = video.optString("DisplayTitle").trim()
+    val videoTitle = video.optString("Title").trim()
+    val sourceName = source.optString("Name").trim()
+    val sourcePath = source.optString("Path").trim()
+    val colorTransferStr = video.optString("ColorTransfer").trim().lowercase()
+    val colorSpaceStr = video.optString("ColorSpace").trim().lowercase()
+    val colorPrimariesStr = video.optString("ColorPrimaries").trim().lowercase()
+    val colorRangeStr = video.optString("ColorRange").trim().lowercase()
+    val dvProfile = video.optInt("DvProfile", 0)
+    val rangeBlob = "$rangeType $range $title $videoTitle"
+    val extendedBlob = "$rangeBlob $sourceName $sourcePath"
+
+    val isDv =
+        dvProfile > 0 ||
+            rangeBlob.contains("Dolby Vision", true) ||
+            rangeBlob.contains("DOVI", true) ||
+            Regex("""(?i)\bDV\b""").containsMatchIn(rangeBlob)
+
+    val isHdrVivid =
+        !isDv &&
+            (extendedBlob.contains("HDR Vivid", true) ||
+                extendedBlob.contains("HDRVivid", true) ||
+                extendedBlob.contains("HDR-Vivid", true) ||
+                extendedBlob.contains("HDR.Vivid", true) ||
+                extendedBlob.contains("HDR_Vivid", true) ||
+                extendedBlob.contains("CUVA", true) ||
+                extendedBlob.contains("菁彩", true))
+
+    val isHdr10Plus =
+        !isDv &&
+            !isHdrVivid &&
+            (extendedBlob.contains("HDR10+", true) || extendedBlob.contains("HDR10Plus", true))
+
+    val isHlg =
+        colorTransferStr.contains("arib-std-b67") ||
+            colorTransferStr.contains("hlg") ||
+            rangeBlob.contains("HLG", true)
+
+    val isPq =
+        colorTransferStr.contains("smpte2084") ||
+            colorTransferStr.contains("2084") ||
+            colorTransferStr == "pq" ||
+            isHdrVivid ||
+            isHdr10Plus ||
+            rangeBlob.contains("HDR10", true) ||
+            (!isHlg && (rangeType.contains("HDR", true) || range.equals("HDR", true)))
+
+    val hdrFormatTag =
+        when {
+            isDv -> "DV"
+            isHdrVivid -> "HDR Vivid"
+            isHdr10Plus -> "HDR10+"
+            isHlg -> "HLG"
+            isPq -> "HDR10"
+            else -> ""
+        }
+
+    val sampleMime =
+        when {
+            isDv -> MimeTypes.VIDEO_DOLBY_VISION
+            codec in setOf("hevc", "h265", "hvc1", "hev1") -> MimeTypes.VIDEO_H265
+            codec in setOf("h264", "avc", "avc1") -> MimeTypes.VIDEO_H264
+            codec == "av1" || codec == "av01" -> MimeTypes.VIDEO_AV1
+            codec == "vp9" -> MimeTypes.VIDEO_VP9
+            else -> ""
+        }
+
+    val codecsStr =
+        if (isDv && dvProfile > 0) "dvhe.%02d.06".format(dvProfile)
+        else ""
+
+    val colorTransfer =
+        when {
+            isHlg -> C.COLOR_TRANSFER_HLG
+            isPq || isDv -> C.COLOR_TRANSFER_ST2084
+            colorTransferStr.contains("bt709") ||
+                colorTransferStr.contains("smpte170m") ||
+                colorTransferStr.contains("bt470") ||
+                range.equals("SDR", true) -> C.COLOR_TRANSFER_SDR
+            else -> Format.NO_VALUE
+        }
+
+    val colorSpace =
+        when {
+            colorSpaceStr.contains("bt2020") || colorPrimariesStr.contains("bt2020") ->
+                C.COLOR_SPACE_BT2020
+            colorSpaceStr.contains("bt709") || colorPrimariesStr.contains("bt709") ->
+                C.COLOR_SPACE_BT709
+            colorSpaceStr.contains("smpte170m") ||
+                colorSpaceStr.contains("bt470") ||
+                colorSpaceStr.contains("bt601") -> C.COLOR_SPACE_BT601
+            colorTransfer == C.COLOR_TRANSFER_ST2084 || colorTransfer == C.COLOR_TRANSFER_HLG ->
+                C.COLOR_SPACE_BT2020
+            else -> Format.NO_VALUE
+        }
+
+    val colorRange =
+        when {
+            colorRangeStr == "pc" || colorRangeStr == "full" || colorRangeStr == "jpeg" ->
+                C.COLOR_RANGE_FULL
+            colorRangeStr == "tv" || colorRangeStr == "limited" || colorRangeStr == "mpeg" ->
+                C.COLOR_RANGE_LIMITED
+            else -> Format.NO_VALUE
+        }
+
+    if (sampleMime.isBlank() && colorTransfer == Format.NO_VALUE && colorSpace == Format.NO_VALUE) {
+        return null
+    }
+    return VideoColorHint(
+        sampleMimeType = sampleMime,
+        codecs = codecsStr,
+        colorSpace = colorSpace,
+        colorTransfer = colorTransfer,
+        colorRange = colorRange,
+        hdrFormatTag = hdrFormatTag,
+    )
+}
+
+private fun embyImageUrl(
+    base: String,
+    itemId: String,
+    imageType: String,
+    tag: String,
+    maxWidth: Int,
+    index: Int? = null,
+): String {
+    if (itemId.isBlank()) return ""
+    val path =
+        if (index != null) "$base/Items/$itemId/Images/$imageType/$index"
+        else "$base/Items/$itemId/Images/$imageType"
+    val suffix = if (tag.isNotBlank()) "&tag=${URLEncoder.encode(tag, "UTF-8")}" else ""
+    return "$path?maxWidth=$maxWidth&quality=90$suffix"
+}
+
+fun parseEmbyEntry(base: String, j: JSONObject, forEpisodeList: Boolean = false): Entry {
+    val id = j.getString("Id")
+    val itemType = j.optString("Type")
+    val v = j.rows("MediaSources").firstOrNull() ?: j
+    val tags = parseEmbyTags(j, v)
+    val streams = v.rows("MediaStreams")
+
+    val iso =
+        v.optString("Container").equals("iso", true) ||
+            v.optString("Path").endsWith(".iso", true) ||
+            v.optString("VideoType").equals("Iso", true) ||
+            v.optString("Name").endsWith("/ISO", true)
+
+    val imgTags = j.child("ImageTags")
+    val primaryTag = imgTags.optString("Primary").ifBlank { j.optString("PrimaryImageTag") }
+    val thumbTag = imgTags.optString("Thumb")
+    val ownBackTag = j.optJSONArray("BackdropImageTags")?.optString(0).orEmpty()
+    val parentBackId = j.optString("ParentBackdropItemId")
+    val parentBackTag = j.optJSONArray("ParentBackdropImageTags")?.optString(0).orEmpty()
+    val parentThumbId = j.optString("ParentThumbItemId")
+    val parentThumbTag = j.optString("ParentThumbImageTag")
+    val seriesId = j.optString("SeriesId")
+    val seriesPrimaryTag = j.optString("SeriesPrimaryImageTag")
+
+    val art =
+        if (itemType == "Episode") {
+            when {
+                primaryTag.isNotBlank() -> embyImageUrl(base, id, "Primary", primaryTag, 640)
+                thumbTag.isNotBlank() -> embyImageUrl(base, id, "Thumb", thumbTag, 640)
+                parentThumbId.isNotBlank() ->
+                    embyImageUrl(base, parentThumbId, "Thumb", parentThumbTag, 640)
+                parentBackId.isNotBlank() ->
+                    embyImageUrl(base, parentBackId, "Backdrop", parentBackTag, 640, 0)
+                seriesId.isNotBlank() ->
+                    embyImageUrl(base, seriesId, "Primary", seriesPrimaryTag, 520)
+                else -> ""
+            }
+        } else {
+            when {
+                primaryTag.isNotBlank() -> embyImageUrl(base, id, "Primary", primaryTag, 520)
+                seriesId.isNotBlank() && seriesPrimaryTag.isNotBlank() ->
+                    embyImageUrl(base, seriesId, "Primary", seriesPrimaryTag, 520)
+                thumbTag.isNotBlank() -> embyImageUrl(base, id, "Thumb", thumbTag, 520)
+                ownBackTag.isNotBlank() -> embyImageUrl(base, id, "Backdrop", ownBackTag, 640, 0)
+                parentThumbId.isNotBlank() ->
+                    embyImageUrl(base, parentThumbId, "Thumb", parentThumbTag, 520)
+                parentBackId.isNotBlank() ->
+                    embyImageUrl(base, parentBackId, "Backdrop", parentBackTag, 640, 0)
+                else -> ""
+            }
+        }
+
+    val banner =
+        if (itemType == "Episode") {
+            when {
+                thumbTag.isNotBlank() -> embyImageUrl(base, id, "Thumb", thumbTag, 720)
+                primaryTag.isNotBlank() -> embyImageUrl(base, id, "Primary", primaryTag, 720)
+                parentThumbId.isNotBlank() ->
+                    embyImageUrl(base, parentThumbId, "Thumb", parentThumbTag, 720)
+                parentBackId.isNotBlank() ->
+                    embyImageUrl(base, parentBackId, "Backdrop", parentBackTag, 1280, 0)
+                seriesId.isNotBlank() -> embyImageUrl(base, seriesId, "Backdrop", "", 1280, 0)
+                else -> art
+            }
+        } else {
+            when {
+                ownBackTag.isNotBlank() -> embyImageUrl(base, id, "Backdrop", ownBackTag, 1600, 0)
+                parentBackId.isNotBlank() ->
+                    embyImageUrl(base, parentBackId, "Backdrop", parentBackTag, 1600, 0)
+                thumbTag.isNotBlank() -> embyImageUrl(base, id, "Thumb", thumbTag, 1280)
+                parentThumbId.isNotBlank() ->
+                    embyImageUrl(base, parentThumbId, "Thumb", parentThumbTag, 1280)
+                else -> art
+            }
+        }
+
+    val ownLogoTag = imgTags.optString("Logo")
+    val parentLogoId = j.optString("ParentLogoItemId")
+    val parentLogoTag = j.optString("ParentLogoImageTag")
+    val logo =
+        when {
+            ownLogoTag.isNotBlank() -> embyImageUrl(base, id, "Logo", ownLogoTag, 720)
+            parentLogoId.isNotBlank() && parentLogoTag.isNotBlank() ->
+                embyImageUrl(base, parentLogoId, "Logo", parentLogoTag, 720)
+            else -> ""
+        }
+
+    val rawName = j.optString("Name")
+    val seriesName = j.optString("SeriesName")
+    val seasonNum = j.optInt("ParentIndexNumber", 0)
+    val epNum = j.optInt("IndexNumber", 0)
+    val seCode =
+        when {
+            seasonNum > 0 && epNum > 0 -> "S%02dE%02d".format(seasonNum, epNum)
+            epNum > 0 -> "E%02d".format(epNum)
+            else -> ""
+        }
+    val year = j.optInt("ProductionYear", 0)
+    val ratingRaw = j.optDouble("CommunityRating", 0.0)
+    val rating = if (ratingRaw > 0.0) "%.1f".format(ratingRaw) else ""
+    val childCount = j.optInt("ChildCount", 0)
+
+    val displayName =
+        if (itemType == "Episode" && !forEpisodeList && seriesName.isNotBlank()) {
+            if (seCode.isNotBlank()) "$seriesName · $seCode $rawName" else "$seriesName · $rawName"
+        } else {
+            rawName
+        }
+
+    val subtitle =
+        when (itemType) {
+            "Episode" ->
+                if (forEpisodeList) {
+                    seCode.ifBlank { "第 ${epNum.coerceAtLeast(1)} 集" }
+                } else {
+                    listOfNotNull(seriesName.takeIf { it.isNotBlank() }, seCode.takeIf { it.isNotBlank() })
+                        .joinToString(" · ")
+                }
+            "Series" ->
+                listOfNotNull(
+                        year.takeIf { it > 0 }?.toString(),
+                        childCount.takeIf { it > 0 }?.let { "$it 季" },
+                        rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
+                    )
+                    .joinToString(" · ")
+            "BoxSet" ->
+                listOfNotNull(childCount.takeIf { it > 0 }?.let { "共 $it 部" }).joinToString(" · ")
+            else ->
+                listOfNotNull(
+                        year.takeIf { it > 0 }?.toString(),
+                        rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
+                    )
+                    .joinToString(" · ")
+        }
+
+    val info = j.child("UserData")
+    val tracks =
+        streams
+            .filter { it.optString("Type") in listOf("Audio", "Subtitle") }
+            .map { it.optString("DisplayTitle").ifBlank { it.optString("Codec") } }
+            .filter { it.isNotBlank() }
+
+    val isGenericFolder = j.optBoolean("IsFolder") && itemType !in setOf("Series", "BoxSet", "Season")
+
+    return Entry(
+        id = id,
+        name = displayName,
+        art = art,
+        banner = banner,
+        note = j.optString("Overview"),
+        folder = isGenericFolder,
+        version = v.optString("Id"),
+        progress = info.optLong("PlaybackPositionTicks") / 10000L,
+        duration = j.optLong("RunTimeTicks") / 10000L,
+        tags = tags,
+        subs = tracks,
+        chapters =
+            j.rows("Chapters").mapIndexed { i, c ->
+                Chapter(
+                    name = c.optString("Name", "第 ${i + 1} 章"),
+                    at = c.optLong("StartPositionTicks") / 10000L,
+                    art = "$base/Items/$id/Images/Chapter/$i?maxWidth=360",
+                    markerType = c.optString("MarkerType"),
+                )
+            },
+        iso = iso,
+        size = v.optLong("Size", 0L),
+        fav = info.optBoolean("IsFavorite"),
+        itemType = itemType,
+        subtitle = subtitle,
+        seriesId = seriesId,
+        year = year,
+        rating = rating,
+        colorHint = parseEmbyVideoColorHint(v),
+        versionSpec = parseEmbyVersionSpec(j, v),
+        logo = logo,
+    )
+}
+
+/** Extracts Director & top Cast members with portrait URLs from Emby/Jellyfin item People array. */
+fun parseEmbyCast(base: String, item: JSONObject, limit: Int = 12): List<CastMember> {
+    val people = item.rows("People")
+    if (people.isEmpty()) return emptyList()
+    val ordered =
+        people.sortedBy { p ->
+            when (p.optString("Type").lowercase()) {
+                "director" -> 0
+                "actor" -> 1
+                "writer" -> 2
+                else -> 3
+            }
+        }
+    return ordered
+        .filter { it.optString("Name").isNotBlank() }
+        .distinctBy { it.optString("Id").ifBlank { it.optString("Name") } }
+        .take(limit)
+        .map { p ->
+            val pid = p.optString("Id")
+            val tag = p.optString("PrimaryImageTag")
+            val typeLabel =
+                when (p.optString("Type").lowercase()) {
+                    "director" -> "导演"
+                    "writer" -> "编剧"
+                    else -> p.optString("Role").trim()
+                }
+            CastMember(
+                id = pid.ifBlank { p.optString("Name") },
+                name = p.optString("Name").trim(),
+                role = typeLabel,
+                art = if (pid.isNotBlank() && tag.isNotBlank()) embyImageUrl(base, pid, "Primary", tag, 240) else "",
+            )
+        }
+}
+
+private val EMBY_SAFE_AUDIO_CONTAINERS =
+    setOf("mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "webm", "wma")
+
+private val EMBY_THEME_AUDIO_FILE_REGEX =
+    Regex("""(?i)(?:^|[/\\])theme\.(?:strm|mp3|flac|m4a|aac|ogg|opus|wav|wma)$""")
+
+/**
+ * Resolves a Series entry whose top-level `ImageTags` were omitted (e.g. Emby multi-folder series
+ * merge under `SortBy=DateCreated` returning the newer folder's Series ID with empty `ImageTags`,
+ * while its merged Seasons carry the twin Series' `SeriesId` + `SeriesPrimaryImageTag` +
+ * `ParentBackdropItemId` / Season Primary poster).
+ */
+fun resolveEmbySeriesFallbackArtwork(
+    base: String,
+    entry: Entry,
+    seasons: List<JSONObject>,
+): Entry {
+    if (seasons.isEmpty()) return entry
+    var art = entry.art
+    var banner = entry.banner
+    var logo = entry.logo
+
+    if (art.isBlank()) {
+        val withSeriesTag =
+            seasons.firstOrNull {
+                it.optString("SeriesId").isNotBlank() &&
+                    it.optString("SeriesPrimaryImageTag").isNotBlank()
+            }
+        if (withSeriesTag != null) {
+            art =
+                embyImageUrl(
+                    base,
+                    withSeriesTag.optString("SeriesId"),
+                    "Primary",
+                    withSeriesTag.optString("SeriesPrimaryImageTag"),
+                    520,
+                )
+        }
+    }
+    if (art.isBlank()) {
+        val regularSeason =
+            seasons.firstOrNull { sObj ->
+                sObj.optInt("IndexNumber", 0) > 0 &&
+                    sObj.child("ImageTags").optString("Primary").isNotBlank()
+            }
+                ?: seasons.firstOrNull { sObj ->
+                    sObj.child("ImageTags").optString("Primary").isNotBlank()
+                }
+        if (regularSeason != null) {
+            art =
+                embyImageUrl(
+                    base,
+                    regularSeason.optString("Id"),
+                    "Primary",
+                    regularSeason.child("ImageTags").optString("Primary"),
+                    520,
+                )
+        }
+    }
+    if (art.isBlank()) {
+        val withParentBack =
+            seasons.firstOrNull { it.optString("ParentBackdropItemId").isNotBlank() }
+        if (withParentBack != null) {
+            val tag = withParentBack.optJSONArray("ParentBackdropImageTags")?.optString(0).orEmpty()
+            art =
+                embyImageUrl(
+                    base,
+                    withParentBack.optString("ParentBackdropItemId"),
+                    "Backdrop",
+                    tag,
+                    640,
+                    0,
+                )
+        }
+    }
+
+    if (banner.isBlank() || banner == entry.art) {
+        val withParentBack =
+            seasons.firstOrNull { it.optString("ParentBackdropItemId").isNotBlank() }
+        if (withParentBack != null) {
+            val tag = withParentBack.optJSONArray("ParentBackdropImageTags")?.optString(0).orEmpty()
+            banner =
+                embyImageUrl(
+                    base,
+                    withParentBack.optString("ParentBackdropItemId"),
+                    "Backdrop",
+                    tag,
+                    1600,
+                    0,
+                )
+        } else if (banner.isBlank() && art.isNotBlank()) {
+            banner = art
+        }
+    }
+
+    if (logo.isBlank()) {
+        val withParentLogo =
+            seasons.firstOrNull {
+                it.optString("ParentLogoItemId").isNotBlank() &&
+                    it.optString("ParentLogoImageTag").isNotBlank()
+            }
+        if (withParentLogo != null) {
+            logo =
+                embyImageUrl(
+                    base,
+                    withParentLogo.optString("ParentLogoItemId"),
+                    "Logo",
+                    withParentLogo.optString("ParentLogoImageTag"),
+                    720,
+                )
+        }
+    }
+
+    return if (art == entry.art && banner == entry.banner && logo == entry.logo) entry
+    else entry.copy(art = art, banner = banner, logo = logo)
+}
+
+/**
+ * Returns true when an episode row in Emby is actually a `theme.strm` / `theme.mp3` sidecar file
+ * mis-indexed as an unnumbered Episode (common on Emby 4.10+ with cloud `.strm` libraries).
+ */
+fun isEmbyFauxThemeEpisode(item: JSONObject): Boolean {
+    val name = item.optString("Name").trim()
+    if (!name.equals("theme", ignoreCase = true)) return false
+    if (item.optInt("IndexNumber", 0) > 0) return false
+    val path = item.optString("Path").trim()
+    val ms = item.rows("MediaSources").firstOrNull()
+    val msPath = ms?.optString("Path").orEmpty().trim()
+    val container = ms?.optString("Container").orEmpty().trim().lowercase()
+    return EMBY_THEME_AUDIO_FILE_REGEX.containsMatchIn(path) ||
+        EMBY_THEME_AUDIO_FILE_REGEX.containsMatchIn(msPath) ||
+        container == "strm"
+}
+
+/**
+ * Extracts a playable theme audio stream URL from any faux `"theme"` episode (`theme.strm` /
+ * `theme.mp3`) while filtering it out of the visible episode list.
+ */
+fun extractEmbyThemeFromRawEpisodes(
+    base: String,
+    rawEpisodes: List<JSONObject>,
+): Pair<String, List<JSONObject>> {
+    val cleanBase = base.trimEnd('/')
+    var themeUrl = ""
+    val filtered = ArrayList<JSONObject>(rawEpisodes.size)
+    for (item in rawEpisodes) {
+        if (isEmbyFauxThemeEpisode(item)) {
+            if (themeUrl.isBlank()) {
+                val id = item.optString("Id").trim()
+                if (id.isNotBlank()) {
+                    val ms = item.rows("MediaSources").firstOrNull()
+                    val msId = ms?.optString("Id").orEmpty().trim()
+                    val encId = URLEncoder.encode(id, "UTF-8")
+                    themeUrl =
+                        if (msId.isNotBlank()) {
+                            val encMs = URLEncoder.encode(msId, "UTF-8")
+                            "$cleanBase/Audio/$encId/stream?Static=true&MediaSourceId=$encMs"
+                        } else {
+                            "$cleanBase/Audio/$encId/stream?Static=true"
+                        }
+                }
+            }
+        } else {
+            filtered += item
+        }
+    }
+    return themeUrl to filtered
+}
+
+/**
+ * Extracts the first direct-playable theme/soundtrack audio stream URL from Emby/Jellyfin
+ * `ThemeMedia` or `ThemeSongs` responses (`ThemeSongsResult`, top-level `Items`,
+ * `SoundtrackSongsResult`, and `ThemeVideosResult`).
+ */
+fun parseEmbyThemeAudioUrl(base: String, themeMedia: JSONObject): String {
+    val cleanBase = base.trimEnd('/')
+    val audioCandidates =
+        themeMedia.child("ThemeSongsResult").rows("Items") +
+            themeMedia.rows("Items") +
+            themeMedia.child("SoundtrackSongsResult").rows("Items")
+    val videoCandidates = themeMedia.child("ThemeVideosResult").rows("Items")
+    val (item, isVideoTheme) =
+        audioCandidates.firstOrNull { it.optString("Id").isNotBlank() }?.let { it to false }
+            ?: videoCandidates.firstOrNull { it.optString("Id").isNotBlank() }?.let { it to true }
+            ?: return ""
+
+    val ms = item.rows("MediaSources").firstOrNull()
+    val originalPath = ms?.optString("Path").orEmpty().trim()
+    val directUrl = ms?.optString("DirectStreamUrl").orEmpty().trim()
+    if (originalPath.startsWith("https://", true) || originalPath.startsWith("http://", true)) {
+        val baseUrl = runCatching { safe(cleanBase) }.getOrNull()
+        val remoteUrl = runCatching { safe(originalPath) }.getOrNull()
+        if (remoteUrl != null && (baseUrl == null || !baseUrl.isHttps || remoteUrl.isHttps)) {
+            return originalPath
+        }
+    }
+    if (directUrl.isNotBlank()) {
+        val resolved =
+            runCatching { safe("$cleanBase/").resolve(directUrl)?.toString() }.getOrNull()
+                ?: "$cleanBase/${directUrl.trimStart('/')}"
+        return resolved
+    }
+
+    val itemId = URLEncoder.encode(item.optString("Id").trim(), "UTF-8")
+    val msId = ms?.optString("Id").orEmpty().trim()
+    val rawContainer =
+        ms?.optString("Container").orEmpty().ifBlank { item.optString("Container") }.trim().lowercase()
+    val msSuffix = if (msId.isNotBlank()) "&MediaSourceId=${URLEncoder.encode(msId, "UTF-8")}" else ""
+
+    if (isVideoTheme) {
+        val vExt = normalizeEmbyStreamContainer(rawContainer)
+        val extSuffix = if (vExt != null) ".$vExt" else ""
+        return "$cleanBase/Videos/$itemId/stream$extSuffix?static=true$msSuffix"
+    }
+
+    val aExt =
+        rawContainer.takeIf {
+            it.isNotBlank() && ',' !in it && '/' !in it && '.' !in it && it in EMBY_SAFE_AUDIO_CONTAINERS
+        }
+    val extSuffix = if (aExt != null) ".$aExt" else ""
+    return "$cleanBase/Audio/$itemId/stream$extSuffix?static=true$msSuffix"
+}
+
+fun parseEmbyItemsArray(base: String, arr: JSONArray, forEpisodeList: Boolean = false): List<Entry> =
+    (0 until arr.length()).mapNotNull { i ->
+        arr.optJSONObject(i)?.let { parseEmbyEntry(base, it, forEpisodeList) }
+    }
+
+fun embyIsoDownloadId(itemId: String, mediaSourceId: String): String =
+    mediaSourceId.removePrefix("mediasource_").ifBlank { itemId }
+
+private val EMBY_SAFE_STREAM_CONTAINERS =
+    setOf("mkv", "mp4", "m4v", "mov", "ts", "m2ts", "webm", "avi", "flv", "mpg", "mpeg", "wmv")
+
+/**
+ * Returns a lowercase whitelisted single container extension suitable for `/Videos/{id}/stream.{ext}`,
+ * explicitly rejecting blank values, `strm`, `iso`, composite comma-separated containers (e.g.
+ * `mov,mp4,m4a`), or any path-like / unexpected tokens.
+ */
+fun normalizeEmbyStreamContainer(rawContainer: String?): String? {
+    val trimmed = rawContainer?.trim()?.lowercase().orEmpty()
+    if (trimmed.isBlank() || trimmed == "strm" || trimmed == "iso") return null
+    if (',' in trimmed || '/' in trimmed || '\\' in trimmed || ' ' in trimmed || '.' in trimmed) {
+        return null
+    }
+    return trimmed.takeIf { it in EMBY_SAFE_STREAM_CONTAINERS }
+}
+
+/**
+ * Builds the fallback playback URL path for Emby/Jellyfin items:
+ * - ISO titles stay 100% on `/Items/{downloadId}/Download`.
+ * - Non-ISO titles append `.{ext}` to `/Videos/{id}/stream` when `container` is a single
+ *   whitelisted video extension (improving compatibility with `.strm` / 302 proxies such as emby2alist).
+ */
+fun buildEmbyStreamPath(
+    base: String,
+    itemId: String,
+    mediaSourceId: String,
+    isIso: Boolean,
+    container: String?,
+): String {
+    val cleanBase = base.trimEnd('/')
+    if (isIso) {
+        return "$cleanBase/Items/${embyIsoDownloadId(itemId, mediaSourceId)}/Download"
+    }
+    val ext = normalizeEmbyStreamContainer(container)
+    return if (ext != null) "$cleanBase/Videos/$itemId/stream.$ext"
+    else "$cleanBase/Videos/$itemId/stream"
+}
+
+/**
+ * Picks the preferred MediaSource for playback by matching `preferredVersionId` against fresh
+ * `/Items/{id}/PlaybackInfo` sources first (to pick up dynamic `DirectStreamUrl`, `MediaSourceId`,
+ * and real `Container` from 302 reverse proxies), falling back cleanly to `/Items/{id}` sources.
+ */
+fun selectPreferredEmbyMediaSource(
+    itemSources: List<JSONObject>,
+    playbackInfoSources: List<JSONObject>,
+    preferredVersionId: String,
+): JSONObject? {
+    val wanted = preferredVersionId.trim()
+    if (wanted.isNotBlank()) {
+        playbackInfoSources.firstOrNull { it.optString("Id") == wanted }?.let { return it }
+        itemSources.firstOrNull { it.optString("Id") == wanted }?.let { return it }
+    }
+    return playbackInfoSources.firstOrNull() ?: itemSources.firstOrNull()
+}
+
+private fun mapExternalSubtitleFormat(codecRaw: String, pathRaw: String): Pair<String, String>? {
+    val codec = codecRaw.trim().lowercase()
+    val pathExt = pathRaw.substringBefore('?').substringAfterLast('.', "").lowercase()
+    return when {
+        codec in setOf("ass", "ssa") || pathExt in setOf("ass", "ssa") ->
+            (if (codec == "ssa" || pathExt == "ssa") "ssa" else "ass") to MimeTypes.TEXT_SSA
+        codec in setOf("subrip", "srt") || pathExt == "srt" ->
+            "srt" to MimeTypes.APPLICATION_SUBRIP
+        codec in setOf("vtt", "webvtt") || pathExt == "vtt" ->
+            "vtt" to MimeTypes.TEXT_VTT
+        codec in setOf("ttml", "dfxp") || pathExt in setOf("ttml", "dfxp") ->
+            "ttml" to MimeTypes.APPLICATION_TTML
+        codec in setOf("hdmv_pgs_subtitle", "pgssub", "pgs") || pathExt == "sup" ->
+            "sup" to MimeTypes.APPLICATION_PGS
+        else -> null
+    }
+}
+
+/**
+ * Extracts downloadable external text/ASS subtitle tracks advertised by Emby/Jellyfin in a
+ * MediaSource's `MediaStreams` array so Media3 & PureVideo's libass engine mount them seamlessly.
+ */
+fun parseEmbyExternalSubtitles(
+    base: String,
+    itemId: String,
+    mediaSource: JSONObject,
+): List<ExternalSubtitle> {
+    val mediaSourceId = mediaSource.optString("Id").ifBlank { itemId }
+    val cleanBase = base.trimEnd('/')
+    val encItem = URLEncoder.encode(itemId, "UTF-8")
+    val encSource = URLEncoder.encode(mediaSourceId, "UTF-8")
+    val result = ArrayList<ExternalSubtitle>()
+    for (st in mediaSource.rows("MediaStreams")) {
+        if (!st.optString("Type").equals("Subtitle", ignoreCase = true)) continue
+        val isExternal =
+            st.optBoolean("IsExternal", false) ||
+                st.optString("DeliveryMethod").equals("External", ignoreCase = true)
+        if (!isExternal) continue
+        val codec = st.optString("Codec").trim()
+        val path = st.optString("Path").trim()
+        val (ext, mime) = mapExternalSubtitleFormat(codec, path) ?: continue
+        val index = st.optInt("Index", -1)
+        val delivery = st.optString("DeliveryUrl").trim()
+        val resolvedUrl =
+            when {
+                delivery.startsWith("http://", true) || delivery.startsWith("https://", true) -> delivery
+                delivery.isNotBlank() ->
+                    runCatching { safe("$cleanBase/").resolve(delivery)?.toString() }.getOrNull()
+                        ?: "$cleanBase/${delivery.trimStart('/')}"
+                index >= 0 -> "$cleanBase/Videos/$encItem/$encSource/Subtitles/$index/Stream.$ext"
+                else -> continue
+            }
+        val lang = st.optString("Language").trim()
+        val label =
+            st.optString("DisplayTitle").trim()
+                .ifBlank { st.optString("Title").trim() }
+                .ifBlank { listOfNotNull(lang.takeIf { it.isNotBlank() }, ext.uppercase()).joinToString(" · ") }
+                .ifBlank { "外挂字幕 (${ext.uppercase()})" }
+        result +=
+            ExternalSubtitle(
+                url = resolvedUrl,
+                label = label,
+                language = lang,
+                mimeType = mime,
+                codec = codec.lowercase().ifBlank { ext },
+                isDefault = st.optBoolean("IsDefault", false),
+                isForced = st.optBoolean("IsForced", false),
+            )
+    }
+    return result
+}
+
+/**
+ * Returns true when an Entry carries genuine widescreen backdrop/thumb/episode-still artwork
+ * rather than falling back to a vertical portrait primary poster.
+ */
+fun hasWideBackdropArt(entry: Entry): Boolean {
+    val banner = entry.banner.trim()
+    if (banner.isBlank()) return false
+    if ("/Backdrop" in banner || "/Thumb" in banner) return true
+    if (entry.itemType == "Episode" && "/Primary" in banner) {
+        val fellBackToSeriesPoster =
+            entry.seriesId.isNotBlank() && "/Items/${entry.seriesId}/Images/Primary" in banner
+        return !fellBackToSeriesPoster
+    }
+    if ("/Primary" in banner) return false
+    return banner != entry.art || entry.art.isBlank()
+}
+
+/**
+ * Determines whether the Hero banner should use the cinematic portrait fallback composition
+ * (softly blurred darkened backdrop + proportional right-side portrait card) instead of
+ * stretching a portrait poster full-bleed across 16:9.
+ */
+fun shouldUsePortraitHeroLayout(
+    entry: Entry,
+    bannerWidth: Int = 0,
+    bannerHeight: Int = 0,
+): Boolean {
+    if (entry.banner.isBlank() && entry.art.isBlank()) return false
+    if (bannerWidth > 0 && bannerHeight > 0) {
+        return bannerHeight.toFloat() > bannerWidth.toFloat() * 1.05f
+    }
+    return !hasWideBackdropArt(entry)
+}
+
+/** Canonical deduplication key for Home Hero showcase items (merges Episode with its parent Series). */
+fun heroDedupKey(entry: Entry): String =
+    when {
+        entry.itemType == "Episode" && entry.seriesId.isNotBlank() -> "series:${entry.seriesId}"
+        entry.itemType == "Series" -> "series:${entry.id}"
+        else -> "item:${entry.id}"
+    }
+
+/**
+ * Curates a deduplicated list of 3–5 Home Hero showcase entries (or fewer if the library has <3 items):
+ * 1. Prioritizes Continue Watching + Latest Movies/Series that carry widescreen Backdrops & ClearLogos.
+ * 2. Interleaves Movies & TV/Anime so even an empty Continue Watching shelf yields a rich showcase.
+ * 3. Gracefully falls back to Thumb / portrait-only entries when a server lacks Backdrop artwork.
+ */
+fun selectHomeHeroEntries(
+    resume: List<Entry>,
+    latestMovies: List<Entry>,
+    allLatest: List<Entry>,
+    maxCount: Int = 5,
+): List<Entry> {
+    val limit = maxCount.coerceAtLeast(1)
+    val picked = ArrayList<Entry>(limit)
+    val seen = HashSet<String>()
+
+    fun tryAdd(candidate: Entry): Boolean {
+        if (picked.size >= limit) return false
+        val key = heroDedupKey(candidate)
+        if (!seen.add(key)) return false
+        picked += candidate
+        return true
+    }
+
+    val hasBackdrop: (Entry) -> Boolean = { "/Backdrop/" in it.banner }
+    val heroRankComparator =
+        compareByDescending<Entry> { hasBackdrop(it) }
+            .thenByDescending { it.logo.isNotBlank() }
+            .thenByDescending { it.itemType == "Movie" }
+
+    val movieKeys = latestMovies.mapTo(HashSet()) { heroDedupKey(it) }
+    val otherLatest = allLatest.filterNot { heroDedupKey(it) in movieKeys }
+
+    // 1. Up to 2 Continue Watching items with true widescreen Backdrop (Movie + ClearLogo first)
+    val resumeBackdrop = resume.filter(hasBackdrop).sortedWith(heroRankComparator)
+    var resumeAdded = 0
+    for (item in resumeBackdrop) {
+        if (resumeAdded >= 2 || picked.size >= limit) break
+        if (tryAdd(item)) resumeAdded++
+    }
+
+    // 2. Interleave Latest Movies & Latest TV/Anime with Backdrop (ClearLogo preferred)
+    val moviesBackdrop = latestMovies.filter(hasBackdrop).sortedWith(heroRankComparator)
+    val otherBackdrop = otherLatest.filter(hasBackdrop).sortedWith(heroRankComparator)
+    val maxSide = maxOf(moviesBackdrop.size, otherBackdrop.size)
+    for (i in 0 until maxSide) {
+        if (picked.size >= limit) break
+        if (i < moviesBackdrop.size) tryAdd(moviesBackdrop[i])
+        if (picked.size >= limit) break
+        if (i < otherBackdrop.size) tryAdd(otherBackdrop[i])
+    }
+
+    // 3. Fill any remaining slots with additional Resume Backdrop entries
+    if (picked.size < limit) {
+        for (item in resumeBackdrop) {
+            if (picked.size >= limit) break
+            tryAdd(item)
+        }
+    }
+
+    // 4. Fill with other widescreen art (Thumb / 16:9 Episode stills)
+    if (picked.size < limit) {
+        val widePool =
+            (resume + latestMovies + otherLatest)
+                .filter { hasWideBackdropArt(it) }
+                .sortedWith(heroRankComparator)
+        for (item in widePool) {
+            if (picked.size >= limit) break
+            tryAdd(item)
+        }
+    }
+
+    // 5. Final fallback: portrait-only entries (triggers blurred-backdrop + right-poster layout)
+    if (picked.size < limit) {
+        val fallbackPool =
+            (resume + latestMovies + otherLatest)
+                .sortedWith(
+                    compareByDescending<Entry> { it.art.isNotBlank() || it.banner.isNotBlank() }
+                        .thenByDescending { it.logo.isNotBlank() }
+                )
+        for (item in fallbackPool) {
+            if (picked.size >= limit) break
+            tryAdd(item)
+        }
+    }
+
+    return picked
+}
+
+class Emby(val s: SourceInstance) {
+    val b = s.root
+    val u = "$b/Users/${s.accountScope}"
+
+    private fun get(path: String) = json(path, s.auth())
+
+    private fun getArray(path: String) = jsonArray(path, s.auth())
+
+    fun page(n: String, p: Int, collectionType: String = "", sort: Int = 0): Page {
+        fun list(path: String) = get(path).rows("Items").map { parseEmbyEntry(b, it) }
+
+        if (n == "home") {
+            val views = parseEmbyViews(get("$u/Views"))
+            val resume =
+                list(
+                    "$u/Items/Resume?Limit=15&MediaTypes=Video&Fields=$EMBY_FIELDS&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb,Logo"
+                )
+
+            val sections = mutableListOf<Section>()
+            if (resume.isNotEmpty()) {
+                sections += Section("继续观看", resume, wide = true)
+            }
+
+            val latestByView = mutableListOf<Pair<NavigationNode, List<Entry>>>()
+            views
+                .filter { it.type != "boxsets" }
+                .forEach { view ->
+                    val items =
+                        runCatching {
+                                fillMissingSeriesArtwork(
+                                    parseEmbyItemsArray(
+                                        b,
+                                        getArray(
+                                            "$u/Items/Latest?ParentId=${view.id}&Limit=15&Fields=$EMBY_FIELDS&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb,Logo"
+                                        ),
+                                    )
+                                )
+                            }
+                            .getOrDefault(emptyList())
+                    if (items.isNotEmpty()) {
+                        latestByView += view to items
+                        sections += Section("最近添加 · ${view.name}", items, wide = false)
+                    }
+                }
+
+            val allLatest = latestByView.flatMap { it.second }
+            val latestMovies = latestByView.firstOrNull { it.first.type == "movies" }?.second.orEmpty()
+            val heroes =
+                selectHomeHeroEntries(
+                    resume = resume,
+                    latestMovies = latestMovies,
+                    allLatest = allLatest,
+                    maxCount = 5,
+                )
+
+            return Page(
+                sections = sections,
+                hero = heroes.firstOrNull(),
+                heroes = heroes,
+                nodes = views,
+            )
+        }
+
+        val limit = 60
+        val startIndex = (p - 1) * limit
+        val query = embyItemsQuery(n, collectionType, sort, startIndex, limit, EMBY_FIELDS)
+        val payload = get("$u/Items?$query")
+        val total = payload.optInt("TotalRecordCount", 0)
+        val rows = fillMissingSeriesArtwork(payload.rows("Items").map { parseEmbyEntry(b, it) })
+        val isSortable =
+            collectionType in setOf("movies", "tvshows") || n == "fav"
+        val hasMore =
+            if (total > 0) startIndex + rows.size < total else rows.size == limit
+        return Page(
+            sections = listOf(Section("", rows, wide = false, total = total)),
+            next = hasMore,
+            sortable = isSortable,
+            total = total.coerceAtLeast(rows.size),
+        )
+    }
+
+    private fun fillMissingSeriesArtwork(entries: List<Entry>): List<Entry> {
+        if (entries.none { it.itemType == "Series" && it.art.isBlank() }) return entries
+        return entries.map { entry ->
+            if (entry.itemType != "Series" || entry.art.isNotBlank()) {
+                entry
+            } else {
+                runCatching {
+                    val seasons =
+                        get("$b/Shows/${entry.id}/Seasons?UserId=${s.accountScope}&Fields=$EMBY_SEASON_ART_FIELDS")
+                            .rows("Items")
+                    resolveEmbySeriesFallbackArtwork(b, entry, seasons)
+                }.getOrDefault(entry)
+            }
+        }
+    }
+
+    private fun fetchThemeAudioUrl(itemId: String): String {
+        val fromThemeMedia =
+            runCatching {
+                parseEmbyThemeAudioUrl(
+                    b,
+                    get(
+                        "$b/Items/$itemId/ThemeMedia?UserId=${s.accountScope}&InheritFromParent=true&EnableThemeSongs=true&EnableThemeVideos=true"
+                    ),
+                )
+            }.getOrDefault("")
+        if (fromThemeMedia.isNotBlank()) return fromThemeMedia
+        return runCatching {
+            parseEmbyThemeAudioUrl(
+                b,
+                get("$b/Items/$itemId/ThemeSongs?UserId=${s.accountScope}&InheritFromParent=true"),
+            )
+        }.getOrDefault("")
+    }
+
+    private fun loadSeriesDetail(
+        seriesId: String,
+        seriesObj: JSONObject?,
+        requestedSeasonId: String = "",
+        focusEpisodeId: String = "",
+    ): Page {
+        val j = seriesObj ?: get("$u/Items/$seriesId")
+        val seasonRows =
+            get("$b/Shows/$seriesId/Seasons?UserId=${s.accountScope}&Fields=$EMBY_SEASON_ART_FIELDS")
+                .rows("Items")
+        val hero = resolveEmbySeriesFallbackArtwork(b, parseEmbyEntry(b, j), seasonRows)
+        val seasons =
+            seasonRows.map { sObj ->
+                NavigationNode(
+                    id = sObj.getString("Id"),
+                    name = sObj.optString("Name").ifBlank { "第 ${sObj.optInt("IndexNumber", 1)} 季" },
+                    type = "season",
+                )
+            }
+        val selectedSeason =
+            requestedSeasonId.takeIf { id -> seasons.any { it.id == id } }
+                ?: seasonRows
+                    .firstOrNull { it.optInt("IndexNumber", 0) > 0 }
+                    ?.optString("Id")
+                ?: seasons.firstOrNull()?.id.orEmpty()
+
+        val rawEpisodes =
+            if (selectedSeason.isNotBlank()) {
+                get(
+                        "$b/Shows/$seriesId/Episodes?SeasonId=$selectedSeason&UserId=${s.accountScope}&Fields=$EMBY_EPISODE_FIELDS&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb"
+                    )
+                    .rows("Items")
+            } else {
+                emptyList()
+            }
+        val (strmThemeUrl, cleanRawEpisodes) = extractEmbyThemeFromRawEpisodes(b, rawEpisodes)
+        val episodes = cleanRawEpisodes.map { parseEmbyEntry(b, it, forEpisodeList = true) }
+        val resolvedFocusId =
+            focusEpisodeId.takeIf { id -> id.isNotBlank() && episodes.any { it.id == id } }.orEmpty()
+        val cast = parseEmbyCast(b, j)
+        val themeUrl = fetchThemeAudioUrl(seriesId).ifBlank { strmThemeUrl }
+        return Page(
+            sections = listOf(Section("剧集", episodes, wide = true, action = "play", grid = true)),
+            hero = hero,
+            seasons = seasons,
+            selectedSeasonId = selectedSeason,
+            focusEpisodeId = resolvedFocusId,
+            themeAudioUrl = themeUrl,
+            cast = cast,
+        )
+    }
+
+    fun detail(e: Entry, seasonId: String = ""): Page {
+        val j = get("$u/Items/${e.id}")
+        val itemType = j.optString("Type").ifBlank { e.itemType }
+
+        if (itemType == "Series") {
+            return loadSeriesDetail(seriesId = e.id, seriesObj = j, requestedSeasonId = seasonId)
+        }
+
+        // Entering detail from "继续观看" or ungrouped "最近添加" TV Episode / Season:
+        // resolve the parent Series so users get the full Series backdrop, seasons switcher,
+        // and episode grid while keeping the clicked Episode focused as the primary resume target.
+        if (itemType == "Episode" || itemType == "Season") {
+            val parentSeriesId = j.optString("SeriesId").ifBlank { e.seriesId }
+            if (parentSeriesId.isNotBlank()) {
+                val ownSeasonId =
+                    if (itemType == "Season") e.id else j.optString("SeasonId")
+                val targetSeasonId = seasonId.ifBlank { ownSeasonId }
+                val focusEp =
+                    if (itemType == "Episode" && (seasonId.isBlank() || seasonId == ownSeasonId)) e.id
+                    else ""
+                return loadSeriesDetail(
+                    seriesId = parentSeriesId,
+                    seriesObj = null,
+                    requestedSeasonId = targetSeasonId,
+                    focusEpisodeId = focusEp,
+                )
+            }
+        }
+
+        val hero = parseEmbyEntry(b, j)
+
+        if (itemType == "BoxSet") {
+            val movies =
+                get(
+                        "$u/Items?ParentId=${e.id}&SortBy=PremiereDate,ProductionYear,SortName&SortOrder=Ascending&Fields=$EMBY_FIELDS&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb"
+                    )
+                    .rows("Items")
+                    .map { parseEmbyEntry(b, it) }
+            return Page(
+                sections = listOf(Section("合集影片", movies, wide = false, action = "detail", grid = true)),
+                hero = hero,
+                total = movies.size,
+            )
+        }
+
+        val sources = j.rows("MediaSources")
+        val versions =
+            sources.map { v ->
+                parseEmbyEntry(b, JSONObject(j.toString()).put("MediaSources", JSONArray().put(v)))
+                    .copy(name = v.optString("Name").ifEmpty { v.optString("Container") })
+            }
+        val sections = mutableListOf<Section>()
+        if (versions.size > 1) {
+            sections += Section("版本", versions, action = "version")
+        }
+        val similar =
+            runCatching {
+                get(
+                        "$b/Items/${e.id}/Similar?UserId=${s.accountScope}&Limit=12&Fields=$EMBY_FIELDS&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb"
+                    )
+                    .rows("Items")
+                    .map { parseEmbyEntry(b, it) }
+            }.getOrDefault(emptyList())
+        if (similar.isNotEmpty()) {
+            sections += Section("更多类似影片", similar, wide = false, action = "detail")
+        }
+        val cast = parseEmbyCast(b, j)
+        val themeUrl = fetchThemeAudioUrl(e.id)
+        return Page(sections = sections, hero = hero, themeAudioUrl = themeUrl, cast = cast)
+    }
+
+    fun play(e: Entry, knownQueue: List<Entry> = emptyList()): PlaybackTarget {
+        val full = get("$u/Items/${e.id}")
+        val sources = full.rows("MediaSources")
+        val itemMedia =
+            sources.firstOrNull { it.optString("Id") == e.version } ?: sources.firstOrNull()
+        val prelimIso =
+            e.iso ||
+                itemMedia?.optString("Container").equals("iso", true) ||
+                itemMedia?.optString("Path").orEmpty().endsWith(".iso", true) ||
+                itemMedia?.optString("VideoType").equals("Iso", true)
+        val playbackInfoSources =
+            if (!prelimIso) {
+                runCatching {
+                    get("$b/Items/${e.id}/PlaybackInfo?UserId=${s.accountScope}").rows("MediaSources")
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+        val media =
+            if (!prelimIso) {
+                selectPreferredEmbyMediaSource(
+                    itemSources = sources,
+                    playbackInfoSources = playbackInfoSources,
+                    preferredVersionId = e.version,
+                )
+            } else {
+                itemMedia
+            }
+        val streamMetaSource =
+            if (media != null && media.rows("MediaStreams").isNotEmpty()) media else itemMedia
+        val mediaId = media?.optString("Id").orEmpty().ifBlank { e.version }
+        val original = media?.optString("Path").orEmpty()
+        val direct = media?.optString("DirectStreamUrl").orEmpty()
+        val container =
+            media?.optString("Container").orEmpty().ifBlank {
+                itemMedia?.optString("Container").orEmpty()
+            }
+        val isIso =
+            prelimIso ||
+                container.equals("iso", true) ||
+                original.endsWith(".iso", true) ||
+                media?.optString("VideoType").equals("Iso", true)
+        val resolvedSize =
+            media?.optLong("Size", 0L)?.takeIf { it > 0L }
+                ?: itemMedia?.optLong("Size", e.size)
+                ?: e.size
+        val updatedEntry =
+            e.copy(
+                version = mediaId,
+                iso = isIso,
+                size = resolvedSize,
+                itemType = full.optString("Type").ifBlank { e.itemType },
+                seriesId = full.optString("SeriesId").ifBlank { e.seriesId },
+                colorHint = streamMetaSource?.let { parseEmbyVideoColorHint(it) } ?: e.colorHint,
+            )
+        val externalSubs =
+            if (!isIso && streamMetaSource != null) parseEmbyExternalSubtitles(b, e.id, streamMetaSource)
+            else emptyList()
+        val episodeQueue =
+            resolveEpisodeQueue(
+                item = updatedEntry,
+                fullObj = full,
+                knownQueue = knownQueue,
+            )
+        val (seriesSeasons, selectedSeasonId) =
+            resolveSeriesSeasonsForPlayback(
+                item = updatedEntry,
+                fullObj = full,
+            )
+        val href =
+            when {
+                original.startsWith("https://") || original.startsWith("http://") -> original
+                direct.isNotBlank() && !isIso -> safe("$b/").resolve(direct)?.toString()
+                else -> null
+            }
+        if (href != null) {
+            val remote = safe(href)
+            if (safe(b).isHttps && !remote.isHttps) throw Failure("拒绝不安全的降级跳转")
+            val headers = if (remote.same(safe(b))) s.auth() else emptyMap()
+            return PlaybackTarget(
+                source = s,
+                item = updatedEntry,
+                url = href,
+                headers = headers,
+                externalSubs = externalSubs,
+                episodeQueue = episodeQueue,
+                seriesSeasons = seriesSeasons,
+                selectedSeasonId = selectedSeasonId,
+            )
+        }
+        val path =
+            buildEmbyStreamPath(
+                base = b,
+                itemId = e.id,
+                mediaSourceId = mediaId,
+                isIso = isIso,
+                container = container,
+            )
+        return PlaybackTarget(
+            source = s,
+            item = updatedEntry,
+            url = url(path, "Static" to true, "MediaSourceId" to mediaId),
+            headers = s.auth(),
+            externalSubs = externalSubs,
+            episodeQueue = episodeQueue,
+            seriesSeasons = seriesSeasons,
+            selectedSeasonId = selectedSeasonId,
+        )
+    }
+
+    fun episodesForSeason(seriesId: String, seasonId: String): List<Entry> {
+        if (seriesId.isBlank() || seasonId.isBlank()) return emptyList()
+        return runCatching {
+            val raw =
+                get(
+                        "$b/Shows/$seriesId/Episodes?SeasonId=$seasonId&UserId=${s.accountScope}&Fields=$EMBY_EPISODE_FIELDS&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb"
+                    )
+                    .rows("Items")
+            extractEmbyThemeFromRawEpisodes(b, raw).second.map {
+                parseEmbyEntry(b, it, forEpisodeList = true)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun resolveSeriesSeasonsForPlayback(
+        item: Entry,
+        fullObj: JSONObject,
+    ): Pair<List<NavigationNode>, String> {
+        if (item.itemType != "Episode") return emptyList<NavigationNode>() to ""
+        val seriesId = fullObj.optString("SeriesId").ifBlank { item.seriesId }
+        val seasonId = fullObj.optString("SeasonId")
+        if (seriesId.isBlank()) return emptyList<NavigationNode>() to seasonId
+        val seasons =
+            runCatching {
+                get("$b/Shows/$seriesId/Seasons?UserId=${s.accountScope}&Fields=Overview,ImageTags")
+                    .rows("Items")
+                    .map { sObj ->
+                        NavigationNode(
+                            id = sObj.getString("Id"),
+                            name = sObj.optString("Name").ifBlank { "第 ${sObj.optInt("IndexNumber", 1)} 季" },
+                            type = "season",
+                        )
+                    }
+            }.getOrDefault(emptyList())
+        return seasons to seasonId
+    }
+
+    private fun resolveEpisodeQueue(
+        item: Entry,
+        fullObj: JSONObject,
+        knownQueue: List<Entry>,
+    ): List<Entry> {
+        if (item.itemType != "Episode") return emptyList()
+        if (knownQueue.size > 1 && knownQueue.any { it.id == item.id }) {
+            return knownQueue
+        }
+        val seriesId = fullObj.optString("SeriesId").ifBlank { item.seriesId }
+        val seasonId = fullObj.optString("SeasonId")
+        if (seriesId.isBlank() || seasonId.isBlank()) return emptyList()
+        return runCatching {
+            val raw =
+                get(
+                        "$b/Shows/$seriesId/Episodes?SeasonId=$seasonId&UserId=${s.accountScope}&Fields=$EMBY_EPISODE_FIELDS&ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb"
+                    )
+                    .rows("Items")
+            extractEmbyThemeFromRawEpisodes(b, raw).second.map {
+                parseEmbyEntry(b, it, forEpisodeList = true)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun favorite(e: Entry) {
+        request("$u/FavoriteItems/${e.id}", s.auth(), if (e.fav) "DELETE" else "POST").close()
+    }
+
+    fun report(t: PlaybackTarget, event: String, ms: Long, paused: Boolean) {
+        val body =
+            JSONObject()
+                .put("ItemId", t.item.id)
+                .put("MediaSourceId", t.item.version)
+                .put("PlaySessionId", t.session)
+                .put("PositionTicks", ms * 10000)
+                .put("IsPaused", paused)
+                .put("CanSeek", true)
+                .put("PlayMethod", "DirectPlay")
+        request(
+                "$b/Sessions/Playing$event",
+                s.auth() + ("Content-Type" to "application/json"),
+                "POST",
+                body.toString(),
+            )
+            .close()
+    }
+}

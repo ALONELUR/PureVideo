@@ -1,0 +1,151 @@
+package dev.njzy.purevideo.core.storage
+
+import android.content.Context
+import android.security.keystore.*
+import com.google.gson.Gson
+import dev.njzy.purevideo.core.model.*
+import java.security.KeyStore
+import java.util.Base64
+import javax.crypto.*
+import javax.crypto.spec.GCMParameterSpec
+
+class Vault(ctx: Context) {
+    private val prefs = ctx.getSharedPreferences("library", 0)
+    private val gson = Gson()
+    private val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun key(id: String): SecretKey {
+        val alias = "pure.$id"
+        return keys.getKey(alias, null) as? SecretKey
+            ?: KeyGenerator.getInstance("AES", "AndroidKeyStore")
+                .apply {
+                    init(
+                        KeyGenParameterSpec.Builder(
+                                alias,
+                                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                            )
+                            .setBlockModes("GCM")
+                            .setEncryptionPaddings("NoPadding")
+                            .build()
+                    )
+                }
+                .generateKey()
+    }
+
+    fun save(s: SourceInstance) {
+        if (s.kind == Kind.LINK) return
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, key(s.id))
+        val data = c.iv + c.doFinal(gson.toJson(s).toByteArray())
+        prefs.edit().putString("server." + s.id, Base64.getEncoder().encodeToString(data)).apply()
+    }
+
+    fun remove(id: String) {
+        prefs.edit().remove("server." + id).remove("history." + id).apply()
+        keys.deleteEntry("pure.$id")
+    }
+
+    fun sources() =
+        prefs.all.keys
+            .filter { it.startsWith("server.") }
+            .mapNotNull { k ->
+                runCatching {
+                        val b = Base64.getDecoder().decode(get(k))
+                        val c = Cipher.getInstance("AES/GCM/NoPadding")
+                        c.init(
+                            Cipher.DECRYPT_MODE,
+                            key(k.substringAfter('.')),
+                            GCMParameterSpec(128, b, 0, 12),
+                        )
+                        gson.fromJson(
+                            String(c.doFinal(b, 12, b.size - 12)),
+                            SourceInstance::class.java,
+                        )
+                    }
+                    .getOrNull()
+            }
+
+    fun get(k: String) = prefs.getString(k, "").orEmpty()
+
+    fun set(k: String, v: String) = prefs.edit().putString(k, v).apply()
+
+    fun readGlobalCinemaPrefs(): GlobalCinemaPrefs? {
+        val raw = get("global.cinema.prefs")
+        if (raw.isBlank()) return null
+        val sanitized = parseGlobalCinemaPrefsJson(raw, gson) ?: return null
+        val cleanJson = gson.toJson(sanitized)
+        // Strip legacy Tier 1 keys (colorMap/autoCrop/mvcAutoCrop/stereoDisparity/etc.) on first read
+        if (cleanJson != raw) {
+            set("global.cinema.prefs", cleanJson)
+        }
+        return sanitized
+    }
+
+    fun writeGlobalCinemaPrefs(g: GlobalCinemaPrefs) {
+        set("global.cinema.prefs", gson.toJson(sanitizeGlobalCinemaPrefs(g)))
+    }
+
+    fun read(t: PlaybackTarget): Prefs {
+        val isBili = t.source.kind == Kind.BILI
+        val isMvc3d = t.title?.stereo == true
+        val detected =
+            detectStereoOnOpen(
+                isMvc3d = isMvc3d,
+                name = t.item.name,
+                url = t.url,
+                tags = t.item.tags,
+            )
+        // Tier 2: load strictly per-video pos/audio/text; ignore any legacy Tier 1/Tier 3 fields in t.key JSON
+        val savedVideo =
+            temporary[t.key]
+                ?: get(t.key).takeIf { it.isNotBlank() }?.let { raw ->
+                    runCatching { gson.fromJson(raw, PersistedVideoPrefs::class.java) }.getOrNull()
+                }
+        val global = readGlobalCinemaPrefs()
+        return resolveOpenedVideoPrefs(
+            savedVideo = savedVideo,
+            global = global,
+            isBili = isBili,
+            defaultPos = t.item.progress,
+            detectedStereo = detected,
+        )
+    }
+
+    private val temporary = mutableMapOf<String, PersistedVideoPrefs>()
+
+    fun history(s: SourceInstance): List<History> {
+        val data = get("history." + s.id)
+        if (data.isBlank()) return emptyList()
+        return runCatching {
+                val b = Base64.getDecoder().decode(data)
+                val c = Cipher.getInstance("AES/GCM/NoPadding")
+                c.init(Cipher.DECRYPT_MODE, key(s.id), GCMParameterSpec(128, b, 0, 12))
+                gson
+                    .fromJson(String(c.doFinal(b, 12, b.size - 12)), Array<History>::class.java)
+                    .toList()
+            }
+            .getOrDefault(emptyList())
+    }
+
+    fun write(t: PlaybackTarget, p: Prefs, parent: String) {
+        // Tier 2: persist strictly per-video pos, audio, and text (zero Tier 1 session overrides on disk)
+        val persisted = extractPersistedVideoPrefs(sanitizePrefsForPersistence(p))
+        val s = t.source
+        if (s.kind == Kind.LINK) {
+            temporary[t.key] = persisted
+            return
+        }
+        set(t.key, gson.toJson(persisted))
+        val e = t.item
+        if (s.kind == Kind.DAV && ("?" in e.id || "?" in parent)) return
+        val row =
+            History(e.id, e.version, e.aid, e.name, parent, t.key, p.pos, t.title?.id.orEmpty())
+        val rows = (listOf(row) + history(s)).distinctBy { it.key }.take(60)
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, key(s.id))
+        set(
+            "history." + s.id,
+            Base64.getEncoder().encodeToString(c.iv + c.doFinal(gson.toJson(rows).toByteArray())),
+        )
+    }
+}

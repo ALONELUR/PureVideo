@@ -1,0 +1,61 @@
+# Gradle / Android / Native builds
+.gradle/
+.kotlin/
+build/
+**/build/
+**/.cxx/
+.externalNativeBuild/
+local.properties
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+
+# Signing keys & local secrets
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+signing.properties
+.pico-env.json
+.env
+.env.*
+
+# Local evidence, preview captures & agent skills
+evidence/
+website/preview/
+.agents/
+*.packets
+
+# Website dependencies & build output
+website/node_modules/
+website/dist/
+website/.rsbuild/
+npm-debug.log*
+
+# Promo studio raw assets, virtualenv & generated media
+website/promo-studio/inputs/
+website/promo-studio/.venv/
+website/promo-studio/screens/
+website/promo-studio/qa/
+website/promo-studio/ph/
+website/promo-studio/*.mp4
+website/promo-studio/*.wav
+website/promo-studio/*.webp
+website/promo-studio/ffmpeg2pass-*
+website/promo-studio/__pycache__/
+
+# IDEs & OS temporary files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+._*
+Thumbs.db
+*.swp
+*.swo
+*~

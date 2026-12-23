@@ -1,0 +1,151 @@
+# PureVideo 架构设计（`docs/ARCHITECTURE.md`）
+
+本文档记录 PureVideo **`v1.0.38` (`versionCode = 138`)** 的模块边界、源码职责、原生库清单、3 层设置持久化架构、离线缓存与前台通知体系、双窗口尺寸收敛持久化与双引擎数据流。
+
+---
+
+## 1. 系统分层与数据流
+
+```text
++---------------------------------------------------------------------------------+
+|  媒体源层 (core/source/)                                                        |
+|  Emby.kt (Emby/Jellyfin) · Bili.kt (B站 VIP/弹幕/评论) · Smb.kt (SMB 3.1.1 池)   |
+|  Files.kt (WebDAV/SAF) · Http.kt (OkHttp 安全跨源 302 + 96 MiB 图床缓存)         |
++----------------------------------------+----------------------------------------+
+                                         | Entry / PlaybackTarget / Dan / Comments
+                                         v
++---------------------------------------------------------------------------------+
+|  核心模型与状态层 (core/model/ · core/storage/ · ui/Library.kt)                 |
+|  Models.kt (3层设置模型) · Vault.kt (AES-GCM 加密凭据 & 分层持久化)             |
+|  Library.kt (导航栈 Frame · 双窗口尺寸 · 预热 MVC 句柄生命周期)                  |
++----------------------------------------+----------------------------------------+
+                                         |
+          +------------------------------+------------------------------+
+          | 浏览 / 详情 / 弹窗 (ui/)                                    | 空间影院播放 (ui/)
+          v                                                             v
++---------------------------------------+     +-----------------------------------+
+|  Browse.kt (顶栏/Hero轮播/详情/片库)  |     |  Cinema.kt (总控/字幕/音量同步)    |
+|  FileBrowser.kt (列表网格/下拉刷新)    |     |  Controls.kt (底控/互斥浮层/右抽屉)|
+|  Dialogs.kt (来源/设置/搜索历史)      |     |  SeriesWing.kt (追剧多季左翼)      |
+|  Design.kt · Icons.kt · CinemaBadges  |     |  BiliWings.kt (B站弹幕左翼/评论右) |
++---------------------------------------+     |  SpatialTimeline.kt · OverlayLayout|
+                                              +-----------------+-----------------+
+                                                                |
+                       +----------------------------------------+------------------------------------+
+                       | 2D / HDR / DV / 非 MVC 3D / 2D BD ISO                                       | 3D 蓝光 MVC ISO
+                       v                                                                             v
++--------------------------------------------------------+     +----------------------------------------------------+
+|  Media3 1.6.1 播放引擎 (player/)                       |     |  3D MVC 原盘引擎 (PureMvc.aar + player/)            |
+|  Media.kt · ScreenRenderers.java · VideoColorPolicy.kt |     |  MvcPipeline.kt · MvcSource.kt · Disc.kt            |
+|  Eyes.kt (RGBA16F SCRGB_LINEAR / DV_RGBA16F / BT.2390) |     |  AuthReader.java (HTTP Range) · SmbDataSource.kt    |
+|  AssSubtitleEngine.kt · MkvFontScanner.kt · PgsCueCache|     |  TrueHd.kt (DtsHdFramer) · libpuremvc + edge264mvc  |
++---------------------------+----------------------------+     +-------------------------+--------------------------+
+                            |                                                            |
+                            +-----------------------------+------------------------------+
+                                                          v
++---------------------------------------------------------------------------------------------------+
+|  空间渲染与光学层 (ui/Screen.kt · ui/Ambient.kt · ui/VignetteOverlay.kt · Main.kt)                |
+|  videoEntity (createVideoPanel · 零拷贝 P010 或 RGBA16F/GLES3 · depthWrite=false 分层)             |
+|  vignetteEntity (纯黑影院零拷贝前遮罩) · 屏后 Augment (圆角 SDF PhotonGlowBitmapRenderer)           |
+|  CinemaEnvironmentStage (单 Stage 双球面：12.0m -Z→+Z 定向幕布球 + 12.2m 不透明 #000000 封口球)    |
++---------------------------------------------------------------------------------------------------+
+```
+
+---
+
+## 2. 源码目录与模块归属（`v1.0.38`）
+
+| 分层 | 文件路径（均位于 `app/src/main/` 下） | 核心职责 |
+| --- | --- | --- |
+| **平台入口** | `java/dev/njzy/purevideo/platform/SpatialApplication.kt` | PICO Spatial SDK 应用初始化 |
+| | `platform/LaunchActivity.kt` | 空间窗口主 Activity（`MAIN/LAUNCHER`, `singleTop`），设置 `COLOR_MODE_HDR` / `WIDE_COLOR_GAMUT`、保留 `configChanges`，并处理通知栏深链 Intent（`onCreate`/`onNewIntent`）直达「离线缓存」 |
+| | `Main.kt` | 根 `SpaceScene`、`WindowContainer` 静态约束与单 Stage `CinemaEnvironmentStage` 注册 |
+| **模型与存储** | `core/model/Models.kt` | `SourceInstance`、`Kind`、`Entry`、`VersionSpec`、`PlaybackTarget`、`Prefs`、`PersistedVideoPrefs`、`GlobalCinemaPrefs`、`FileViewMode`、`CinemaSceneSpec` |
+| | `core/storage/Vault.kt` | Android Keystore AES-GCM 加密凭据/Cookie 存储、3 层设置持久化、搜索历史、双窗口尺寸与播放历史 |
+| **离线缓存层** | `core/offline/OfflineModels.kt` | `OfflineTask`、`OfflineStatus`、`LocalSubtitleRecord` 与临时文件+原子替换的 `OfflineIndexStore`（零凭据落盘） |
+| | `core/offline/OfflinePolicy.kt` | 纯 JVM 策略引擎：2 GiB 安全空间门禁、HTTP Range 206/200/401-403-410/416 决策、EMA 测速与通知文案/节流、本地缓存优先命中与深链路由解析 |
+| | `core/offline/OfflineDownloadManager.kt` | 单任务串行断点续传下载器（HTTP Range + 302 刷新 + SMB 分块）、海报与同源外挂字幕同步缓存、本地 `file://` 播放目标构建与深链事件流 |
+| | `core/offline/OfflineDownloadService.kt` | Android 15 `dataSync` 合规前台服务：`purevideo_offline_downloads` 实时进度/网速/暂停继续取消通知、`purevideo_offline_done` 完成通知与 `PendingIntent` 深链 |
+| **媒体源层** | `core/source/Http.kt` | 共享 `OkHttpClient`（安全跨源 302 鉴权剥离）、96 MiB 并发图床缓存 `artClient`、Emby/Jellyfin `MediaBrowser` 鉴权头 |
+| | `core/source/Emby.kt` | Emby 4.x & Jellyfin REST 客户端：多库筛选、Hero 策展 `selectHomeHeroEntries`、ClearLogo、ThemeMedia（`EnableThemeSongs/Videos` + 伪 `theme.strm` 提取隐藏）、合并动画库封面回退（`resolveEmbySeriesFallbackArtwork`）、多版本结构化解析、演职员与相似推荐、片头片尾章节标记、外挂字幕、302 刷新与进度回写 |
+| | `core/source/Bili.kt` | 哔哩哔哩大会员 QR 登录、WBI 签名、推荐/热门/分区/动态/历史/收藏/稍后再看/搜索、DASH/MP4 多画质与音轨协商、XML/Protobuf 弹幕、原生评论与二级楼中楼、云端心跳同步 |
+| | `core/source/Smb.kt` | SMB v2/v3 URL 解析与路径拼接、引用计数 20s 保活 `SmbSessionPool`、目录浏览与 NAS 杂项过滤 |
+| | `core/source/Files.kt` | WebDAV（`PROPFIND`、Basic/Digest、302 跳转、同目录外挂字幕配对）与 Android SAF 本机目录浏览 |
+| **播放引擎层** | `player/Media.kt` | Media3 `1.6.1` `ExoPlayer` 封装、轨道选择、B 站 2 MiB 分片 `BiliChunkedDataSource`、同目录外挂字幕主轨识别、`AssCapturingExtractorsFactory` 与实时网速监听 |
+| | `player/ScreenRenderers.java` | 自定义 `DefaultRenderersFactory`：FFmpeg 音频扩展优先、PICO 空间音频主线程安全绑定、DV Profile 8.1 解码器排序与 HEVC 回退、H.264/HEVC SEI 3D 自动探测 |
+| | `player/VideoColorPolicy.kt` | Frame-0 + SPS VUI 双通道 HDR/DV/HDR Vivid 识别、`ColorMappingMode`、零拷贝/前遮罩/`DV_RGBA16F + SCRGB_LINEAR` 判定、`computeVideoTrimMarginRect`、`planSpatialAudio`、分辨率单一真相来源（`VideoResolutionTracker` / `formatVideoResolutionBadge` / `formatVideoSourceInfo`） |
+| | `player/Eyes.kt` | GLES 3.0/2.0 离屏视频处理器：`RGBA16F + SCRGB_LINEAR`（含非 BT.2020 原色兜底与 DV `BT.2020 + POWER 2.16` 线性化）、`DV_RGBA16F`、`BT.2390-10` MaxRGB、`HW_SDR_LIFT`、Perlin C2 羽化、`36×144` 采样 FBO、`BlackBarStabilizer` 单调时钟四边黑边防抖锁死 |
+| | `player/HeadsetPresenceMonitor.kt` | 摘下头显自动暂停检测引擎：仅认 `Sensor.TYPE_PROXIMITY`（`450 ms` 防抖）+ `ACTION_SCREEN_OFF`，`ON_STOP` 仅存进度不误停透视多窗口 |
+| | `player/Disc.kt` | `libpure.so` JNI 封装、蓝光原盘标题扫描、`resolveDisc` 3D MVC 预热注册与 2D M2TS 流式读取 |
+| | `player/MvcPipeline.kt` | `PureMvc.aar` 播放会话生命周期、`PrewarmedMvcRegistry` 零拷贝移交、`MvcSurfaceSwapController` 0ms 热切、`DtsHdFramer` 音频管线、PGS 字幕与 `24×14` 色场回传 |
+| | `player/MvcSource.kt` | `AuthReaderMvcBlockSource`（HTTP Range）与 `SafMvcBlockSource`（本机 SAF）块源桥接 |
+| | `player/SmbDataSource.kt` | 有序 4 路并行 SMB 3.1.1 `DataSource` + 32 MiB LRU 4 线程无锁 `SmbMvcBlockSource` |
+| | `player/AssSubtitleEngine.kt` | `libpureass.so` JNI 封装、外挂与 MKV 内嵌 `S_TEXT/ASS` 实时位图渲染器 |
+| | `player/MkvFontScanner.kt` | MKV/EBML 内嵌 `.ttf/.otf/.ttc` 字体异步扫描提取（供 `libass` 排版） |
+| | `player/SubtitleCharset.kt` | UTF-8/UTF-16/GB18030/GBK/Big5/Shift_JIS/EUC-KR 自动检测与无损转 UTF-8 |
+| | `player/PgsCueCache.kt` | Media3 PGS 图形字幕区间缓存（Seek 落入已见区间时瞬时恢复显示） |
+| | `player/SeiStereoParser.kt` | H.264/HEVC SEI `payloadType=45` Frame Packing 3D 布局与眼序解析 |
+| | `player/TrueHd.kt` | `DtsHdFramer`（BDAV `0x85` Core + XLL 访问单元拼帧）与音频包辅助 |
+| | `player/PlaybackResilience.kt` | 双管线统一 `PlaybackRetryController`（3 次指数退避 `800 → 1600 → 3000 ms`）与 `formatSpeed` |
+| | `probe/AuthReader.java` | 64-bit HTTP Range 读取器：32 MiB LRU、302 直链缓存、12 MiB 异步预读、`256 KiB` 紧凑随机探测与 20×50ms 滑动网速环 |
+| | `androidx/media3/decoder/ffmpeg/FfmpegPcmBridge.java` | 暴露 Media3 FFmpeg 软件解码器给 3D MVC 音频管线 |
+| **空间 UI 层** | `ui/Design.kt` | 单层真烟熏光学玻璃规范（`PVColors`、`frostedGlassIsland`、`obsidianWindow`、`obsidianAugment`）、`ObsidianSheet`、`ObsidianSegmentedControl`、`SpatialEyeSliderRail` |
+| | `ui/Icons.kt` | 全套手绘空间矢量图标（`PVIcons`）：Emby/Jellyfin/B 站/WebDAV 单色品牌标、官方比例双 D 标、动态 3 态空间场景图标 |
+| | `ui/CinemaBadges.kt` | 统一 `18 dp` 银白电影微章（`CinemaResolutionBadge`/`CinemaHdrBadge`/`CinemaAtmosBadge`/`Cinema3dBadge`/`FormatBadge`）与启播右上角 `CinemaActivationToast` |
+| | `ui/Library.kt` | 应用主状态机：媒体源切换、导航栈（`Frame`）、搜索历史、双窗口尺寸持久化、视频几何比例同步、预热句柄清理 |
+| | `ui/Browse.kt` | `HomePage()`、`48 dp` 三段悬浮顶栏（含超 5 库「更多 ⌄」收纳）、Android 16 `ImageDecoder` 图床解码、首页 Hero 5 片轮播与氛围漫染、电影/剧集详情页、`NonUniformResizable → resize → converge → UniformResizable` 窗口编排与 `CaptionBarType` 同步 |
+| | `ui/FileBrowser.kt` | SMB/WebDAV/SAF 文件名智能清洗（`formatDisplayFileName`）、列表/网格双视图切换、行尾/底部离线图标、`SpatialPullToRefreshBox` 与自动分页守卫 |
+| | `ui/OfflineScreen.kt` | 内置零网络「离线缓存」页面（存储概览、下载任务实时进度/网速、已缓存影片本地海报/播放/删除）、剧集季缓存烟熏浮层与暗玻璃状态下载钮 |
+| | `ui/Dialogs.kt` | 来源切换与添加表单（含 B 站 QR 登录）、应用设置（`620 dp` 限高 + 窗口预设）、带历史的搜索弹窗与播放记录 |
+| | `ui/Cinema.kt` | 播放器总容器：Media3 / 3D MVC 分发、首帧激活微标、字幕/ASS/PGS/弹幕锁 `fittedRect`、片头片尾跳过、系统 `STREAM_MUSIC` 音量双向同步 |
+| | `ui/Controls.kt` | `+7°` 前倾对称底控胶囊、音量/倍速/空间场景互斥浮层、2D/3D 严格隔离的右翼设置抽屉 |
+| | `ui/SeriesWing.kt` | Emby/Jellyfin 追剧左侧 `+26°`（`304 dp`）多季选集浮窗与自动连播开关 |
+| | `ui/BiliWings.kt` | B 站左翼 `+28°` Photon 气泡弹幕流（12s 同义折叠 `×N`、点击空降）与右翼 `-20°` 原生评论区 |
+| | `ui/SpatialTimeline.kt` | `44 dp` 宽容眼控进度条、松手防抖与按需挂载悬浮时间预览 |
+| | `ui/OverlayLayout.kt` | 纯 JVM 几何布局计算：`computeFittedVideoRect`、`computePlayerAugmentOffsets`（`bottomBarOffsetY = -vertInset + 14f`）、`computeTargetPlayerWindowSize`、`resolveWindowResizePlan`、`resolvePlayerCaptionBarVisible`、`computePgsCueRect`、片头片尾区间判定 |
+| | `ui/Screen.kt` | `SpatialView` 3D 银幕宿主：`videoEntity`、`vignetteEntity`、屏后无裁切柔光 `Augment`、碰撞盒眼控点击与 `depthWrite = false` 渲染分层 |
+| | `ui/Ambient.kt` | `24×14` 色场提取与 24 Hz 平滑、圆角 SDF `PhotonGlowBitmapRenderer`、`PhotonGlowRenderGate`、单 Stage 双球面 `CinemaEnvironmentStage`（程序化 `-Z→+Z` 极轴球 + `PICO_BITMAP_TEXTURE_V_FLIPPED` 定向幕布）与 `CinemaEnvironmentStageController` |
+| | `ui/VignetteOverlay.kt` | 纯黑影院零拷贝 `P010` 前遮罩像素生成器（C2 五次 SDF + 双坐标蓝噪声三角抖动） |
+| **原生与预编译** | `cpp/titles.c` · `cpp/pure_ass_jni.c` | CMake 构建的 `libpure.so` 与 `libpureass.so`（`-Wl,-z,max-page-size=16384`） |
+| | `app/libs/PureMvc.aar` | 源自 `SpaceMvcEngine` 的 3D MVC 原生 AAR（权威 16 KiB `libpuremvc.so` + `libedge264mvc.so`） |
+| | `app/libs/SpaceIsoProbe.aar` | FFmpeg JNI 音频解码库（`libffmpegJNI.so`）与辅助原生库（`libdiscprobe.so`） |
+| **图标资源** | `app/src/main/res/mipmap-{mdpi..xxxhdpi}/ic_spatial_launcher.png` · `res/drawable/icon_3d_*` | 3 层 3D 空间图标与 5 档全密度启动器图标（覆盖 B3110 原生 `320 dpi`） |
+| **自动化测试** | `app/src/test/java/dev/njzy/purevideo/CoreTest.kt` | **92 项 JVM 单元测试**，覆盖 3 层持久化、离线缓存策略、摘下头显自动暂停防抖、CaptionBar 与窗口收敛计划、定向幕布球体几何与纹理、Emby 主题曲/伪 `theme.strm`/合并季封面、HDR/DV `BT.2020 + gamma 2.16` `SCRGB_LINEAR` 与非 BT.2020 兜底、2D 自动去黑边防抖锁死、分辨率单一真相来源与宽幅分档、3D 预热与热切、SMB/ASS/PGS 与 Hero/顶栏逻辑 |
+
+---
+
+## 3. 原生动态库清单（`arm64-v8a`，共 7 个）
+
+Release APK 中全部 7 个原生 `.so` 均强制通过 `llvm-readelf -l` 校验，所有 `PT_LOAD` 段对齐严格为 `0x4000`（16 KiB）：
+
+1. `libpuremvc.so` — 来自 `PureMvc.aar`（`SpaceMvcEngine` 3D MVC 解复用、多线程调度与 GLES 3.0 渲染）
+2. `libedge264mvc.so` — 来自 `PureMvc.aar`（`app/build.gradle.kts` 将 `PureMvc.aar` 置顶并配置 `pickFirsts` 锁定 16 KiB 权威版本）
+3. `libpureass.so` — CMake 静态链接自编译 `libass 0.17.3 + harfbuzz 10.1.0 + fribidi 10.16 + freetype 2.13.3`
+4. `libpure.so` — CMake 静态链接 `libbluray.a + libudfread.a`（蓝光原盘扫描）
+5. `libffmpegJNI.so` — 来自 `SpaceIsoProbe.aar`（Media3 FFmpeg 多声道音频解码）
+6. `libdiscprobe.so` — 来自 `SpaceIsoProbe.aar`
+7. `libandroidx.graphics.path.so` — 来自 AndroidX Graphics Path
+
+---
+
+## 4. 3 层设置持久化架构（`Models.kt` / `Vault.kt`）
+
+为彻底消除跨片状态污染与旧配置迁移负担，`v1.0.27+` 将全部播放器设置严格划分为三层边界：
+
+| 层级 | 范围与存储载体 | 字段清单 | 生命周期规则 |
+| --- | --- | --- | --- |
+| **Tier 1 · 会话态** | 仅内存（**永不落盘**） | `colorMap`（恒重置 `2 / PASSTHROUGH`）、`autoCrop`（2D 恒 `1 / 关闭`）、`mvcAutoCrop`（3D MVC 恒 `0 / 开启`）、`aspect`（`0 / 原始`）、`mode` & `swap`（每次由 `detectStereoOnOpen` 自动识别）、`stereoDisparity`（`0f`）、`delay`（`0f`）、`playSpeed`（`1.0f`，仅追剧连播/切集通过内存 `carrySpeed` 继承）、`native`（恒 `false`） | 每次打开新视频自动重置或自动识别；读取旧版 JSON 时自动忽略并剔除历史残留键 |
+| **Tier 2 · 单片态** | `PersistedVideoPrefs`（按 `t.key` 独立存储） | 仅 `pos`（断点进度）、`audio`（已选音轨）、`text`（已选字幕轨） | 严格单片隔离，零跨片泄漏 |
+| **Tier 3 · 全局态** | `GlobalCinemaPrefs` + 窗口尺寸键 | **窗口尺寸**：`browse_w`/`browse_h`、`screen`（播放器宽度）；**空间氛围与银幕外观**：`pureBlack`、`pureBlackHideHands`、`envDim`、`envTint`、`feather`、`glowEnabled`、`glow`、`corner`；**音频与播放体验**：`spatial`、`autoPlayNext`、`autoPauseOnDoff`（默认 `true`，经 `parseGlobalCinemaPrefsJson()` 兼容旧版 JSON）；**字幕外观**：`size`/`color`/`outline`/`bg`/`height`/`dim`/`depth`/`opacity`/`assRichRender`；**B 站弹幕偏好**：`dmMode`/`dmScale`/`dmAlpha`/`speed`/`dmDim`/`biliArea`/`biliDm`；**文件浏览视图**：`fileViewMode` | 跨视频、跨冷启动持久保留；`biliDm` 仅作用于 B 站，非 B 站源恒定关闭弹幕且不覆写 B 站偏好 |
+
+- **加密凭据存储**：Emby/Jellyfin Token、SMB 账号密码、WebDAV 凭据、B 站 Cookie 均经 Android Keystore AES-GCM 加密写入 `Vault.kt`，执行 `adb shell pm clear dev.njzy.purevideo` 后 100% 清除。
+
+---
+
+## 5. 双窗口尺寸持久化与静态约束（`Main.kt` / `Library.kt` / `Browse.kt`）
+
+- **浏览窗口（`browse_w` / `browse_h`）**：支持设置页三档预设（`紧凑 1120` / `标准 1280` / `宽幅 1536`）与空间自由角拖（`320 ms` 防抖持久化，安全钳位 `860..2700 × 520..1800 dp`），冷启动与退出播放页均精准还原。
+- **影院窗口（`screen`）与比例收敛顺序**：持久化宽度并结合当前生效画面比例（含自动裁切后的 `2.40:1` / `4:3` / `9:16`）由 `computeTargetPlayerWindowSize()` 计算目标高度；窗口切换或比例变化时严格遵循 **`NonUniformResizable` → `resizeCurrentWindowContainer` → 收敛校验（`<= 16 dp`）→ `UniformResizable`**，并同步驱动系统底部 `CaptionBarType`（`Default` / `AutomaticHide`）随控制条显隐联动，确保底控栏、双翼与 PICO 系统图标紧贴画幅边缘。
+- **两条平台硬约束**：
+  1. **严禁**在切换 `isPlayer` 时动态修改 `Modifier.windowConstraints` 上下限（PICO `WorldSpace` 会在 ~140 ms 后异步派发 `BOUNDARY_CHANGED` 覆写刚设置的窗口尺寸）；
+  2. `LaunchActivity` 必须保留完整 `android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|..."`，防止横竖屏比例拖拽触发 Activity 销毁重建。

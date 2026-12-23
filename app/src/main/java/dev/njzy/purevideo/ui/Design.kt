@@ -1,0 +1,1207 @@
+package dev.njzy.purevideo.ui
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween as composeTween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.design.Switch
+import com.pico.spatial.ui.design.SwitchDefaults
+import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.design.windows.BasicSheet
+import com.pico.spatial.ui.foundation.hover.SpatialHoverEffectGroup
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffectGroup
+import com.pico.spatial.ui.foundation.hover.tween
+import com.pico.spatial.ui.foundation.material.backgroundMaterial
+import com.pico.spatial.ui.platform.Material
+import com.pico.spatial.ui.platform.MaterialHighlight
+
+val icons = Icons.Rounded
+
+object PVColors {
+    // True Translucent Neutral Smoked Optical Glass (#030305 / #020204):
+    // Pure neutral obsidian tint (zero slate-blue cast) calibrated for PICO OS 6's bright
+    // Material.Regular hardware blur so ~26–41% of warm living-room light softly refracts
+    // through without turning milky cement-grey, keeping white typography & ice-blue accents crisp.
+    val windowBackdropTop = Color(0xAE030305)
+    val windowBackdropMid = Color(0xB5020204)
+    val windowBackdropBottom = Color(0xBC020203)
+    val playerBackdrop = Color(0xFF050507)
+
+    val windowGradient =
+        Brush.verticalGradient(listOf(windowBackdropTop, windowBackdropMid, windowBackdropBottom))
+
+    // Floating capsules, bottom playback bar & right wing over native Augment material (~29-34% pass-through)
+    val obsidianGlassGradient =
+        Brush.verticalGradient(listOf(Color(0xA6030305), Color(0xB4020204)))
+
+    // Independent TopNavBar frosted islands over Modifier.backgroundMaterial(Material.Regular)
+    val navIslandGradient =
+        Brush.verticalGradient(listOf(Color(0xAD030305), Color(0xBA020204)))
+
+    val obsidianOrbGradient =
+        Brush.verticalGradient(listOf(Color(0xAD030305), Color(0xBA020204)))
+
+    // Extra-airy Photon spatial glass for left danmaku bubble stream (~36-42% pass-through)
+    val danmakuWingGradient =
+        Brush.verticalGradient(listOf(Color(0x94030305), Color(0xA4020204)))
+
+    // Modal forms & sheets: crisp legibility while preserving soft warm glass translucency
+    val obsidianSheetGradient =
+        Brush.verticalGradient(listOf(Color(0xC6030305), Color(0xD2020204)))
+
+    // Buffering & skip HUD over raw video or browse surface (no double backgroundMaterial)
+    val hudCapsuleGradient =
+        Brush.verticalGradient(listOf(Color(0xBE050507), Color(0xCC030305)))
+
+    val glassElevated = Color(0xAD030305)
+    val surfaceSubtle = Color.White.copy(alpha = 0.08f)
+    val surfaceSelected = Color.White.copy(alpha = 0.16f)
+
+    val pillDefault = Color.White.copy(alpha = 0.11f)
+    val pillSelected = Color.White.copy(alpha = 0.19f)
+    val pillPrimaryBg = Color(0xF5F6F7FA)
+    val pillPrimaryFg = Color(0xFF09090B)
+
+    val borderHairline = Color.White.copy(alpha = 0.11f)
+    val borderMedium = Color.White.copy(alpha = 0.19f)
+    val divider = Color.White.copy(alpha = 0.11f)
+
+    val textPrimary = Color.White.copy(alpha = 0.96f)
+    val textSecondary = Color.White.copy(alpha = 0.72f)
+    val textTertiary = Color.White.copy(alpha = 0.54f)
+    val textMuted = Color.White.copy(alpha = 0.40f)
+
+    val accent = Color(0xFF7AD2FF)
+    val accentSoft = Color(0x267AD2FF)
+    val gold = Color(0xFFF2C977)
+
+    // Ultra-fine top-lit optical glass refraction rim (0.75.dp): white 28% -> 11% -> 5%
+    val specularRim =
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.28f),
+            0.35f to Color.White.copy(alpha = 0.11f),
+            1f to Color.White.copy(alpha = 0.05f),
+        )
+
+    // Luminous crystal active-tab gradient & rim for TopNavBar
+    val navTabActiveBg =
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.23f),
+            1f to Color.White.copy(alpha = 0.13f),
+        )
+
+    val navTabActiveRim =
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.36f),
+            1f to Color.White.copy(alpha = 0.14f),
+        )
+
+    val cardRim =
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.18f),
+            1f to Color.White.copy(alpha = 0.05f),
+        )
+
+    val artPlaceholder =
+        Brush.linearGradient(listOf(Color(0xFF141519), Color(0xFF0B0C0F)))
+}
+
+fun Modifier.round(r: Int = 24): Modifier = clip(RoundedCornerShape(r.dp))
+
+/** Clickable modifier WITHOUT default harsh white spatialHoverEffect (paired with CustomHover + Group). */
+@Composable
+fun Modifier.silentClick(label: String? = null, on: () -> Unit): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    return this.let { m -> if (label != null) m.semantics { contentDescription = label } else m }
+        .clickable(interactionSource = interaction, indication = null, onClick = on)
+}
+
+/**
+ * Pure monochrome optical white spinner shared across buffering orb, modal connection states,
+ * comment/danmaku loaders, and pagination footers.
+ */
+@Composable
+fun CometSpinner(
+    size: Dp = 26.dp,
+    modifier: Modifier = Modifier,
+    strokeWidth: Dp = (size.value * 0.092f).coerceIn(1.8f, 2.6f).dp,
+) {
+    val transition = rememberInfiniteTransition(label = "cometSpinner")
+    val angle by
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec =
+                infiniteRepeatable(
+                    animation = composeTween(durationMillis = 920, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+            label = "cometAngle",
+        )
+    Canvas(modifier.size(size)) {
+        val strokePx = strokeWidth.toPx()
+        drawCircle(
+            color = Color.White.copy(alpha = 0.14f),
+            style = Stroke(width = strokePx),
+        )
+        rotate(degrees = angle) {
+            drawArc(
+                brush =
+                    Brush.sweepGradient(
+                        0.00f to Color.White.copy(alpha = 0f),
+                        0.20f to Color.White.copy(alpha = 0f),
+                        0.62f to Color.White.copy(alpha = 0.35f),
+                        0.94f to Color.White.copy(alpha = 0.96f),
+                        1.00f to Color.White.copy(alpha = 0f),
+                    ),
+                startAngle = 60f,
+                sweepAngle = 285f,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+        }
+    }
+}
+
+/**
+ * Minimalist, strictly symmetric Apple/visionOS-grade spatial loading orb:
+ * - Top: perfect 56×56 circular smoked glass orb with centered 26dp pure white optical spinner
+ *   (`frosted = true` on playback screen for single-layer PICO OS 6 hardware frosted glass;
+ *   `frosted = false` on browse window to preserve the single-layer rule).
+ * - Bottom (optional): strictly centered single-line micro-pill shown ONLY for meaningful live data
+ *   (e.g. real download throughput `384 KB/s` or concise reconnect status `重连 1/3`).
+ */
+@Composable
+fun ObsidianBufferingCapsule(
+    label: String = "",
+    modifier: Modifier = Modifier,
+    frosted: Boolean = false,
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier.size(56.dp)
+                .let {
+                    if (frosted) it.frostedGlassIsland(CircleShape, PVColors.navIslandGradient)
+                    else it.obsidianGlass(CircleShape, PVColors.hudCapsuleGradient)
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            CometSpinner(size = 26.dp, strokeWidth = 2.4.dp)
+        }
+        if (label.isNotBlank()) {
+            Box(
+                Modifier.clip(CircleShape)
+                    .background(Color(0x8A08090B))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 3.5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                PVText(
+                    text = label,
+                    style =
+                        PicoTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    color = Color.White.copy(alpha = 0.90f),
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+/** Floating skip indicator capsule (`+10s` / `-10s`) with optional single-layer frosted glass. */
+@Composable
+fun ObsidianSkipCapsule(
+    text: String,
+    modifier: Modifier = Modifier,
+    frosted: Boolean = false,
+) {
+    Box(
+        modifier
+            .let {
+                if (frosted) it.frostedGlassIsland(CircleShape, PVColors.navIslandGradient)
+                else it.obsidianGlass(CircleShape, PVColors.hudCapsuleGradient)
+            }
+            .padding(horizontal = 26.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        PVText(
+            text,
+            style =
+                PicoTheme.typography.headlineLarge.copy(
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum",
+                ),
+        )
+    }
+}
+
+/** Refined CustomHover text tab for player settings drawer (zero harsh white highlight block). */
+@Composable
+fun ObsidianDrawerTab(
+    label: String,
+    selected: Boolean,
+    horizontalPad: Dp = 9.dp,
+    fontSizeSp: Float = 14f,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        Modifier.spatialHoverEffectGroup(group)
+            .silentClick(label, onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.11f))
+        )
+        Column(
+            Modifier.padding(horizontal = horizontalPad, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            PVText(
+                label,
+                modifier =
+                    Modifier.spatialHoverEffect {
+                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                            alpha(if (selected || it.isActive) 1f else 0.48f)
+                        }
+                    },
+                style =
+                    PicoTheme.typography.titleSmall.copy(
+                        fontSize = fontSizeSp.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                color = Color.White,
+            )
+            Box(
+                Modifier.width(18.dp)
+                    .height(2.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) Color.White.copy(alpha = 0.90f)
+                        else Color.Transparent
+                    )
+            )
+        }
+    }
+}
+
+/** Refined CustomHover capsule tab for TopNavBar & breadcrumbs (zero harsh white fog). */
+@Composable
+fun ObsidianNavTab(
+    label: String,
+    selected: Boolean,
+    fontSizeSp: Float = 14f,
+    horizontalPad: Dp = 16.dp,
+    height: Dp = 38.dp,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        Modifier.height(height)
+            .spatialHoverEffectGroup(group)
+            .silentClick(label, onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(CircleShape)
+                .let {
+                    if (selected)
+                        it.background(PVColors.navTabActiveBg)
+                            .border(BorderStroke(0.75.dp, PVColors.navTabActiveRim), CircleShape)
+                    else it.background(Color.Transparent)
+                }
+        )
+        if (!selected) {
+            Box(
+                Modifier.matchParentSize()
+                    .spatialHoverEffect {
+                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                            alpha(if (it.isActive) 1f else 0f)
+                        }
+                    }
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.11f))
+            )
+        }
+        PVText(
+            label,
+            modifier =
+                Modifier.padding(horizontal = horizontalPad)
+                    .spatialHoverEffect {
+                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                            alpha(if (selected || it.isActive) 0.98f else 0.74f)
+                        }
+                    },
+            style =
+                PicoTheme.typography.titleSmall.copy(
+                    fontSize = fontSizeSp.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+            color = Color.White,
+        )
+    }
+}
+
+fun Modifier.obsidianWindow(cornerRadius: Dp = 32.dp): Modifier {
+    val shape = RoundedCornerShape(cornerRadius)
+    return clip(shape)
+        .background(PVColors.windowGradient)
+        .border(BorderStroke(0.75.dp, PVColors.specularRim), shape)
+}
+
+fun Modifier.obsidianGlass(
+    shape: Shape = RoundedCornerShape(26.dp),
+    brush: Brush = PVColors.obsidianGlassGradient,
+): Modifier =
+    clip(shape)
+        .background(brush)
+        .border(BorderStroke(0.75.dp, PVColors.specularRim), shape)
+
+fun Modifier.obsidianAugment(
+    cornerRadius: Dp,
+    brush: Brush = PVColors.obsidianGlassGradient,
+): Modifier {
+    val shape = RoundedCornerShape(cornerRadius)
+    return clip(shape)
+        .background(brush)
+        .border(BorderStroke(0.75.dp, PVColors.specularRim), shape)
+}
+
+/**
+ * Independent floating hardware frosted-glass island — strictly for multi-island Augments
+ * with `enableMaterialBackground = false` so air gaps stay 100% transparent while each island
+ * renders true single-layer PICO OS 6 Gaussian blur.
+ */
+fun Modifier.frostedGlassIsland(
+    shape: Shape = CircleShape,
+    brush: Brush = PVColors.navIslandGradient,
+    style: Material = Material.Regular,
+    highlight: MaterialHighlight = MaterialHighlight.Automatic,
+): Modifier =
+    clip(shape)
+        .backgroundMaterial(enable = true, style = style, highlight = highlight)
+        .background(brush)
+        .border(BorderStroke(0.75.dp, PVColors.specularRim), shape)
+
+/** Unified Dark Obsidian Spatial Glass Modal Sheet built on PICO BasicSheet. */
+@Composable
+fun ObsidianSheet(
+    title: String,
+    onDismissRequest: () -> Unit,
+    width: Dp = 472.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    BasicSheet(onDismissRequest = onDismissRequest, cornerRadius = 28.dp) {
+        Column(
+            Modifier.width(width)
+                .obsidianAugment(28.dp, PVColors.obsidianSheetGradient)
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                PVText(
+                    title,
+                    style =
+                        PicoTheme.typography.headlineMedium.copy(
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.2).sp,
+                        ),
+                )
+                GlassIconButton(
+                    icon = Icons.Rounded.Close,
+                    label = "关闭",
+                    size = 32.dp,
+                    iconSize = 16.dp,
+                ) {
+                    onDismissRequest()
+                }
+            }
+            HairlineHorizontalDivider()
+            content()
+        }
+    }
+}
+
+@Composable
+fun PVText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = PicoTheme.typography.bodyLarge,
+    color: Color = PVColors.textPrimary,
+    maxLines: Int = 1,
+    textAlign: TextAlign = TextAlign.Unspecified,
+) {
+    Text(
+        text = text,
+        modifier = modifier,
+        color = color,
+        style = style,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = textAlign,
+    )
+}
+
+@Composable
+fun HeroTitleText(text: String, modifier: Modifier = Modifier, maxLines: Int = 2) {
+    Text(
+        text = text,
+        modifier = modifier,
+        color = PVColors.textPrimary,
+        style =
+            PicoTheme.typography.displaySmall.copy(
+                fontSize = 35.sp,
+                lineHeight = 43.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.6).sp,
+                shadow = Shadow(Color.Black.copy(alpha = 0.65f), Offset(0f, 3f), 14f),
+            ),
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+fun Glyph(
+    v: ImageVector,
+    label: String? = null,
+    color: Color = PVColors.textPrimary,
+    size: Dp = 20.dp,
+) {
+    Image(v, label, Modifier.size(size), colorFilter = ColorFilter.tint(color))
+}
+
+@Composable
+fun Pill(
+    name: String,
+    icon: ImageVector? = null,
+    trailing: ImageVector? = null,
+    white: Boolean = false,
+    selected: Boolean = false,
+    compact: Boolean = false,
+    m: Modifier = Modifier,
+    go: () -> Unit,
+) {
+    val fg = if (white) PVColors.pillPrimaryFg else PVColors.textPrimary
+    val bg =
+        when {
+            white -> PVColors.pillPrimaryBg
+            selected -> PVColors.pillSelected
+            else -> PVColors.pillDefault
+        }
+    val shape = CircleShape
+    val border =
+        when {
+            white -> BorderStroke(0.dp, Color.Transparent)
+            selected -> BorderStroke(0.75.dp, PVColors.borderMedium)
+            else -> BorderStroke(0.5.dp, PVColors.borderHairline)
+        }
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        m.height(if (compact) 38.dp else 44.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick(name.ifBlank { null }, go)
+            .spatialHoverEffect {
+                animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
+                    scale(if (it.isActive) (if (white) 1.035f else 1.02f) else 1f)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(shape)
+                .background(bg)
+                .let { if (!white) it.border(border, shape) else it }
+        )
+        if (!white) {
+            Box(
+                Modifier.matchParentSize()
+                    .spatialHoverEffect {
+                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                            alpha(if (it.isActive) 1f else 0f)
+                        }
+                    }
+                    .clip(shape)
+                    .background(Color.White.copy(alpha = 0.11f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.24f), shape)
+            )
+        }
+        Row(
+            Modifier.padding(horizontal = if (compact) 14.dp else 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            icon?.let { Glyph(it, color = fg, size = if (compact) 17.dp else 19.dp) }
+            if (name.isNotBlank()) {
+                PVText(
+                    name,
+                    style =
+                        if (compact) PicoTheme.typography.labelLarge.copy(fontSize = 13.5.sp)
+                        else
+                            PicoTheme.typography.titleSmall.copy(
+                                fontSize = 14.5.sp,
+                                fontWeight = if (white || selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                    color = fg,
+                )
+            }
+            trailing?.let { Glyph(it, color = fg.copy(alpha = 0.72f), size = 16.dp) }
+        }
+    }
+}
+
+@Composable
+fun GlassIconButton(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    iconSize: Dp = 19.dp,
+    primary: Boolean = false,
+    active: Boolean = false,
+    subtle: Boolean = false,
+    enabled: Boolean = true,
+    iconColor: Color? = null,
+    onClick: () -> Unit,
+) {
+    val bg =
+        when {
+            !enabled -> Color.Transparent
+            primary -> Color.White
+            active -> PVColors.surfaceSelected
+            subtle -> Color.Transparent
+            else -> PVColors.surfaceSubtle
+        }
+    val fg =
+        (iconColor
+            ?: when {
+                primary -> PVColors.pillPrimaryFg
+                active -> Color.White
+                subtle -> Color.White.copy(alpha = 0.84f)
+                else -> PVColors.textPrimary
+            })
+            .let { if (enabled) it else it.copy(alpha = 0.28f) }
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        modifier
+            .size(size)
+            .let { base ->
+                if (!enabled) base
+                else
+                    base.spatialHoverEffectGroup(group)
+                        .silentClick(label, onClick)
+                        .spatialHoverEffect {
+                            animation(tween(durationMillis = 145, easing = FastOutSlowInEasing)) {
+                                scale(if (it.isActive) (if (primary) 1.06f else 1.04f) else 1f)
+                            }
+                        }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(CircleShape)
+                .background(bg)
+                .let {
+                    if (!enabled) it
+                    else if (active) it.border(0.5.dp, PVColors.borderMedium, CircleShape)
+                    else if (!primary && !subtle) it.border(0.5.dp, PVColors.borderHairline, CircleShape)
+                    else it
+                }
+        )
+        if (!primary && enabled) {
+            Box(
+                Modifier.matchParentSize()
+                    .spatialHoverEffect {
+                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                            alpha(if (it.isActive) 1f else 0f)
+                        }
+                    }
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.13f))
+            )
+        }
+        Glyph(icon, label, fg, iconSize)
+    }
+}
+
+/** Editorial small-caps section title directly on obsidian glass — ZERO nested grey cards. */
+@Composable
+fun ObsidianSectionHeader(title: String, modifier: Modifier = Modifier) {
+    PVText(
+        title,
+        modifier = modifier.padding(top = 2.dp),
+        style =
+            PicoTheme.typography.labelMedium.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.5.sp,
+            ),
+        color = Color.White.copy(alpha = 0.48f),
+    )
+}
+
+/**
+ * VisionOS-grade single recessed segmented control track.
+ * Replaces clusters of disconnected floating grey pills with one crisp unified selector.
+ */
+@Composable
+fun ObsidianSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            val segShape = RoundedCornerShape(8.dp)
+            val group = remember { SpatialHoverEffectGroup.obtain() }
+            Box(
+                Modifier.weight(1f)
+                    .fillMaxHeight()
+                    .spatialHoverEffectGroup(group)
+                    .silentClick(label) { onSelect(idx) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.matchParentSize()
+                        .clip(segShape)
+                        .background(if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent)
+                        .let {
+                            if (selected)
+                                it.border(0.5.dp, Color.White.copy(alpha = 0.20f), segShape)
+                            else it
+                        }
+                )
+                if (!selected) {
+                    Box(
+                        Modifier.matchParentSize()
+                            .spatialHoverEffect {
+                                animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                                    alpha(if (it.isActive) 1f else 0f)
+                                }
+                            }
+                            .clip(segShape)
+                            .background(Color.White.copy(alpha = 0.10f))
+                    )
+                }
+                PVText(
+                    label,
+                    modifier =
+                        Modifier.padding(horizontal = 4.dp)
+                            .spatialHoverEffect {
+                                animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                                    alpha(if (selected || it.isActive) 1f else 0.62f)
+                                }
+                            },
+                    style =
+                        PicoTheme.typography.labelLarge.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+/** Frameless clean single-line selectable option row for tracks, titles, and chapters. */
+@Composable
+fun ObsidianOptionRow(
+    title: String,
+    selected: Boolean = false,
+    subtitle: String? = null,
+    leading: String? = null,
+    onClick: () -> Unit,
+) {
+    val rowShape = RoundedCornerShape(10.dp)
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        Modifier.fillMaxWidth()
+            .spatialHoverEffectGroup(group)
+            .silentClick(title, onClick)
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(rowShape)
+                .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                .let {
+                    if (selected) it.border(0.5.dp, Color.White.copy(alpha = 0.14f), rowShape)
+                    else it
+                }
+        )
+        if (!selected) {
+            Box(
+                Modifier.matchParentSize()
+                    .spatialHoverEffect {
+                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                            alpha(if (it.isActive) 1f else 0f)
+                        }
+                    }
+                    .clip(rowShape)
+                    .background(Color.White.copy(alpha = 0.10f))
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!leading.isNullOrBlank()) {
+                PVText(
+                    leading,
+                    style =
+                        PicoTheme.typography.labelMedium.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    color = if (selected) PVColors.accent else PVColors.textTertiary,
+                    modifier = Modifier.widthIn(min = 44.dp),
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                PVText(
+                    title,
+                    style =
+                        PicoTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                    color = if (selected) Color.White else PVColors.textPrimary.copy(alpha = 0.86f),
+                    maxLines = 2,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    PVText(
+                        subtitle,
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = PVColors.textTertiary,
+                        maxLines = 2,
+                    )
+                }
+            }
+            if (selected) {
+                Glyph(Icons.Rounded.Check, color = Color.White, size = 16.dp)
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingToggleRow(
+    title: String,
+    checked: Boolean,
+    subtitle: String? = null,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            PVText(
+                title,
+                style = PicoTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                color = PVColors.textPrimary,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                PVText(
+                    subtitle,
+                    style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = PVColors.textTertiary,
+                    maxLines = 2,
+                )
+            }
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.semantics { contentDescription = title },
+            colors =
+                SwitchDefaults.switchColors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = Color(0xFF3E9EE8),
+                    uncheckedThumbColor = Color.White.copy(alpha = 0.88f),
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                ),
+        )
+    }
+}
+
+/** Pure pixel-to-value mapper shared by all eye-tracking-friendly spatial slider rails. */
+fun mapRailXToRangeValue(
+    xPx: Float,
+    widthPx: Int,
+    padPx: Float,
+    rangeStart: Float,
+    rangeEnd: Float,
+): Float {
+    if (!xPx.isFinite() || widthPx <= 0 || rangeEnd <= rangeStart) return rangeStart
+    val span = (widthPx - padPx * 2f).coerceAtLeast(1f)
+    val frac = ((xPx - padPx) / span).coerceIn(0f, 1f)
+    return (rangeStart + frac * (rangeEnd - rangeStart)).coerceIn(rangeStart, rangeEnd)
+}
+
+/**
+ * Eye-tracking-friendly spatial interactive slider rail (used by BOTH the Volume popover and
+ * every SettingSliderRow in the right settings drawer):
+ * - Generous 38–44dp vertical gaze target with unified `spatialHoverEffect` brightening feedback
+ * - Tap ANYWHERE along the rail to jump immediately to that value
+ * - Smooth press-and-drag with release-frame jitter immunity (never reads pointer-up coordinates)
+ */
+@Composable
+fun SpatialEyeSliderRail(
+    value: Float,
+    range: ClosedFloatingPointRange<Float> = 0f..1f,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    hitHeight: Dp = 38.dp,
+    label: String = "调节滑块",
+    accentColor: Color = Color.White.copy(alpha = 0.92f),
+) {
+    val density = LocalDensity.current
+    val start = range.start
+    val end = range.endInclusive
+    val spanVal = (end - start).coerceAtLeast(1e-5f)
+    val fraction = ((value - start) / spanVal).coerceIn(0f, 1f)
+    val liveOnChange by rememberUpdatedState(onValueChange)
+    val liveStart by rememberUpdatedState(start)
+    val liveEnd by rememberUpdatedState(end)
+    var dragging by remember { mutableStateOf(false) }
+    val hoverGroup = remember { SpatialHoverEffectGroup.obtain() }
+    val railShape = RoundedCornerShape(12.dp)
+
+    BoxWithConstraints(
+        modifier =
+            modifier
+                .height(hitHeight)
+                .spatialHoverEffectGroup(hoverGroup)
+                .semantics {
+                    contentDescription = label
+                    progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                },
+        contentAlignment = AbsoluteAlignment.TopLeft,
+    ) {
+        val widthPx = constraints.maxWidth.coerceAtLeast(1)
+        val padPx = with(density) { 12.dp.toPx() }
+        val grabRadiusPx = with(density) { 24.dp.toPx() }
+        val trackSpanPx = (widthPx - padPx * 2f).coerceAtLeast(1f)
+        val thumbX = padPx + trackSpanPx * fraction
+        val thumbLeft = (thumbX - grabRadiusPx).roundToInt().coerceIn(0, widthPx)
+        val thumbRight = (thumbX + grabRadiusPx).roundToInt().coerceIn(thumbLeft, widthPx)
+
+        // Luminous whole-rail hover capsule so eye-gaze lock-on is immediate & unmistakable
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect { ctx ->
+                    animation(tween(durationMillis = 120, easing = FastOutSlowInEasing)) {
+                        alpha(if (ctx.isActive || dragging) 1f else 0f)
+                    }
+                }
+                .clip(railShape)
+                .background(Color.White.copy(alpha = 0.10f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.22f), railShape)
+        )
+
+        // Interactive rail gesture + slim optical track & independent eye-tracked thumb
+        Box(
+            Modifier.fillMaxWidth()
+                .height(hitHeight)
+                .pointerInput(widthPx, padPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        dragging = true
+                        var lastVal =
+                            mapRailXToRangeValue(
+                                down.position.x,
+                                widthPx,
+                                padPx,
+                                liveStart,
+                                liveEnd,
+                            )
+                        liveOnChange(lastVal)
+                        try {
+                            while (true) {
+                                val ch =
+                                    awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                        ?: break
+                                if (ch.isConsumed) break
+                                ch.consume()
+                                if (!ch.pressed) {
+                                    // Never read release-frame coordinates (immune to PICO pinch-release snap)
+                                    break
+                                }
+                                if (ch.position.x.isFinite()) {
+                                    val nextVal =
+                                        mapRailXToRangeValue(
+                                            ch.position.x,
+                                            widthPx,
+                                            padPx,
+                                            liveStart,
+                                            liveEnd,
+                                        )
+                                    if (kotlin.math.abs(nextVal - lastVal) > 1e-4f) {
+                                        lastVal = nextVal
+                                        liveOnChange(nextVal)
+                                    }
+                                }
+                            }
+                        } finally {
+                            dragging = false
+                        }
+                    }
+                }
+        ) {
+            Canvas(Modifier.matchParentSize()) {
+                val cy = center.y
+                val trackH = if (dragging) 5.4.dp.toPx() else 4.2.dp.toPx()
+                val startX = padPx
+                val endX = padPx + trackSpanPx
+                drawLine(
+                    color = Color.White.copy(alpha = 0.22f),
+                    start = Offset(startX, cy),
+                    end = Offset(endX, cy),
+                    strokeWidth = trackH,
+                    cap = StrokeCap.Round,
+                )
+                if (fraction > 0.001f) {
+                    drawLine(
+                        color = accentColor,
+                        start = Offset(startX, cy),
+                        end = Offset(thumbX, cy),
+                        strokeWidth = trackH,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+
+            // Independent ±24dp eye-gaze thumb target (mirrors proven SpatialTimelineRail behavior)
+            val pivotX =
+                if (thumbRight > thumbLeft) ((thumbX - thumbLeft) / (thumbRight - thumbLeft)).coerceIn(0f, 1f)
+                else 0.5f
+            Canvas(
+                Modifier.absoluteOffset { IntOffset(thumbLeft, 0) }
+                    .size(with(density) { (thumbRight - thumbLeft).toDp() }, hitHeight)
+                    .spatialHoverEffect { ctx ->
+                        animation(tween(durationMillis = 120, easing = FastOutSlowInEasing)) {
+                            scale(
+                                if (ctx.isActive || dragging) 1.38f else 1f,
+                                TransformOrigin(pivotX, 0.5f),
+                            )
+                        }
+                    }
+            ) {
+                val cx = thumbX - thumbLeft
+                if (dragging) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.24f),
+                        radius = 11.dp.toPx(),
+                        center = Offset(cx, center.y),
+                    )
+                }
+                drawCircle(
+                    color = Color.White,
+                    radius = (if (dragging) 7.0f else 5.8f).dp.toPx(),
+                    center = Offset(cx, center.y),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float> = 0f..1f,
+    resetLabel: String? = null,
+    onReset: (() -> Unit)? = null,
+    onValueChange: (Float) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PVText(
+                label,
+                style = PicoTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                color = PVColors.textPrimary.copy(alpha = 0.88f),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!resetLabel.isNullOrBlank() && onReset != null) {
+                    Box(
+                        Modifier.clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .silentClick(resetLabel, onReset)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        PVText(
+                            resetLabel,
+                            style =
+                                PicoTheme.typography.labelMedium.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                            color = PVColors.accent,
+                        )
+                    }
+                }
+                PVText(
+                    valueText,
+                    style =
+                        PicoTheme.typography.labelLarge.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    color = PVColors.textSecondary,
+                )
+            }
+        }
+        SpatialEyeSliderRail(
+            value = value,
+            range = range,
+            onValueChange = onValueChange,
+            hitHeight = 38.dp,
+            label = label,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+fun DiagnosticRow(label: String, value: String, accent: Boolean = false) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        PVText(
+            label,
+            style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+            color = PVColors.textTertiary,
+            modifier = Modifier.padding(end = 14.dp),
+        )
+        PVText(
+            value,
+            style =
+                PicoTheme.typography.bodySmall.copy(
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
+            color = if (accent) PVColors.accent else PVColors.textPrimary.copy(alpha = 0.92f),
+            maxLines = 3,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+fun HairlineHorizontalDivider(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(0.5.dp).background(PVColors.divider))
+}

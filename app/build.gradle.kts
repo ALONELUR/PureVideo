@@ -1,0 +1,130 @@
+import java.util.Properties
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.compose.compiler)
+}
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.isFile) f.inputStream().use { load(it) }
+}
+
+val signingPropsFile =
+    System.getenv("PUREVIDEO_SIGNING_PROPS")?.takeIf { it.isNotBlank() }?.let(::file)
+        ?: localProps.getProperty("signing.properties")?.takeIf { it.isNotBlank() }?.let(::file)
+        ?: file("${System.getProperty("user.home")}/.pico-signing/signing.properties")
+
+val releaseSigningProps = Properties().apply {
+    if (signingPropsFile.isFile) signingPropsFile.inputStream().use { load(it) }
+}
+
+android {
+    namespace = "dev.njzy.purevideo"
+    compileSdk = 35
+    ndkVersion = "28.2.13676358"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    defaultConfig {
+        applicationId = "dev.njzy.purevideo"
+        minSdk = 35
+        targetSdk = 35
+        versionCode = 138
+        versionName = "1.0.38"
+
+        testInstrumentationRunner = "dev.njzy.purevideo.DiscTestRunner"
+        ndk { abiFilters.add("arm64-v8a") }
+        externalNativeBuild {
+            cmake {
+                arguments("-DANDROID_STL=c++_static")
+            }
+        }
+    }
+
+    signingConfigs {
+        if (releaseSigningProps.containsKey("storeFile")) {
+            create("release") {
+                storeFile = file(releaseSigningProps.getProperty("storeFile"))
+                storePassword = releaseSigningProps.getProperty("storePassword")
+                keyAlias = releaseSigningProps.getProperty("keyAlias")
+                keyPassword = releaseSigningProps.getProperty("keyPassword")
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            keepDebugSymbols += "**/*.so"
+            // Unify libedge264mvc.so to the 16 KiB-aligned version shipped by PureMvc.aar
+            pickFirsts += "lib/arm64-v8a/libedge264mvc.so"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = "11"
+    }
+    buildFeatures {
+        compose = true
+    }
+}
+
+dependencies {
+    // PureMvc.aar listed first so its 16 KiB-aligned libedge264mvc.so is always authoritative
+    implementation(files("libs/PureMvc.aar"))
+    implementation(fileTree("libs") {
+        include("*.jar", "*.aar")
+        exclude("PureMvc.aar")
+    })
+    testImplementation(files("test-libs/json.jar"))
+    implementation(libs.probe.viewmodel)
+    implementation(libs.probe.activity)
+    implementation(libs.androidx.core.ktx)
+    implementation(platform(libs.spatial.bom))
+    implementation(libs.spatial.core)
+    implementation(libs.spatial.ui.platform)
+    implementation(libs.spatial.ui.foundation)
+    implementation(libs.spatial.ui.design)
+    implementation(libs.spatial.ui.sense)
+    implementation(libs.spatial.ui.tracking)
+    implementation(libs.androidx.ui.tooling)
+    implementation(libs.androidx.annotation)
+    implementation(libs.androidx.appcompat)
+    implementation("com.hierynomus:smbj:0.14.0")
+    testImplementation(libs.junit)
+    debugImplementation(libs.androidx.ui.tooling.preview)
+}
+
+configurations.all {
+    exclude(group = "androidx.compose.material", module = "material-icons-core")
+    exclude(group = "com.google.guava", module = "listenablefuture")
+    resolutionStrategy {
+        exclude("androidx.compose.ui", "ui")
+        exclude("androidx.compose.ui", "ui-graphics")
+        exclude("androidx.compose.ui", "ui-text")
+        exclude("androidx.compose.foundation", "foundation")
+    }
+}

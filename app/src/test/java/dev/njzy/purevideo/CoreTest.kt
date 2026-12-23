@@ -1,0 +1,6080 @@
+package dev.njzy.purevideo
+
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import dev.njzy.puremvc.MvcChapterInfo
+import dev.njzy.puremvc.MvcStreamLayout
+import dev.njzy.puremvc.MvcTitleInfo
+import dev.njzy.puremvc.MvcTrackInfo
+import dev.njzy.purevideo.core.model.*
+import dev.njzy.purevideo.core.offline.*
+import dev.njzy.purevideo.core.source.*
+import dev.njzy.purevideo.player.AssDialogueConverter
+import dev.njzy.purevideo.player.AudioSyncAction
+import dev.njzy.purevideo.player.AuthReaderMvcBlockSource
+import dev.njzy.purevideo.player.BlackBarStabilizer
+import dev.njzy.purevideo.player.mapHdrLinearScRgbPrimaries
+import dev.njzy.purevideo.player.resolveHdrLinearPrimaryBt2020
+import dev.njzy.purevideo.player.snapDetectedBlackBars
+import dev.njzy.purevideo.player.ColorMappingMode
+import dev.njzy.purevideo.player.DecoderCandidate
+import dev.njzy.purevideo.player.DetectedBlackBars
+import dev.njzy.purevideo.player.DEFAULT_HEADSET_DOFF_DEBOUNCE_MS
+import dev.njzy.purevideo.player.DtsHdFramer
+import dev.njzy.purevideo.player.HdrBadgeKind
+import dev.njzy.purevideo.player.HeadsetDoffReason
+import dev.njzy.purevideo.player.HeadsetPresenceStateMachine
+import dev.njzy.purevideo.player.isProximitySensorNear
+import dev.njzy.purevideo.player.MkvFontScanner
+import dev.njzy.purevideo.player.MvcSurfaceSwapController
+import dev.njzy.purevideo.player.PgsCueCache
+import dev.njzy.purevideo.player.PrewarmedSlotRegistry
+import dev.njzy.purevideo.player.PgsDisplaySetAssembler
+import dev.njzy.purevideo.player.PlaybackRetryController
+import dev.njzy.purevideo.player.RetryDecision
+import dev.njzy.purevideo.player.RetryPhase
+import dev.njzy.purevideo.player.SeiStereoParser
+import dev.njzy.purevideo.player.ShaderTransfer
+import dev.njzy.purevideo.player.SmbBlockCache
+import dev.njzy.purevideo.player.SpatialAudioTier
+import dev.njzy.purevideo.player.SubtitleCharset
+import dev.njzy.purevideo.player.TransferSpeedMeter
+import dev.njzy.purevideo.player.VideoResolutionTracker
+import dev.njzy.purevideo.player.analyzeVideoColor
+import dev.njzy.purevideo.player.classifyAudioSyncAction
+import dev.njzy.purevideo.player.formatVideoResolutionBadge
+import dev.njzy.purevideo.player.formatVideoSourceInfo
+import dev.njzy.purevideo.player.inferSubtitleLanguage
+import dev.njzy.purevideo.player.resolveCanonicalVideoDimensions
+import dev.njzy.purevideo.player.selectPrimarySidecarIndex
+import dev.njzy.purevideo.player.decodeBlurayLpcm
+import dev.njzy.purevideo.player.detectFrameBlackBarsFromRgba
+import dev.njzy.purevideo.player.extractEdgePaletteFromRgba
+import dev.njzy.purevideo.player.formatSpeed
+import dev.njzy.purevideo.player.guessSubtitleMimeType
+import dev.njzy.purevideo.player.mapMvcTitles
+import dev.njzy.purevideo.player.mergeHdrColorInfo
+import dev.njzy.purevideo.player.orderDolbyVisionDecoders
+import dev.njzy.purevideo.player.parseTitles
+import dev.njzy.purevideo.player.planSpatialAudio
+import dev.njzy.purevideo.player.refreshPlaybackTarget
+import dev.njzy.purevideo.ui.ActiveStageKind
+import dev.njzy.purevideo.ui.GlowRenderAction
+import dev.njzy.purevideo.ui.PhotonGlowRenderGate
+import dev.njzy.purevideo.ui.resolvePlayerKeepAliveKey
+import dev.njzy.purevideo.ui.shouldUpdatePlayerVideoAspect
+import dev.njzy.purevideo.ui.shouldUseTransparentVideoMaterial
+import dev.njzy.purevideo.ui.ScrubInteraction
+import dev.njzy.purevideo.ui.PICO_BITMAP_TEXTURE_V_FLIPPED
+import dev.njzy.purevideo.ui.buildDirectionalCurtainSphereGeometry
+import dev.njzy.purevideo.ui.cinemaCurtainEase
+import dev.njzy.purevideo.ui.cinemaPerceptualDomeAlpha
+import dev.njzy.purevideo.ui.computeCurtainTransitionDurationMs
+import dev.njzy.purevideo.ui.computeDirectionalCurtainAlphaAtV
+import dev.njzy.purevideo.ui.computeDirectionalCurtainWaveAtV
+import dev.njzy.purevideo.ui.generateDirectionalCurtainPixels
+import dev.njzy.purevideo.ui.resolveDirectionalSphereOrientation
+import dev.njzy.purevideo.ui.rotateVectorByEulerDeg
+import dev.njzy.purevideo.ui.formatCinemaEnvDiag
+import dev.njzy.purevideo.ui.formatRemainingWatchTime
+import dev.njzy.purevideo.ui.partitionNavLibraryNodes
+import dev.njzy.purevideo.ui.shouldAutoAdvanceHeroCarousel
+import dev.njzy.purevideo.ui.stepHeroCarouselIndex
+import dev.njzy.purevideo.ui.SpatialScrubGeometry
+import dev.njzy.purevideo.ui.resolveControlBarFadeSpec
+import dev.njzy.purevideo.player.computeVideoTrimMarginRect
+import dev.njzy.purevideo.player.resolveToneMapPipeline
+import dev.njzy.purevideo.player.shouldBypassEyesForHdrPassthrough
+import dev.njzy.purevideo.player.shouldRequestCodecSdrToneMap
+import dev.njzy.purevideo.player.shouldUseDolbyVisionFp16
+import dev.njzy.purevideo.player.shouldUseDolbyVisionScrgbLinear
+import dev.njzy.purevideo.player.shouldUsePureBlackZeroCopyVignette
+import dev.njzy.purevideo.ui.blueNoiseTriangularDither
+import dev.njzy.purevideo.ui.evaluateRoundedFeatherAlpha
+import dev.njzy.purevideo.ui.generateVignetteOverlayPixels
+import dev.njzy.purevideo.ui.shouldSealPureBlackVoidDome
+import dev.njzy.purevideo.ui.AmbientColorSmoother
+import dev.njzy.purevideo.ui.AmbientField
+import dev.njzy.purevideo.ui.AmbientFieldSmoother
+import dev.njzy.purevideo.ui.EdgePalette
+import dev.njzy.purevideo.ui.Rgb
+import dev.njzy.purevideo.ui.TargetWindowSize
+import dev.njzy.purevideo.ui.extractAmbientFieldFromRgba
+import dev.njzy.purevideo.ui.computeDanmakuPlacement
+import dev.njzy.purevideo.ui.computeEnvironmentDomeRgba
+import dev.njzy.purevideo.ui.computeFittedVideoRect
+import dev.njzy.purevideo.ui.computeGlowHaloMeters
+import dev.njzy.purevideo.ui.computeGlowMarginDp
+import dev.njzy.purevideo.ui.computeHeroAtmosphereRgb
+import dev.njzy.purevideo.ui.computeManualVerticalCrop
+import dev.njzy.purevideo.ui.computePgsCueRect
+import dev.njzy.purevideo.ui.computePhotonGlowEmission
+import dev.njzy.purevideo.ui.computePhotonGlowGain
+import dev.njzy.purevideo.ui.computePhotonGlowRoundedOutDist
+import dev.njzy.purevideo.ui.computeVideoPanelCornerRadiusMeter
+import dev.njzy.purevideo.ui.cornerNormForLevel
+import dev.njzy.purevideo.ui.featherNormForLevel
+import dev.njzy.purevideo.ui.PLAYER_CAPTION_BAR_IDLE_HIDE_DELAY_MS
+import dev.njzy.purevideo.ui.WINDOW_RESIZE_UNLOCK_SETTLE_MS
+import dev.njzy.purevideo.ui.WindowResizeLockMode
+import dev.njzy.purevideo.ui.computePlayerAugmentOffsets
+import dev.njzy.purevideo.ui.computeScrubPreviewLeftX
+import dev.njzy.purevideo.ui.computeTargetPlayerWindowSize
+import dev.njzy.purevideo.ui.computeTextSubtitleLayout
+import dev.njzy.purevideo.ui.evaluateDraggedPlayerWindow
+import dev.njzy.purevideo.ui.evaluatePlayerWindowAspectDrift
+import dev.njzy.purevideo.ui.hasWindowResizeConverged
+import dev.njzy.purevideo.ui.resolvePlayerCaptionBarTransitionDelayMs
+import dev.njzy.purevideo.ui.resolvePlayerCaptionBarVisible
+import dev.njzy.purevideo.ui.resolveWindowResizePlan
+import dev.njzy.purevideo.ui.effectiveVideoAspect
+import dev.njzy.purevideo.ui.enhanceAmbientGlowColor
+import dev.njzy.purevideo.ui.foldDanmakuStream
+import dev.njzy.purevideo.ui.addSearchHistoryTerm
+import dev.njzy.purevideo.ui.computeEffectiveVolumeStep
+import dev.njzy.purevideo.ui.computeFileGridColumns
+import dev.njzy.purevideo.ui.computePullIndicatorProgress
+import dev.njzy.purevideo.ui.detectActiveSkipSegment
+import dev.njzy.purevideo.ui.detectFileBadges
+import dev.njzy.purevideo.ui.formatDisplayFileName
+import dev.njzy.purevideo.ui.formatFileDate
+import dev.njzy.purevideo.ui.fractionToSystemVolumeStep
+import dev.njzy.purevideo.ui.mapRailXToRangeValue
+import dev.njzy.purevideo.ui.normalizeDanmakuText
+import dev.njzy.purevideo.ui.parseSearchHistoryPref
+import dev.njzy.purevideo.ui.resolveCardCoverOverlays
+import dev.njzy.purevideo.ui.resolvePlaybackActivationToast
+import dev.njzy.purevideo.ui.resolveScreenSettingsVisibility
+import dev.njzy.purevideo.ui.resolveUnmuteVolumeStep
+import dev.njzy.purevideo.ui.serializeSearchHistoryPref
+import dev.njzy.purevideo.ui.shouldAcceptScreenTap
+import dev.njzy.purevideo.ui.shouldTriggerAutoLoadMore
+import dev.njzy.purevideo.ui.systemVolumeStepToFraction
+import java.net.ServerSocket
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import probe.AuthReader
+
+class CoreTest {
+    @Test
+    fun isolation() {
+        val a = listOf("A", "B", "C", "D", "E")
+        val key = historyKey(*a.toTypedArray())
+        for (i in a.indices) assertNotEquals(
+            key,
+            historyKey(*a.toMutableList().apply { set(i, "x") }.toTypedArray()),
+        )
+        val g = Generation()
+        val old = g.next()
+        val new = g.next()
+        assertFalse(g.valid(old))
+        assertTrue(g.valid(new))
+    }
+
+    @Test
+    fun signature() {
+        val q = signed(mapOf("a" to "空 !'()*"), "sample", 1)
+        assertEquals("a=%E7%A9%BA%20&wts=1", q.substringBefore("&w_rid"))
+        assertEquals(32, mix("0123456789".repeat(7)).length)
+        assertEquals(
+            "8f6f2b5b3d485fe1886cec6a0be8c5d4",
+            signed(
+                    mapOf("foo" to 114, "bar" to 514, "zab" to 1919810),
+                    "ea1db124af3c7062474693fa704f4ff8",
+                    1702204169,
+                )
+                .substringAfter("w_rid="),
+        )
+    }
+
+    @Test
+    fun tracks() {
+        val d =
+            JSONObject(
+                """{"quality":127,"dash":{"video":[{"id":32,"baseUrl":"v"}],"audio":[{"bandwidth":12,"base_url":"a"}]}}"""
+            )
+        val m = JSONObject("""{"quality":64,"durl":[{"url":"m"}]}""")
+        assertEquals(Triple("m", "", 64), selectTracks(d, m))
+        assertEquals(Triple("v", "a", 32), selectTracks(d, JSONObject()))
+    }
+
+    @Test
+    fun comments() {
+        val a = danmaku(byteArrayOf(10, 9, 16, 123, 24, 1, 32, 25, 58, 1, 65)).single()
+        assertEquals(123L, a.at)
+        assertEquals("A", a.text)
+    }
+
+    @Test
+    fun directory() {
+        val data =
+            """<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dir/</d:href></d:response><d:response><d:href>/dir/%E7%94%B5%E5%BD%B1%20A.iso</d:href><d:getcontentlength>5000000001</d:getcontentlength></d:response><d:response><d:href>https://other.invalid/item</d:href></d:response></d:multistatus>"""
+        val e = parseDav("https://host.invalid/dir/", data.toByteArray()).single()
+        assertEquals("电影 A.iso", e.name)
+        assertEquals(5000000001L, e.size)
+        val f =
+            files(listOf(e, Entry("sub", "电影 A.zh.srt"), Entry("dir", "Z", folder = true)), 0)
+                .sections
+                .single()
+                .entries
+        assertTrue(f.first().folder)
+        assertEquals(listOf("sub"), f.last().subs)
+    }
+
+    @Test
+    fun title() {
+        val a = parseTitles("0|00001|60000|0|0|0,|\n1|00002|7200000|1|1|0,3600000,|86/eng 90/zho")
+        assertEquals("00002", a.first().id)
+        assertEquals(3600000, a.first().chapters.last().at)
+        assertTrue(a.first().stereo)
+    }
+
+    @Test
+    fun seek() {
+        val v = Timeline()
+        repeat(3) { v.tap(-10000, 100L * it) }
+        assertNull(v.tick(549))
+        assertEquals(-30000L, v.tick(550))
+        assertNull(v.tick(551))
+        v.hold(33)
+        v.hold(55)
+        assertEquals(55L, v.release())
+        assertNull(v.release())
+        v.hold(22)
+        assertNull(v.release(true))
+    }
+
+    @Test
+    fun range() {
+        val server = ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        val offset = 1L shl 32
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!server.isClosed) runCatching {
+                server.accept().use { x ->
+                    count.incrementAndGet()
+                    val reader = x.getInputStream().bufferedReader()
+                    val bad = "bad" in reader.readLine()
+                    while (!reader.readLine().isNullOrEmpty()) Unit
+                    val code = if (bad) "200 OK" else "206 Partial Content"
+                    val head =
+                        "HTTP/1.1 $code\r\nConnection: close\r\nContent-Length: 512\r\nContent-Range: bytes $offset-${offset+511}/${offset+512}\r\n\r\n"
+                    x.getOutputStream().write(head.toByteArray() + ByteArray(512) { it.toByte() })
+                }
+            }
+        }
+        try {
+            val url = "http://127.0.0.1:${server.localPort}/"
+            val reader = AuthReader(url, emptyMap())
+            val b = ByteArray(12)
+            assertEquals(12, reader.readAt(offset + 11, b))
+            assertEquals(11, b[0].toInt())
+            reader.readAt(offset + 30, b)
+            assertEquals(1, count.get())
+            assertTrue(
+                runCatching { AuthReader(url + "bad", emptyMap()).readAt(offset, b) }.isFailure
+            )
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun redirectStripsAuth() {
+        val server = ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        val dest = ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        fun reply(socket: ServerSocket, status: String) =
+            java.util.concurrent.CompletableFuture.supplyAsync {
+                socket.accept().use { x ->
+                    val input = x.getInputStream().bufferedReader()
+                    val headers =
+                        generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                    x.getOutputStream()
+                        .write(
+                            "HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .toByteArray()
+                        )
+                    headers.count {
+                        it.substringBefore(':').lowercase() in
+                            listOf("authorization", "cookie", "x-emby-token")
+                    }
+                }
+            }
+        try {
+            val first = reply(server, "302 Found\r\nLocation: http://127.0.0.1:${dest.localPort}/")
+            val second = reply(dest, "200 OK")
+            val values =
+                listOf("Authorization", "Cookie", "X-Emby-Token").associateWith {
+                    java.util.UUID.randomUUID().toString()
+                }
+            request("http://127.0.0.1:${server.localPort}/", values).close()
+            assertEquals(3, first.get())
+            assertEquals(0, second.get())
+        } finally {
+            server.close()
+            dest.close()
+        }
+    }
+
+    @Test
+    fun shares() {
+        assertEquals("2", share("https://www.bilibili.com/video/BV1YmUKzLEyc/?p=2")?.version)
+        assertNull(share("https://www.bilibili.com.invalid/video/BV1YmUKzLEyc"))
+    }
+
+    @Test
+    fun blurayLpcmDecode() {
+        // 16-bit stereo 48kHz: hdr[2]=(3<<4)|1=0x31, hdr[3]=(1<<6)=0x40; 1 frame = 2ch * 2B = 4B
+        val stereo16 = byteArrayOf(0x00, 0x04, 0x31, 0x40, 0x12, 0x34, 0x56, 0x78)
+        val outStereo = decodeBlurayLpcm(stereo16)!!
+        assertEquals(48000, outStereo.sampleRate)
+        assertEquals(2, outStereo.channels)
+        assertArrayEquals(byteArrayOf(0x34, 0x12, 0x78, 0x56), outStereo.pcm16)
+
+        // 24-bit mono 96kHz (padded to 2 coded channels): hdr[2]=(1<<4)|4=0x14, hdr[3]=(3<<6)=0xC0
+        val mono24 = byteArrayOf(0x00, 0x06, 0x14, 0xC0.toByte(), 0x7F, 0x01, 0xAA.toByte(), 0x00, 0x00, 0x00)
+        val outMono = decodeBlurayLpcm(mono24)!!
+        assertEquals(96000, outMono.sampleRate)
+        assertEquals(1, outMono.channels)
+        assertArrayEquals(byteArrayOf(0x01, 0x7F), outMono.pcm16)
+    }
+
+    @Test
+    fun pgsDisplaySetAssembly() {
+        val asm = PgsDisplaySetAssembler()
+        val emitted = mutableListOf<Pair<Int, Long>>()
+        // Segment 1: PCS (0x16), len=2, payload [1,2]
+        asm.push(byteArrayOf(0x16, 0x00, 0x02, 0x01, 0x02), 1_500_000L) { b, pts ->
+            emitted += b.size to pts
+        }
+        assertTrue(emitted.isEmpty())
+        // Segment 2: END (0x80), len=0
+        asm.push(byteArrayOf(0x80.toByte(), 0x00, 0x00), 1_500_000L) { b, pts ->
+            emitted += b.size to pts
+        }
+        assertEquals(listOf(8 to 1_500_000L), emitted)
+    }
+
+    @Test
+    fun mvcTitleMappingAndBlockSource() {
+        val mapped =
+            mapMvcTitles(
+                listOf(
+                    MvcTitleInfo(
+                        titleIndex = 0,
+                        playlistId = 1,
+                        durationMs = 3000L,
+                        isMainTitle = true,
+                        is3d = true,
+                        layout = MvcStreamLayout.SSIF_INTERLEAVED,
+                        baseViewIsRightEye = false,
+                        chapters = listOf(MvcChapterInfo(0, 0L), MvcChapterInfo(1, 1500L)),
+                        audioTracks = listOf(MvcTrackInfo(0x1100, 0x81, "eng")),
+                        pgsTracks = listOf(MvcTrackInfo(0x1200, 0x90, "eng")),
+                    )
+                )
+            )
+        val t = mapped.single()
+        assertTrue(t.stereo && t.ssif)
+        assertEquals("SSIF", t.mvcLayout)
+        assertEquals("00001", t.id)
+        assertEquals(1, t.audioTracks.size)
+        assertEquals(1, t.pgsTracks.size)
+
+        // Verify AuthReaderMvcBlockSource 64-bit readAt + size() + close()
+        val server = ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        val payload = ByteArray(1024) { (it and 0xFF).toByte() }
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!server.isClosed) runCatching {
+                server.accept().use { s ->
+                    val r = s.getInputStream().bufferedReader()
+                    while (!r.readLine().isNullOrEmpty()) Unit
+                    val head =
+                        "HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Length: 1024\r\nContent-Range: bytes 0-1023/1024\r\n\r\n"
+                    s.getOutputStream().write(head.toByteArray() + payload)
+                }
+            }
+        }
+        try {
+            AuthReaderMvcBlockSource("http://127.0.0.1:${server.localPort}/movie.iso", emptyMap()).use { src ->
+                assertEquals(1024L, src.size())
+                val out = ByteArray(16)
+                assertEquals(16, src.readAt(100L, out, 16))
+                assertEquals(100.toByte(), out[0])
+            }
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun authReaderRedirectCachingAndFallback() {
+        val origin = ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val cdn = ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val totalBytes = 20 * 1024 * 1024 // 20 MiB (spans > 12 MiB read-ahead so 18 MiB is uncached)
+        val originHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val cdnHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val cdnAuthLeaks = java.util.concurrent.atomic.AtomicInteger(0)
+        val expireCdnOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!origin.isClosed) runCatching {
+                origin.accept().use { s ->
+                    originHits.incrementAndGet()
+                    val r = s.getInputStream().bufferedReader()
+                    while (!r.readLine().isNullOrEmpty()) Unit
+                    val head =
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${cdn.localPort}/direct/movie.iso\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    s.getOutputStream().write(head.toByteArray())
+                }
+            }
+        }
+
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!cdn.isClosed) runCatching {
+                cdn.accept().use { s ->
+                    val hit = cdnHits.incrementAndGet()
+                    val r = s.getInputStream().bufferedReader()
+                    var first = 0
+                    var last = totalBytes - 1
+                    while (true) {
+                        val line = r.readLine() ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Authorization:", true)) cdnAuthLeaks.incrementAndGet()
+                        if (line.startsWith("Range:", true)) {
+                            val spec = line.substringAfter('=').trim()
+                            first = spec.substringBefore('-').toInt()
+                            val endStr = spec.substringAfter('-')
+                            if (endStr.isNotEmpty()) last = minOf(last, endStr.toInt())
+                        }
+                    }
+                    if (expireCdnOnce.compareAndSet(true, false)) {
+                        s.getOutputStream()
+                            .write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        return@use
+                    }
+                    val len = last - first + 1
+                    val body = ByteArray(len) { idx -> (((first + idx) / 1024) and 0xFF).toByte() }
+                    val head =
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nETag: \"v1\"\r\nContent-Range: bytes $first-$last/$totalBytes\r\nContent-Length: $len\r\nConnection: close\r\n\r\n"
+                    s.getOutputStream().apply {
+                        write(head.toByteArray())
+                        write(body)
+                        flush()
+                    }
+                }
+            }
+        }
+
+        try {
+            val reader =
+                AuthReader(
+                    "http://127.0.0.1:${origin.localPort}/redirect/movie.iso",
+                    mapOf("Authorization" to "Bearer secret-token"),
+                )
+            val buf = ByteArray(64 * 1024)
+            // First read traverses 302 once and caches direct URL + triggers async read-ahead
+            assertEquals(buf.size, reader.readAt(0L, buf, buf.size))
+            assertEquals(0.toByte(), buf[0])
+            assertTrue("Expected 302 final URL to be cached", reader.isRedirectCached())
+            assertEquals("Origin 302 should be hit only once initially", 1, originHits.get())
+            assertEquals("Cross-origin auth header MUST be stripped", 0, cdnAuthLeaks.get())
+
+            // Read 2nd window (at 2 MiB): must NOT hit origin 302 again!
+            assertEquals(buf.size, reader.readAt(2L * 1024 * 1024, buf, buf.size))
+            assertEquals(((2048) and 0xFF).toByte(), buf[0])
+            assertEquals("Direct URL cache must bypass origin 302", 1, originHits.get())
+
+            // Wait briefly for read-ahead to populate LRU cache and verify telemetry
+            Thread.sleep(150)
+            assertTrue("Expected >= 2 MiB cached in 32 MiB LRU", reader.cachedBytes() >= 2L * 1024 * 1024)
+            assertEquals(32L * 1024 * 1024, reader.cacheCapacityBytes())
+
+            // Simulate signed direct URL expiration (403) on uncached offset (18 MiB) -> must invalidate & re-resolve via origin!
+            reader.cancelPending()
+            expireCdnOnce.set(true)
+            assertEquals(buf.size, reader.readAt(18L * 1024 * 1024, buf, buf.size))
+            assertEquals(((18 * 1024) and 0xFF).toByte(), buf[0])
+            assertEquals("Expired direct URL must fall back to origin once", 2, originHits.get())
+            assertEquals("Fallback redirect must still strip cross-origin auth", 0, cdnAuthLeaks.get())
+            reader.cancelPending()
+        } finally {
+            origin.close()
+            cdn.close()
+        }
+    }
+
+    @Test
+    fun embyViewsQueriesTagsAndIsoDownload() {
+        val viewsJson =
+            JSONObject(
+                """{"Items":[
+                    {"Id":"9","Name":"电视","CollectionType":"tvshows"},
+                    {"Id":"23437","Name":"合集","CollectionType":"boxsets"},
+                    {"Id":"8","Name":"电影","CollectionType":"movies"},
+                    {"Id":"25221","Name":"动画","CollectionType":"tvshows"}
+                ]}"""
+            )
+        val views = parseEmbyViews(viewsJson)
+        assertEquals(4, views.size)
+        assertEquals("8", views[0].id)
+        assertEquals("movies", views[0].type)
+        assertEquals("boxsets", views.last().type)
+
+        val movieQ = embyItemsQuery("8", "movies", sort = 0, startIndex = 0, limit = 60)
+        assertTrue(movieQ.contains("ParentId=8"))
+        assertTrue(movieQ.contains("Recursive=true"))
+        assertTrue(movieQ.contains("IncludeItemTypes=Movie"))
+        assertTrue(movieQ.contains("SortBy=DateCreated,SortName"))
+
+        val tvNameQ = embyItemsQuery("9", "tvshows", sort = 1, startIndex = 60, limit = 60)
+        assertTrue(tvNameQ.contains("IncludeItemTypes=Series"))
+        assertTrue(tvNameQ.contains("SortBy=SortName&SortOrder=Ascending"))
+        assertTrue(tvNameQ.contains("StartIndex=60"))
+
+        val boxQ = embyItemsQuery("23437", "boxsets", sort = 2)
+        assertTrue(boxQ.contains("IncludeItemTypes=BoxSet"))
+
+        val aqJson =
+            JSONObject(
+                """{
+                    "Id":"71887",
+                    "Name":"海王",
+                    "Type":"Movie",
+                    "ProductionYear":2018,
+                    "CommunityRating":7.6,
+                    "ImageTags":{"Primary":"pTag123"},
+                    "BackdropImageTags":["bTag456"],
+                    "MediaSources":[{
+                        "Id":"mediasource_71887",
+                        "Name":"Aquaman.2018.1080p.3D.Blu-ray.AVC.TrueHD.7.1.Atmos-Huan@HDSky/ISO",
+                        "Container":"iso",
+                        "Path":"/media/movies/Aquaman.2018.1080p.3D.Blu-ray.AVC.TrueHD.7.1.Atmos.iso"
+                    }]
+                }"""
+            )
+        val aq = parseEmbyEntry("http://emby.local:8096", aqJson)
+        assertTrue(aq.iso)
+        assertTrue("BD ISO" in aq.tags)
+        assertTrue("3D" in aq.tags)
+        assertTrue("TrueHD 7.1" in aq.tags)
+        assertTrue("Atmos" in aq.tags)
+        assertTrue(aq.art.contains("tag=pTag123"))
+        assertTrue(aq.banner.contains("/Backdrop/0") && aq.banner.contains("tag=bTag456"))
+        assertEquals("71887", embyIsoDownloadId("71887", "mediasource_71887"))
+
+        // Episode with missing own Thumb/Backdrop falls back cleanly to ParentThumbItemId & formats Series · S01E05 Name
+        val epJson =
+            JSONObject(
+                """{
+                    "Id":"71838",
+                    "Name":"夏州往事",
+                    "Type":"Episode",
+                    "SeriesName":"梦响年代",
+                    "SeriesId":"71831",
+                    "ParentIndexNumber":1,
+                    "IndexNumber":5,
+                    "ImageTags":{},
+                    "ParentThumbItemId":"71831",
+                    "ParentThumbImageTag":"ptag99"
+                }"""
+            )
+        val epResume = parseEmbyEntry("http://emby.local:8096", epJson, forEpisodeList = false)
+        assertEquals("梦响年代 · S01E05 夏州往事", epResume.name)
+        assertTrue(epResume.banner.contains("/Items/71831/Images/Thumb") && epResume.banner.contains("tag=ptag99"))
+        val epList = parseEmbyEntry("http://emby.local:8096", epJson, forEpisodeList = true)
+        assertEquals("夏州往事", epList.name)
+        assertEquals("S01E05", epList.subtitle)
+
+        // Series and BoxSet drill into rich detail pages (folder = false)
+        val seriesJson =
+            JSONObject(
+                """{"Id":"44852","Name":"【我推的孩子】","Type":"Series","IsFolder":true,"ChildCount":3,"ProductionYear":2023,"ImageTags":{"Primary":"s1"}}"""
+            )
+        val seriesEntry = parseEmbyEntry("http://emby.local:8096", seriesJson)
+        assertFalse(seriesEntry.folder)
+        assertEquals("Series", seriesEntry.itemType)
+        assertTrue(seriesEntry.subtitle.contains("3 季"))
+    }
+
+    @Test
+    fun embyHomeLatestSeriesAndBoxSetMockServer() {
+        val server = ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        val routes =
+            mapOf(
+                "/Users/u1/Views" to
+                    """{"Items":[{"Id":"8","Name":"电影","CollectionType":"movies"},{"Id":"9","Name":"电视","CollectionType":"tvshows"},{"Id":"23","Name":"合集","CollectionType":"boxsets"}]}""",
+                "/Users/u1/Items/Resume" to
+                    """{"Items":[{"Id":"m1","Name":"头号玩家","Type":"Movie","ImageTags":{"Primary":"p1"},"BackdropImageTags":["b1"],"UserData":{"PlaybackPositionTicks":600000000},"RunTimeTicks":84000000000}]}""",
+                "/Users/u1/Items/Latest?ParentId=8" to
+                    """[{"Id":"71887","Name":"海王","Type":"Movie","ImageTags":{"Primary":"paq"},"BackdropImageTags":["baq"],"MediaSources":[{"Id":"mediasource_71887","Container":"iso","Name":"Aquaman.3D/ISO"}]}]""",
+                "/Users/u1/Items/Latest?ParentId=9" to
+                    """[{"Id":"s1","Name":"信号","Type":"Series","IsFolder":true,"ImageTags":{"Primary":"ps1"},"BackdropImageTags":["bs1"]}]""",
+                "/Users/u1/Items/s1" to
+                    """{"Id":"s1","Name":"信号","Type":"Series","IsFolder":true,"Overview":"悬疑剧","ImageTags":{"Primary":"ps1"},"BackdropImageTags":["bs1"]}""",
+                "/Shows/s1/Seasons" to
+                    """{"Items":[{"Id":"sea1","Name":"第 1 季","IndexNumber":1},{"Id":"sea2","Name":"第 2 季","IndexNumber":2}]}""",
+                "/Shows/s1/Episodes" to
+                    """{"Items":[{"Id":"ep1","Name":"无线电","Type":"Episode","ParentIndexNumber":1,"IndexNumber":1,"ImageTags":{"Primary":"pep1"}}]}""",
+                "/Users/u1/Items/box1" to
+                    """{"Id":"box1","Name":"蝙蝠侠系列","Type":"BoxSet","IsFolder":true,"ImageTags":{"Primary":"pbox"}}""",
+                "/Users/u1/Items?ParentId=box1" to
+                    """{"Items":[{"Id":"bm1","Name":"黑暗骑士","Type":"Movie","ImageTags":{"Primary":"pbm1"}}]}""",
+                "/Users/u1/Items/71887" to
+                    """{"Id":"71887","Name":"海王","Type":"Movie","MediaSources":[{"Id":"mediasource_71887","Container":"iso","Path":"/nas/Aquaman.iso","Size":50603491328}]}""",
+            )
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!server.isClosed) runCatching {
+                server.accept().use { sock ->
+                    val r = sock.getInputStream().bufferedReader()
+                    val reqLine = r.readLine() ?: return@use
+                    while (!r.readLine().isNullOrEmpty()) Unit
+                    val path = reqLine.split(' ').getOrNull(1).orEmpty()
+                    val body =
+                        routes.entries.firstOrNull { path.startsWith(it.key) }?.value
+                            ?: """{"Items":[],"TotalRecordCount":0}"""
+                    val bytes = body.toByteArray()
+                    val resp =
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                    sock.getOutputStream().apply {
+                        write(resp.toByteArray())
+                        write(bytes)
+                        flush()
+                    }
+                }
+            }
+        }
+        try {
+            val src =
+                SourceInstance(
+                    Kind.EMBY,
+                    "TestEmby",
+                    "http://127.0.0.1:${server.localPort}",
+                    "u",
+                    "tok",
+                    "u1",
+                )
+            val emby = Emby(src)
+            val home = emby.page("home", 1)
+            assertEquals(3, home.nodes.size)
+            assertEquals("头号玩家", home.hero?.name)
+            assertEquals(listOf("继续观看", "最近添加 · 电影", "最近添加 · 电视"), home.sections.map { it.name })
+            assertTrue(home.sections[0].wide)
+            assertFalse(home.sections[1].wide)
+
+            val seriesPage = emby.detail(Entry("s1", "信号", itemType = "Series"))
+            assertEquals(2, seriesPage.seasons.size)
+            assertEquals("sea1", seriesPage.selectedSeasonId)
+            assertEquals("无线电", seriesPage.sections.single().entries.single().name)
+            assertEquals("S01E01", seriesPage.sections.single().entries.single().subtitle)
+
+            val boxPage = emby.detail(Entry("box1", "蝙蝠侠系列", itemType = "BoxSet"))
+            assertEquals("黑暗骑士", boxPage.sections.single().entries.single().name)
+
+            val playTarget = emby.play(Entry("71887", "海王", version = "mediasource_71887", iso = true))
+            assertTrue(playTarget.url.contains("/Items/71887/Download"))
+            assertTrue(playTarget.item.iso)
+            assertEquals(50603491328L, playTarget.item.size)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun ambientColorSmootherAndEdgeExtraction() {
+        // Dark scenes must roll off to zero (no grey wash)
+        val darkGlow = enhanceAmbientGlowColor(Rgb(0.015f, 0.015f, 0.015f))
+        assertEquals(0f, darkGlow.r, 0.001f)
+        assertEquals(0f, darkGlow.g, 0.001f)
+        assertEquals(0f, darkGlow.b, 0.001f)
+
+        // Chromatic warm scene produces strong warm glow
+        val warmGlow = enhanceAmbientGlowColor(Rgb(0.85f, 0.45f, 0.12f))
+        assertTrue(warmGlow.r > warmGlow.g && warmGlow.g > warmGlow.b && warmGlow.r > 0.6f)
+
+        // Temporal smoother converges smoothly without overshoot
+        val smoother = AmbientColorSmoother(tauSec = 0.40f)
+        val target = EdgePalette(top = Rgb(0f, 0.6f, 0.9f), average = Rgb(0f, 0.6f, 0.9f))
+        val p1 = smoother.step(target, 0.05f)
+        val p2 = smoother.step(target, 0.05f)
+        assertTrue(p1.top.b > 0f && p1.top.b < target.top.b)
+        assertTrue(p2.top.b > p1.top.b && p2.top.b <= target.top.b)
+
+        // Environment dome tinting vs neutral dark obsidian
+        val neutral = computeEnvironmentDomeRgba(Rgb(0f, 0.5f, 1f), dim = 0.7f, tint = false)
+        val tinted = computeEnvironmentDomeRgba(Rgb(0f, 0.5f, 1f), dim = 0.7f, tint = true)
+        assertEquals(0.7f, neutral[3], 0.001f)
+        assertTrue(tinted[2] > neutral[2] + 0.08f)
+
+        // 16x9 RGBA8 edge palette extraction (OpenGL bottom-up order: y=0 bottom red, y=8 top blue)
+        val w = 16
+        val h = 9
+        val rgba = ByteArray(w * h * 4)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val i = (y * w + x) * 4
+                when {
+                    y >= h - 2 -> { rgba[i] = 0; rgba[i + 1] = 0; rgba[i + 2] = 255.toByte() } // Top = Blue
+                    y < 2 -> { rgba[i] = 255.toByte(); rgba[i + 1] = 0; rgba[i + 2] = 0 } // Bottom = Red
+                    x < 2 -> { rgba[i] = 0; rgba[i + 1] = 255.toByte(); rgba[i + 2] = 0 } // Left = Green
+                    x >= w - 2 -> { rgba[i] = 255.toByte(); rgba[i + 1] = 255.toByte(); rgba[i + 2] = 0 } // Right = Yellow
+                }
+                rgba[i + 3] = 255.toByte()
+            }
+        }
+        val extracted = extractEdgePaletteFromRgba(rgba, w, h)
+        assertTrue(extracted.top.b > 0.9f && extracted.top.r < 0.1f)
+        assertTrue(extracted.bottom.r > 0.9f && extracted.bottom.b < 0.1f)
+        assertTrue(extracted.left.g > 0.9f && extracted.left.r < 0.1f)
+        assertTrue(extracted.right.r > 0.9f && extracted.right.g > 0.9f && extracted.right.b < 0.1f)
+    }
+
+    @Test
+    fun playbackAutoRetryAndEmbyLinkRefresh() {
+        val ctrl = PlaybackRetryController()
+        // 3 consecutive failures follow exact 800 / 1600 / 3000 ms exponential backoff & preserve max resume pos
+        val d1 = ctrl.onFailure("HTTP 403", 125_000L) as RetryDecision.Retry
+        assertEquals(1, d1.attempt)
+        assertEquals(3, d1.maxAttempts)
+        assertEquals(800L, d1.delayMs)
+        assertEquals(125_000L, d1.resumePosMs)
+        assertEquals(RetryPhase.WAITING_BACKOFF, ctrl.phase)
+
+        ctrl.markRefreshingLink()
+        assertEquals(RetryPhase.REFRESHING_LINK, ctrl.phase)
+        ctrl.markReconnecting()
+        assertEquals(RetryPhase.RECONNECTING, ctrl.phase)
+
+        val d2 = ctrl.onFailure("SocketTimeoutException", 0L) as RetryDecision.Retry
+        assertEquals(2, d2.attempt)
+        assertEquals(1600L, d2.delayMs)
+        // Must retain prior 125_000L breakpoint even if failed player reported 0
+        assertEquals(125_000L, d2.resumePosMs)
+
+        // Recover with first frame + >5s stable playback -> retry counter resets to 0
+        ctrl.onFirstFrame(10_000L)
+        assertEquals(RetryPhase.IDLE, ctrl.phase)
+        assertFalse(ctrl.onPlaybackTick(14_900L, true))
+        assertEquals(2, ctrl.attempts)
+        assertTrue(ctrl.onPlaybackTick(15_100L, true))
+        assertEquals(0, ctrl.attempts)
+        assertEquals(RetryPhase.IDLE, ctrl.phase)
+
+        // Subsequent mid-stream outage enjoys a fresh full 3 retries before Exhausted
+        val r1 = ctrl.onFailure("link expired 1", 240_000L) as RetryDecision.Retry
+        val r2 = ctrl.onFailure("link expired 2", 240_000L) as RetryDecision.Retry
+        val r3 = ctrl.onFailure("link expired 3", 240_000L) as RetryDecision.Retry
+        assertEquals(listOf(800L, 1600L, 3000L), listOf(r1.delayMs, r2.delayMs, r3.delayMs))
+        val exhausted = ctrl.onFailure("link expired 4", 240_000L) as RetryDecision.Exhausted
+        assertEquals(RetryPhase.EXHAUSTED, ctrl.phase)
+        assertEquals(240_000L, exhausted.resumePosMs)
+        assertEquals("link expired 4", exhausted.errorMessage)
+
+        // Verify Emby link refresh updates signed URL & session while preserving selected Blu-ray ISO title
+        val embySrc = SourceInstance(Kind.EMBY, "MyEmby", "http://emby.local:8096", "u", "tok", "u1")
+        val title = Title(0, "00801", 8_600_000L, main = true, stereo = true, chapters = emptyList(), tracks = "DTS-HD")
+        val oldEmbyTarget =
+            PlaybackTarget(
+                source = embySrc,
+                item = Entry("71887", "海王", version = "mediasource_71887", iso = true),
+                url = "https://cdn.example.invalid/old-expired-115-sign",
+                titles = listOf(title),
+                title = title,
+            )
+        var embyCalls = 0
+        val newEmbyTarget =
+            refreshPlaybackTarget(
+                current = oldEmbyTarget,
+                embyFetcher = { src, item ->
+                    embyCalls++
+                    PlaybackTarget(src, item, "https://cdn.example.invalid/fresh-signed-url-2")
+                },
+            )
+        assertEquals(1, embyCalls)
+        assertEquals("https://cdn.example.invalid/fresh-signed-url-2", newEmbyTarget.url)
+        assertEquals(title, newEmbyTarget.title)
+        assertEquals(1, newEmbyTarget.titles.size)
+        assertTrue(newEmbyTarget.item.iso)
+
+        // Verify Bili link refresh re-fetches fresh DASH video+audio URLs
+        val biliSrc = SourceInstance(Kind.BILI, "B 站", id = "public")
+        val oldBiliTarget = PlaybackTarget(biliSrc, Entry("BV1xx411c7mD", "测试", version = "123"), "https://old-v", audio = "https://old-a")
+        var biliCalls = 0
+        val newBiliTarget =
+            refreshPlaybackTarget(
+                current = oldBiliTarget,
+                biliFetcher = { src, item ->
+                    biliCalls++
+                    PlaybackTarget(src, item, "https://fresh-v", audio = "https://fresh-a")
+                },
+            )
+        assertEquals(1, biliCalls)
+        assertEquals("https://fresh-v", newBiliTarget.url)
+        assertEquals("https://fresh-a", newBiliTarget.audio)
+    }
+
+    @Test
+    fun transferSpeedFormattingAndSlidingWindow() {
+        assertEquals("0 KB/s", formatSpeed(0L))
+        assertEquals("连接中…", formatSpeed(0L, showConnectingWhenZero = true))
+        assertEquals("0 KB/s", formatSpeed(1023L))
+        assertEquals("1 KB/s", formatSpeed(1024L))
+        assertEquals("512 KB/s", formatSpeed(512L * 1024L))
+        assertEquals("1023 KB/s", formatSpeed(1024L * 1024L - 1L))
+        assertEquals("1.0 MB/s", formatSpeed(1024L * 1024L))
+        assertEquals("18.4 MB/s", formatSpeed((18.4 * 1024.0 * 1024.0).toLong()))
+
+        var now = 10_000L
+        val meter = TransferSpeedMeter(windowMs = 1000L, bucketMs = 50L, clockMs = { now })
+        // Transfer 256 KiB at t=10000 and 768 KiB at t=10400 -> 1.0 MiB/s inside window
+        meter.onBytes(256 * 1024, now)
+        now = 10_400L
+        meter.onBytes(768 * 1024, now)
+        assertEquals(1024L * 1024L, meter.bytesPerSec(now))
+        assertEquals(1024L * 1024L, meter.totalBytes())
+        assertEquals("1.0 MB/s", formatSpeed(meter.bytesPerSec(now)))
+
+        // Advance to t=11100: first 256 KiB bucket (10000) expired, 768 KiB remains
+        now = 11_100L
+        assertEquals(768L * 1024L, meter.bytesPerSec(now))
+        assertEquals("768 KB/s", formatSpeed(meter.bytesPerSec(now)))
+
+        // Advance past window -> 0 B/s
+        now = 12_500L
+        assertEquals(0L, meter.bytesPerSec(now))
+
+        // Real AuthReader HTTP download byte counting & live speed meter
+        val server = ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        val chunk = ByteArray(128 * 1024) { (it and 0x7F).toByte() }
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!server.isClosed) runCatching {
+                server.accept().use { s ->
+                    val r = s.getInputStream().bufferedReader()
+                    while (!r.readLine().isNullOrEmpty()) Unit
+                    val head =
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 0-${chunk.size - 1}/${chunk.size}\r\nContent-Length: ${chunk.size}\r\nConnection: close\r\n\r\n"
+                    s.getOutputStream().apply {
+                        write(head.toByteArray())
+                        write(chunk)
+                        flush()
+                    }
+                }
+            }
+        }
+        try {
+            val reader = AuthReader("http://127.0.0.1:${server.localPort}/speed.bin", emptyMap())
+            val out = ByteArray(64 * 1024)
+            assertEquals(out.size, reader.readAt(0L, out, out.size))
+            assertTrue("Expected AuthReader totalBytesRead >= 128 KiB", reader.totalBytesRead() >= chunk.size)
+            assertTrue("Expected AuthReader live bytesPerSec >= 128 KiB/s", reader.bytesPerSec() >= chunk.size)
+            reader.cancelPending()
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun fittedVideoRectSubtitlePgsAndDanmakuBounds() {
+        // 1. Fitted video rect across 16:9, 2.39:1, 4:3, and FSBS across multiple window sizes & glow margins
+        val scopeWide = computeFittedVideoRect(1600f, 900f, 2.39f)
+        assertEquals(1600f, scopeWide.width, 0.5f)
+        assertEquals(1600f / 2.39f, scopeWide.height, 0.5f)
+        assertTrue(scopeWide.top > 100f && scopeWide.bottom < 800f)
+
+        val pillar43 = computeFittedVideoRect(1600f, 900f, 4f / 3f)
+        assertEquals(900f, pillar43.height, 0.5f)
+        assertEquals(1200f, pillar43.width, 0.5f)
+        assertEquals(200f, pillar43.left, 0.5f)
+
+        // FSBS 3840x1080 restores to 16:9
+        val fsbs = computeFittedVideoRect(1280f, 720f, 3840f / 1080f, stereoMode = "FSBS")
+        assertEquals(16f / 9f, fsbs.aspect, 0.01f)
+        assertEquals(1280f, fsbs.width, 0.5f)
+        assertEquals(720f, fsbs.height, 0.5f)
+
+        // With ambient glow margin, fitted rect stays strictly centered inside margin
+        val withGlow = computeFittedVideoRect(1280f, 720f, 16f / 9f, glowMargin = 60f)
+        assertTrue(withGlow.left >= 59.5f && withGlow.top >= 59.5f)
+        assertTrue(withGlow.right <= 1220.5f && withGlow.bottom <= 660.5f)
+
+        // 2. Text subtitle layout scales smoothly on resized window & enforces <= 88% width + safe bottom clamp
+        val largeSub = computeTextSubtitleLayout(1600f, 900f, userFontSp = 28f, userHeightFrac = 0.10f)
+        val smallSub = computeTextSubtitleLayout(640f, 268f, userFontSp = 28f, userHeightFrac = 0.70f)
+        assertTrue(largeSub.maxWidth <= 1600f * 0.88f + 0.01f)
+        assertTrue(smallSub.maxWidth <= 640f * 0.88f + 0.01f)
+        assertTrue("Shrunk window must scale down subtitle font", smallSub.fontSizeSp < largeSub.fontSizeSp)
+        assertTrue("Bottom margin must never push subtitle out of top edge", smallSub.bottomMargin <= 268f - smallSub.fontSizeSp * 2f)
+
+        // 3. PGS bitmap cue rect strictly clamped inside [0, videoW] x [0, videoH] even for out-of-range cues
+        val pgs =
+            computePgsCueRect(
+                videoW = 800f,
+                videoH = 335f,
+                bitmapW = 1920,
+                bitmapH = 400,
+                cueSize = 0.95f,
+                cueBitmapHeight = 0.25f,
+                cuePosition = 0.45f,
+                cueLine = 0.95f,
+                userHeightFrac = 0.0f,
+            )
+        assertTrue(pgs.x >= 0f && pgs.y >= 0f)
+        assertTrue(pgs.x + pgs.width <= 800.01f)
+        assertTrue(pgs.y + pgs.height <= 335.01f)
+
+        // 4. Bili danmaku (scrolling + ultra-long top/bottom centered) strictly bounded on shrunk window
+        val charWidthRatio = 1.0f // ~1em per CJK char
+        val longCenterTop =
+            computeDanmakuPlacement(
+                videoW = 640f,
+                videoH = 360f,
+                mode = 5,
+                danSize = 32,
+                index = 0,
+                progress = 0.5f,
+                areaRatio = 0.5f,
+                measureWidthAtFontPx = { fontPx -> fontPx * 45f * charWidthRatio },
+            )
+        assertTrue("Long centered danmaku must stay <= 92% videoW", longCenterTop.measuredWidthPx <= 640f * 0.92f + 0.5f)
+        assertTrue("Centered danmaku must not overflow left", longCenterTop.x >= 0f)
+        assertTrue("Centered danmaku must not overflow right", longCenterTop.x + longCenterTop.measuredWidthPx <= 640.5f)
+        assertTrue("Top danmaku must stay inside vertical bounds", longCenterTop.topY >= 0f && longCenterTop.topY + longCenterTop.laneHeight <= 360.5f)
+
+        val bottomCenter =
+            computeDanmakuPlacement(
+                videoW = 640f,
+                videoH = 360f,
+                mode = 4,
+                danSize = 25,
+                index = 3,
+                progress = 0.5f,
+                areaRatio = 0.5f,
+                measureWidthAtFontPx = { fontPx -> fontPx * 12f },
+            )
+        assertTrue(bottomCenter.topY >= 0f && bottomCenter.topY + bottomCenter.laneHeight <= 360.5f)
+        assertTrue(bottomCenter.baselineY <= 360.5f)
+
+        val scrollSmall =
+            computeDanmakuPlacement(
+                videoW = 640f,
+                videoH = 360f,
+                mode = 1,
+                danSize = 25,
+                index = 17,
+                progress = 0.3f,
+                areaRatio = 0.5f,
+                measureWidthAtFontPx = { fontPx -> fontPx * 10f },
+            )
+        val scrollLarge =
+            computeDanmakuPlacement(
+                videoW = 1600f,
+                videoH = 900f,
+                mode = 1,
+                danSize = 25,
+                index = 17,
+                progress = 0.3f,
+                areaRatio = 0.5f,
+                measureWidthAtFontPx = { fontPx -> fontPx * 10f },
+            )
+        assertTrue("Scrolling danmaku font scales dynamically with videoH", scrollSmall.fontSizePx < scrollLarge.fontSizePx)
+        assertTrue("Scrolling danmaku Y stays inside area & videoH", scrollSmall.topY >= 0f && scrollSmall.topY + scrollSmall.laneHeight <= 360.5f)
+    }
+
+    @Test
+    fun dolbyVisionProfile8DecoderSelectionAndHevcFallback() {
+        val hwDv = DecoderCandidate("c2.qti.dv.decoder", MimeTypes.VIDEO_DOLBY_VISION, hardwareAccelerated = true, softwareOnly = false)
+        val swDv = DecoderCandidate("c2.sw.dv.decoder", MimeTypes.VIDEO_DOLBY_VISION, hardwareAccelerated = false, softwareOnly = true)
+        val hwHevc10 = DecoderCandidate("c2.qti.hevc.decoder", MimeTypes.VIDEO_H265, hardwareAccelerated = true, softwareOnly = false, supportsMain10 = true)
+        val hwHevc8 = DecoderCandidate("c2.vendor.hevc8.decoder", MimeTypes.VIDEO_H265, hardwareAccelerated = true, softwareOnly = false, supportsMain10 = false)
+        val swHevc10 = DecoderCandidate("c2.android.hevc.decoder", MimeTypes.VIDEO_H265, hardwareAccelerated = false, softwareOnly = true, supportsMain10 = true)
+
+        // 1. Device with native HW DV + HW/SW HEVC (e.g. B3110 Snapdragon XR2+ Gen 2):
+        //    HW DV comes first, followed by SW DV, HW 10-bit HEVC, HW 8-bit HEVC, SW HEVC (deduplicated).
+        val orderedFull =
+            orderDolbyVisionDecoders(
+                dvDecoders = listOf(swDv, hwDv),
+                hevcDecoders = listOf(swHevc10, hwHevc8, hwHevc10, hwDv),
+            )
+        assertEquals(
+            listOf("c2.qti.dv.decoder", "c2.sw.dv.decoder", "c2.qti.hevc.decoder", "c2.vendor.hevc8.decoder", "c2.android.hevc.decoder"),
+            orderedFull.map { it.name },
+        )
+
+        // 2. Device without any DV decoder (e.g. PICO_Space_Pro_63 emulator):
+        //    Seamlessly falls back to HW 10-bit HEVC, then SW HEVC.
+        val goldfishHevc = DecoderCandidate("c2.goldfish.hevc.decoder", MimeTypes.VIDEO_H265, hardwareAccelerated = true, softwareOnly = false, supportsMain10 = true)
+        val orderedFallback =
+            orderDolbyVisionDecoders(
+                dvDecoders = emptyList(),
+                hevcDecoders = listOf(swHevc10, goldfishHevc),
+            )
+        assertEquals(
+            listOf("c2.goldfish.hevc.decoder", "c2.android.hevc.decoder"),
+            orderedFallback.map { it.name },
+        )
+    }
+
+    @Test
+    fun hdrColorInfoAndColorMappingModePolicy() {
+        // 1. Real F1 MKV DV Profile 8.1 stream where Matroska omits Colour element (colorTransfer == NO_VALUE)
+        val f1DvP8 =
+            analyzeVideoColor(
+                sampleMimeType = MimeTypes.VIDEO_DOLBY_VISION,
+                codecs = "dvhe.08.06",
+                colorSpace = Format.NO_VALUE,
+                colorTransfer = Format.NO_VALUE,
+                colorRange = C.COLOR_RANGE_LIMITED,
+            )
+        assertTrue(f1DvP8.isDolbyVision)
+        assertTrue(f1DvP8.isHdr)
+        assertEquals(8, f1DvP8.dvProfile)
+        assertEquals(6, f1DvP8.dvLevel)
+        assertEquals(ShaderTransfer.PQ, f1DvP8.effectiveTransfer)
+        assertTrue(f1DvP8.effectiveBt2020)
+        assertEquals("杜比视界 P8 · BT.2020 PQ", f1DvP8.displayLabel)
+        assertEquals("DV P8", f1DvP8.shortBadge)
+
+        // AUTO -> hardware SDR requested; when codec doesn't tone-map, BT.2390 fallback runs
+        assertEquals(listOf("硬件映射", "BT.2390", "原生直通"), ColorMappingMode.entries.map { it.label })
+        val autoDv = resolveToneMapPipeline(f1DvP8, ColorMappingMode.AUTO, isNativeSurface = false, isMvc3d = false)
+        assertTrue(autoDv.useGpuToneMap)
+        assertTrue(autoDv.needsEyesForColor)
+        assertEquals(ShaderTransfer.PQ, autoDv.shaderTransfer)
+        assertTrue(autoDv.shaderBt2020)
+        assertEquals("BT.2390 着色器 (硬件回落)", autoDv.pipelineLabel)
+
+        // FILMIC -> explicit BT.2390 GPU tone mapping
+        val filmicDv = resolveToneMapPipeline(f1DvP8, ColorMappingMode.FILMIC, isNativeSurface = false, isMvc3d = false)
+        assertTrue(filmicDv.useGpuToneMap)
+        assertEquals("BT.2390 着色器映射", filmicDv.pipelineLabel)
+
+        // When hardware MediaCodec (e.g. Qualcomm XR2+ Gen 2) already tone-mapped DV/HDR to SDR,
+        // GPU shader MUST be bypassed to prevent double tone-mapping!
+        val hwMappedDv =
+            mergeHdrColorInfo(
+                sampleMimeType = MimeTypes.VIDEO_DOLBY_VISION,
+                codecs = "dvhe.08.06",
+                formatColorSpace = C.COLOR_SPACE_BT2020,
+                formatColorTransfer = C.COLOR_TRANSFER_ST2084,
+                formatColorRange = C.COLOR_RANGE_LIMITED,
+                decodedColorSpace = C.COLOR_SPACE_BT709,
+                decodedColorTransfer = C.COLOR_TRANSFER_SDR,
+                decodedColorRange = C.COLOR_RANGE_LIMITED,
+                codecToneMappedToSdr = true,
+            )
+        assertTrue(hwMappedDv.isHdr && hwMappedDv.isDolbyVision && hwMappedDv.codecToneMappedToSdr)
+        assertEquals("DV P8", hwMappedDv.shortBadge)
+        val autoHwDv = resolveToneMapPipeline(hwMappedDv, ColorMappingMode.AUTO, isNativeSurface = false, isMvc3d = false)
+        assertFalse("HW tone-mapped Dolby Vision must NEVER run GPU PQ shader again", autoHwDv.useGpuToneMap)
+        assertFalse(autoHwDv.needsEyesForColor)
+        assertEquals("杜比视界硬件映射 (DM v4.0)", autoHwDv.pipelineLabel)
+
+        // When Qualcomm c2.qti.* hardware maps non-DV HDR10/HLG to dim SDR (203-nit white -> 165/255),
+        // AUTO applies ShaderTransfer.HW_SDR_LIFT exposure calibration (NEVER double-PQ!)
+        val hwMappedHdr10 =
+            mergeHdrColorInfo(
+                sampleMimeType = MimeTypes.VIDEO_H265,
+                codecs = "hev1.2.4.L150.B0",
+                formatColorSpace = C.COLOR_SPACE_BT2020,
+                formatColorTransfer = C.COLOR_TRANSFER_ST2084,
+                formatColorRange = C.COLOR_RANGE_LIMITED,
+                decodedColorSpace = C.COLOR_SPACE_BT709,
+                decodedColorTransfer = C.COLOR_TRANSFER_SDR,
+                decodedColorRange = C.COLOR_RANGE_LIMITED,
+                codecToneMappedToSdr = true,
+            )
+        val autoHwHdr10 = resolveToneMapPipeline(hwMappedHdr10, ColorMappingMode.AUTO, isNativeSurface = false, isMvc3d = false)
+        assertTrue("QTI hardware-mapped HDR10 must engage shadow-anchored exposure lift", autoHwHdr10.useGpuToneMap)
+        assertEquals(ShaderTransfer.HW_SDR_LIFT, autoHwHdr10.shaderTransfer)
+        assertFalse("QTI already converted BT.2020->BT.709, so shaderBt2020 must stay false", autoHwHdr10.shaderBt2020)
+        assertEquals("高通硬件映射 + 影院亮度校准", autoHwHdr10.pipelineLabel)
+
+        assertTrue(shouldRequestCodecSdrToneMap(ColorMappingMode.AUTO, isNativeSurface = false, isMvc3d = false))
+        assertFalse(shouldRequestCodecSdrToneMap(ColorMappingMode.FILMIC, isNativeSurface = false, isMvc3d = false))
+        assertFalse(shouldRequestCodecSdrToneMap(ColorMappingMode.PASSTHROUGH, isNativeSurface = false, isMvc3d = false))
+        assertFalse(shouldRequestCodecSdrToneMap(ColorMappingMode.AUTO, isNativeSurface = true, isMvc3d = false))
+
+        // PASSTHROUGH -> zero-copy P010 bypass when no spatial effects are active; routes to RGBA16F linear HDR Eyes when effects/swap are active
+        assertEquals(ColorMappingMode.PASSTHROUGH, ColorMappingMode.fromPref(-1))
+        assertEquals(ColorMappingMode.PASSTHROUGH, ColorMappingMode.fromPref(99))
+        assertEquals(ColorMappingMode.PASSTHROUGH.prefValue, Prefs().colorMap)
+        val passDv = resolveToneMapPipeline(f1DvP8, ColorMappingMode.PASSTHROUGH, isNativeSurface = false, isMvc3d = false)
+        assertFalse(passDv.useGpuToneMap)
+        assertFalse(passDv.needsEyesForColor)
+        assertEquals("原生 10-bit HDR 直通", passDv.pipelineLabel)
+        assertTrue(
+            shouldBypassEyesForHdrPassthrough(
+                ColorMappingMode.PASSTHROUGH,
+                f1DvP8,
+                isMvc3d = false,
+                isNativeSurface = false,
+                needsEyesSwap = false,
+                hasActiveSpatialEffects = false,
+            )
+        )
+        assertFalse(
+            shouldBypassEyesForHdrPassthrough(
+                ColorMappingMode.PASSTHROUGH,
+                f1DvP8,
+                isMvc3d = false,
+                isNativeSurface = false,
+                needsEyesSwap = false,
+                hasActiveSpatialEffects = true,
+            )
+        )
+        assertFalse(
+            shouldBypassEyesForHdrPassthrough(
+                ColorMappingMode.PASSTHROUGH,
+                f1DvP8,
+                isMvc3d = false,
+                isNativeSurface = false,
+                needsEyesSwap = true,
+                hasActiveSpatialEffects = false,
+            )
+        )
+        assertFalse(
+            shouldBypassEyesForHdrPassthrough(
+                ColorMappingMode.AUTO,
+                f1DvP8,
+                isMvc3d = false,
+                isNativeSurface = false,
+                needsEyesSwap = false,
+                hasActiveSpatialEffects = false,
+            )
+        )
+
+        // 2. HDR10 & HLG & SDR detection
+        val hdr10 = analyzeVideoColor(MimeTypes.VIDEO_H265, "hev1.2.4.L150.B0", C.COLOR_SPACE_BT2020, C.COLOR_TRANSFER_ST2084, C.COLOR_RANGE_LIMITED)
+        assertTrue(hdr10.isHdr && !hdr10.isDolbyVision)
+        assertEquals("HDR10 · BT.2020 PQ", hdr10.displayLabel)
+
+        val hlg = analyzeVideoColor(MimeTypes.VIDEO_H265, "hvc1.2.4.L150.B0", C.COLOR_SPACE_BT2020, C.COLOR_TRANSFER_HLG, C.COLOR_RANGE_LIMITED)
+        assertTrue(hlg.isHdr)
+        assertEquals(ShaderTransfer.HLG, hlg.effectiveTransfer)
+        assertEquals("HLG · BT.2020", hlg.displayLabel)
+        val autoHlg = resolveToneMapPipeline(hlg, ColorMappingMode.AUTO, isNativeSurface = false, isMvc3d = false)
+        assertTrue(autoHlg.useGpuToneMap && autoHlg.shaderTransfer == ShaderTransfer.HLG)
+
+        val sdr = analyzeVideoColor(MimeTypes.VIDEO_H264, "avc1.640028", C.COLOR_SPACE_BT709, C.COLOR_TRANSFER_SDR, C.COLOR_RANGE_LIMITED)
+        assertFalse(sdr.isHdr)
+        assertEquals("SDR · BT.709", sdr.displayLabel)
+        val autoSdr = resolveToneMapPipeline(sdr, ColorMappingMode.AUTO, isNativeSurface = false, isMvc3d = false)
+        assertFalse(autoSdr.useGpuToneMap)
+        assertFalse(autoSdr.needsEyesForColor)
+    }
+
+    @Test
+    fun multichannelSpatialAudioPlanAndFallback() {
+        // 2.0 stereo + AUTO -> OBJECT -> AMBIENT -> CHANNEL -> PLAIN_PCM
+        val stereoAuto = planSpatialAudio(channelCount = 2, hasScreenEntity = true, userSpatialPref = 0)
+        assertEquals("2.0", stereoAuto.channelLayoutTag)
+        assertEquals(
+            listOf(SpatialAudioTier.OBJECT, SpatialAudioTier.AMBIENT, SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM),
+            stereoAuto.preferredTiers,
+        )
+        assertEquals(
+            "跟随银幕 (OBJECT · 2.0 · 已激活)",
+            stereoAuto.describeTier(SpatialAudioTier.OBJECT, fellBack = false, spatializerActive = true),
+        )
+
+        // 5.1 DTS-HD MA / E-AC-3 JOC + AUTO -> AMBIENT (head-tracked HRTF surround!) -> OBJECT -> CHANNEL -> PLAIN_PCM
+        val ch51Auto = planSpatialAudio(channelCount = 6, hasScreenEntity = true, userSpatialPref = 0)
+        assertEquals("5.1", ch51Auto.channelLayoutTag)
+        assertEquals(
+            listOf(SpatialAudioTier.AMBIENT, SpatialAudioTier.OBJECT, SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM),
+            ch51Auto.preferredTiers,
+        )
+        assertEquals(
+            "环绕声场 (AMBIENT · 5.1 · 已激活)",
+            ch51Auto.describeTier(SpatialAudioTier.AMBIENT, fellBack = false, spatializerActive = true),
+        )
+        assertEquals("声道直出 (CHANNEL · 5.1) · 安全回退", ch51Auto.describeTier(SpatialAudioTier.CHANNEL, fellBack = true))
+
+        // 5.1 + explicit OBJECT ("跟随银幕") -> tries OBJECT first, then AMBIENT, CHANNEL, PLAIN_PCM
+        val ch51Forced = planSpatialAudio(channelCount = 6, hasScreenEntity = true, userSpatialPref = 1)
+        assertEquals(
+            listOf(SpatialAudioTier.OBJECT, SpatialAudioTier.AMBIENT, SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM),
+            ch51Forced.preferredTiers,
+        )
+
+        // 7.1 (8ch TrueHD / DTS-HD MA) + AUTO -> AMBIENT head-tracked HRTF surround
+        val ch71Auto = planSpatialAudio(channelCount = 8, hasScreenEntity = true, userSpatialPref = 0)
+        assertEquals("7.1", ch71Auto.channelLayoutTag)
+        assertEquals(
+            listOf(SpatialAudioTier.AMBIENT, SpatialAudioTier.OBJECT, SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM),
+            ch71Auto.preferredTiers,
+        )
+
+        // 2.0 + explicit AMBIENT ("环绕声场", pref == 3) -> AMBIENT first
+        val stereoAmbient = planSpatialAudio(channelCount = 2, hasScreenEntity = true, userSpatialPref = 3)
+        assertEquals(
+            listOf(SpatialAudioTier.AMBIENT, SpatialAudioTier.OBJECT, SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM),
+            stereoAmbient.preferredTiers,
+        )
+
+        // User spatial audio OFF ("关闭", pref == 2) -> CHANNEL -> PLAIN_PCM
+        val ch51Off = planSpatialAudio(channelCount = 6, hasScreenEntity = true, userSpatialPref = 2)
+        assertEquals(listOf(SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM), ch51Off.preferredTiers)
+
+        // SurfaceView (no entity) + AUTO -> AMBIENT (via container binding) -> OBJECT -> CHANNEL -> PLAIN_PCM
+        val ch51NoEntity = planSpatialAudio(channelCount = 6, hasScreenEntity = false, userSpatialPref = 0)
+        assertEquals(
+            listOf(SpatialAudioTier.AMBIENT, SpatialAudioTier.OBJECT, SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM),
+            ch51NoEntity.preferredTiers,
+        )
+    }
+
+    @Test
+    fun biliVipDashMultiQualityAudioAndManualOverride() {
+        val playJson =
+            JSONObject(
+                """{
+                    "quality": 126,
+                    "dash": {
+                        "video": [
+                            {"id": 126, "width": 3840, "height": 2160, "codecs": "hvc1.2.4.H150.90", "codecid": 12, "frameRate": "29.970", "bandwidth": 14672604, "baseUrl": "https://cdn.example/dv.m4s"},
+                            {"id": 120, "width": 3840, "height": 2160, "codecs": "avc1.640033", "codecid": 7, "frameRate": "29.965", "bandwidth": 12598290, "baseUrl": "https://cdn.example/4k_avc.m4s"},
+                            {"id": 120, "width": 3840, "height": 2160, "codecs": "hev1.1.6.L153.90", "codecid": 12, "frameRate": "29.963", "bandwidth": 7031493, "baseUrl": "https://cdn.example/4k_hevc.m4s"},
+                            {"id": 120, "width": 3840, "height": 2160, "codecs": "av01.0.00M.10", "codecid": 13, "frameRate": "29.963", "bandwidth": 5567674, "baseUrl": "https://cdn.example/4k_av1.m4s"},
+                            {"id": 116, "width": 1920, "height": 1080, "codecs": "hev1.1.6.L150.90", "codecid": 12, "frameRate": "59.992", "bandwidth": 2633203, "baseUrl": "https://cdn.example/1080p60_hevc.m4s"},
+                            {"id": 80, "width": 1920, "height": 1080, "codecs": "avc1.640032", "codecid": 7, "frameRate": "29.966", "bandwidth": 1800000, "baseUrl": "https://cdn.example/1080p_avc.m4s"}
+                        ],
+                        "audio": [
+                            {"id": 30280, "codecs": "mp4a.40.2", "bandwidth": 197074, "baseUrl": "https://cdn.example/aac192.m4s"},
+                            {"id": 30216, "codecs": "mp4a.40.2", "bandwidth": 65697, "baseUrl": "https://cdn.example/aac64.m4s"}
+                        ],
+                        "dolby": {
+                            "type": 2,
+                            "audio": [
+                                {"id": 30250, "codecs": "ec-3", "bandwidth": 769173, "baseUrl": "https://cdn.example/dolby.m4s"}
+                            ]
+                        },
+                        "flac": {
+                            "display": true,
+                            "audio": {"id": 30251, "codecs": "fLaC", "bandwidth": 2675949, "baseUrl": "https://cdn.example/hires.m4s"}
+                        }
+                    }
+                }"""
+            )
+
+        // Default auto picks highest VIP tier (126 Dolby Vision) + Hi-Res FLAC (30251), deduplicating qn options & preferring HEVC for 4K
+        val autoSel = selectBiliStreams(playJson, JSONObject())
+        assertEquals(126, autoSel.selectedQn)
+        assertEquals("https://cdn.example/dv.m4s", autoSel.videoUrl)
+        assertEquals(30251, autoSel.selectedAudioId)
+        assertEquals("https://cdn.example/hires.m4s", autoSel.audioUrl)
+        assertEquals(listOf(126, 120, 116, 80), autoSel.videoOptions.map { it.qn })
+        assertEquals("https://cdn.example/4k_hevc.m4s", autoSel.videoOptions.first { it.qn == 120 }.url)
+        assertEquals("HEVC", autoSel.videoOptions.first { it.qn == 120 }.codecLabel)
+        assertEquals(listOf(30251, 30250, 30280, 30216), autoSel.audioOptions.map { it.id })
+        assertEquals("Hi-Res 无损", autoSel.audioOptions[0].label)
+        assertEquals("杜比全景声", autoSel.audioOptions[1].label)
+
+        // Manual override to 4K (120) + Dolby Atmos (30250)
+        val manualSel = selectBiliStreams(playJson, JSONObject(), preferredQn = 120, preferredAudioId = 30250)
+        assertEquals(120, manualSel.selectedQn)
+        assertEquals("https://cdn.example/4k_hevc.m4s", manualSel.videoUrl)
+        assertEquals(30250, manualSel.selectedAudioId)
+        assertEquals("https://cdn.example/dolby.m4s", manualSel.audioUrl)
+
+        // Manual preference for 125 (HDR, not present in this video) gracefully steps down to next highest <= 125 (120 4K)
+        val stepDown = selectBiliStreams(playJson, JSONObject(), preferredQn = 125, preferredAudioId = 30280)
+        assertEquals(120, stepDown.selectedQn)
+        assertEquals(30280, stepDown.selectedAudioId)
+
+        // PCDN mcdn baseUrl automatically upgrades to stable UPOS backupUrl when available
+        val pcdnObj =
+            JSONObject(
+                """{"baseUrl":"https://xy1x.mcdn.bilivideo.cn:4483/v.m4s","backupUrl":["https://upos-sz-mirrorcos.bilivideo.com/v.m4s"]}"""
+            )
+        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/v.m4s", pcdnObj.stream())
+    }
+
+    @Test
+    fun biliCommentsParsingAndTimestampExtraction() {
+        val pageJson =
+            JSONObject(
+                """{
+                    "cursor": {
+                        "all_count": 6453,
+                        "is_end": false,
+                        "pagination_reply": {"next_offset": "cursor_page_2"}
+                    },
+                    "top": {
+                        "upper": {
+                            "rpid": 10001,
+                            "like": 999,
+                            "rcount": 12,
+                            "ctime": 1760000000,
+                            "member": {"uname": "影视飓风", "avatar": "http://i0.hdslb.com/up.jpg"},
+                            "content": {"message": "高能片段空降 03:42 和 1:02:15"},
+                            "reply_control": {"time_desc": "3天前发布", "location": "IP属地：浙江"},
+                            "up_action": {"like": true}
+                        }
+                    },
+                    "replies": [
+                        {
+                            "rpid": 20002,
+                            "like": 420,
+                            "rcount": 5,
+                            "ctime": 1760001000,
+                            "member": {"uname": "空间影院玩家", "avatar": "//i0.hdslb.com/u2.jpg"},
+                            "content": {"message": "全角冒号测试 01：30 画面太震撼了"},
+                            "reply_control": {"time_desc": "2小时前发布", "location": "IP属地：上海"},
+                            "replies": [
+                                {
+                                    "rpid": 20003,
+                                    "like": 11,
+                                    "rcount": 0,
+                                    "member": {"uname": "路人甲", "avatar": ""},
+                                    "content": {"message": "同意！"}
+                                }
+                            ]
+                        }
+                    ]
+                }"""
+            )
+
+        val parsed = parseBiliReplyPage(pageJson)
+        assertEquals(6453, parsed.totalCount)
+        assertFalse(parsed.isEnd)
+        assertEquals("cursor_page_2", parsed.nextOffset)
+        assertEquals(2, parsed.replies.size)
+        assertTrue(parsed.replies[0].pinned)
+        assertTrue(parsed.replies[0].upLiked)
+        assertEquals("https://i0.hdslb.com/up.jpg", parsed.replies[0].avatar)
+        assertEquals("浙江", parsed.replies[0].location)
+        assertEquals("3天前", parsed.replies[0].timeDesc)
+        assertEquals(1, parsed.replies[1].previewReplies.size)
+        assertEquals("https://i0.hdslb.com/u2.jpg", parsed.replies[1].avatar)
+
+        // Sub-replies pagination
+        val subJson =
+            JSONObject(
+                """{
+                    "page": {"num": 1, "size": 10, "count": 19},
+                    "replies": [
+                        {"rpid": 30001, "like": 3, "member": {"uname": "子评论A"}, "content": {"message": "空降 00:45"}}
+                    ]
+                }"""
+            )
+        val (subs, hasMore) = parseBiliSubReplies(subJson)
+        assertEquals(1, subs.size)
+        assertTrue(hasMore)
+
+        // Timestamp parser: MM:SS, HH:MM:SS, fullwidth colon, invalid seconds, and duration clamping
+        val segs1 = parseCommentTimestamps("高能片段空降 03:42 和 1:02:15 以及全角 01：30！")
+        val tsList = segs1.mapNotNull { it.timestampMs }
+        assertEquals(listOf(222_000L, 3_735_000L, 90_000L), tsList)
+
+        val clamped = parseCommentTimestamps("空降 01:30 超过时长 25:00 无效 01:99", maxDurationMs = 300_000L)
+        assertEquals(listOf(90_000L), clamped.mapNotNull { it.timestampMs })
+    }
+
+    @Test
+    fun sidebarDanmakuWindowAndDisplayModes() {
+        val list =
+            (0 until 300).map { i ->
+                Dan(at = i * 1000L, mode = 1, size = 25, color = 0xFFFFFF, text = "dm-$i")
+            }
+        // At t = 250_000ms with maxItems=50, window ends around 252s and activeIndex points to 250s
+        val win = computeDanmakuStreamWindow(list, currentTimeMs = 250_000L, lookBehindMs = 180_000L, lookAheadMs = 2_000L, maxItems = 50)
+        assertEquals(50, win.items.size)
+        assertTrue(win.activeIndex in win.items.indices)
+        assertEquals(250_000L, win.items[win.activeIndex].at)
+        assertEquals("dm-250", win.items[win.activeIndex].text)
+
+        // Before first danmaku shows upcoming preview without active highlight
+        val early = computeDanmakuStreamWindow(listOf(Dan(50_000L, 1, 25, 0xFFFFFF, "later")), currentTimeMs = 5_000L)
+        assertEquals(1, early.items.size)
+        assertEquals(-1, early.activeIndex)
+
+        // DanmakuDisplayMode pref round-trip
+        assertEquals(DanmakuDisplayMode.OVERLAY, DanmakuDisplayMode.fromPref(0))
+        assertEquals(DanmakuDisplayMode.SIDEBAR, DanmakuDisplayMode.fromPref(1))
+        assertEquals(DanmakuDisplayMode.BOTH, DanmakuDisplayMode.fromPref(2))
+        assertEquals(DanmakuDisplayMode.OVERLAY, DanmakuDisplayMode.fromPref(99))
+    }
+
+    @Test
+    fun biliLoggedInFeedsAndCookieCsrfParsing() {
+        // 1. Dynamic video feed
+        val dynJson =
+            JSONObject(
+                """{
+                    "has_more": true,
+                    "offset": "dyn_off_2",
+                    "items": [{
+                        "modules": {
+                            "module_author": {"name": "科技美学", "pub_time": "10分钟前"},
+                            "module_dynamic": {
+                                "major": {
+                                    "archive": {
+                                        "bvid": "BV1xx411c7mD",
+                                        "aid": "12345",
+                                        "title": "4K 实测",
+                                        "cover": "http://i0.hdslb.com/c.jpg",
+                                        "duration_text": "12:34",
+                                        "stat": {"play": "2.4万"}
+                                    }
+                                }
+                            }
+                        }
+                    }]
+                }"""
+            )
+        val (dynItems, dynOff) = parseBiliDynamicFeed(dynJson)
+        assertEquals("dyn_off_2", dynOff)
+        assertEquals(1, dynItems.size)
+        assertEquals("BV1xx411c7mD", dynItems[0].id)
+        assertEquals(754_000L, dynItems[0].duration)
+        assertTrue(dynItems[0].art.startsWith("https://"))
+
+        // 2. Cloud history feed with resume progress & finished flag
+        val histJson =
+            JSONObject(
+                """{
+                    "cursor": {"max": 98765, "view_at": 1790000000, "business": "archive"},
+                    "list": [
+                        {
+                            "title": "续播视频",
+                            "cover": "https://i0.hdslb.com/h1.jpg",
+                            "author_name": "UP1",
+                            "progress": 102,
+                            "duration": 262,
+                            "history": {"bvid": "BV1GjPCzKE1c", "oid": 111, "cid": 222}
+                        },
+                        {
+                            "title": "已看完视频",
+                            "cover": "https://i0.hdslb.com/h2.jpg",
+                            "author_name": "UP2",
+                            "progress": -1,
+                            "duration": 180,
+                            "history": {"bvid": "BV1NGZtBwELa", "oid": 333, "cid": 444}
+                        }
+                    ]
+                }"""
+            )
+        val (histItems, histCur) = parseBiliHistoryFeed(histJson)
+        assertEquals("98765|1790000000|archive", histCur)
+        assertEquals(2, histItems.size)
+        assertEquals(102_000L, histItems[0].progress)
+        assertEquals("222", histItems[0].version)
+        assertEquals("续播 01:42", histItems[0].subtitle)
+        assertEquals(0L, histItems[1].progress)
+        assertEquals("已看完", histItems[1].subtitle)
+
+        // 3. Favorites folders + resources + toview
+        val folders =
+            parseBiliFavFolders(
+                JSONObject("""{"list":[{"id":64201296,"title":"默认收藏夹","media_count":15}]}""")
+            )
+        assertEquals(listOf("toview", "fav:64201296"), folders.map { it.id })
+        val (favRes, favMore) =
+            parseBiliFavResources(
+                JSONObject(
+                    """{
+                        "has_more": true,
+                        "medias": [
+                            {"bvid": "BV1ArCLzkE8z", "id": 999, "attr": 0, "title": "好片", "cover": "http://i0.hdslb.com/f.jpg", "duration": 703, "upper": {"name": "作者"}, "cnt_info": {"play": 15644}},
+                            {"bvid": "BV1dead00000", "id": 1000, "attr": 9, "title": "已失效视频", "cover": "", "duration": 0}
+                        ]
+                    }"""
+                )
+            )
+        assertTrue(favMore)
+        assertEquals(1, favRes.size)
+        assertEquals("BV1ArCLzkE8z", favRes[0].id)
+
+        val toView =
+            parseBiliToView(
+                JSONObject(
+                    """{"list":[{"bvid":"BV1U5U7ziEGn","aid":555,"cid":666,"title":"稍后再看样片","pic":"http://i0.hdslb.com/tv.jpg","duration":240,"progress":35,"owner":{"name":"音乐UP"},"stat":{"view":12000}}]}"""
+                )
+            )
+        assertEquals(1, toView.size)
+        assertEquals(35_000L, toView[0].progress)
+
+        // 4. Safe cookie CSRF extraction
+        assertEquals("tok_abc123", extractCookieValue("SESSDATA=xxx; bili_jct=tok_abc123; DedeUserID=99", "bili_jct"))
+        assertEquals("", extractCookieValue("SESSDATA=xxx", "bili_jct"))
+    }
+
+    @Test
+    fun photonDanmakuStreamFoldingAndActiveIndex() {
+        // 1. Normalization trims edges, collapses inner spaces, folds fullwidth punctuation,
+        //    converts high-frequency Traditional Chinese to Simplified, strips edge brackets/punctuation, and ignores ASCII case
+        assertEquals("gg wp", normalizeDanmakuText("  GG   Wp  "))
+        assertEquals("无限进步", normalizeDanmakuText("  无限进步！ "))
+        assertEquals("无限进步", normalizeDanmakuText("  无限进步 "))
+        assertEquals("无限进步", normalizeDanmakuText("無限進步"))
+        assertEquals("无限进步", normalizeDanmakuText("《无限进步》"))
+        assertEquals("无限进步", normalizeDanmakuText("【無限進步】！！！"))
+        assertEquals("画质太顶了", normalizeDanmakuText("「畫質太頂了」~"))
+
+        // 2. Traditional/Simplified + brackets/punctuation burst folds into single bubble (count = 4)
+        val tradPunctBurst =
+            listOf(
+                Dan(at = 10_000L, mode = 1, size = 25, color = 0xFFFFFF, text = "无限进步"),
+                Dan(at = 11_000L, mode = 1, size = 25, color = 0xFFFFFF, text = "無限進步"),
+                Dan(at = 12_500L, mode = 1, size = 25, color = 0xFFFFFF, text = "无限进步!"),
+                Dan(at = 14_000L, mode = 1, size = 25, color = 0xFFFFFF, text = "《无限进步》"),
+            )
+        val tradFolded = foldDanmakuStream(tradPunctBurst, currentTimeMs = 14_500L, windowMs = 12_000L)
+        assertEquals(1, tradFolded.items.size)
+        assertEquals(4, tradFolded.items[0].count)
+        assertEquals("无限进步", tradFolded.items[0].normalizedText)
+        assertEquals(10_000L, tradFolded.items[0].firstAt)
+        assertEquals(14_000L, tradFolded.items[0].lastAt)
+        assertEquals(0, tradFolded.activeIndex)
+
+        // 3. Spam burst within 12s window folds into single bubble with count & preserves firstAt/lastAt
+        val raw =
+            listOf(
+                Dan(at = 27_000L, mode = 1, size = 25, color = 0xFFFFFF, text = "无限进步"),
+                Dan(at = 27_300L, mode = 1, size = 25, color = 0xFF66CC, text = "画质太顶了"),
+                Dan(at = 27_600L, mode = 1, size = 25, color = 0xFFFFFF, text = "  无限进步  "),
+                Dan(at = 28_100L, mode = 1, size = 25, color = 0xFFFFFF, text = "无限进步"),
+                Dan(at = 29_500L, mode = 1, size = 25, color = 0xFFFFFF, text = "GG   wp"),
+                Dan(at = 30_200L, mode = 1, size = 25, color = 0xFFFFFF, text = "gg wp"),
+                Dan(at = 31_000L, mode = 1, size = 25, color = 0xFFFFFF, text = "无限进步"),
+                // Outside 12s window from 27_000L -> starts a fresh separate bubble
+                Dan(at = 42_000L, mode = 1, size = 25, color = 0xFFFFFF, text = "无限进步"),
+                Dan(at = 43_000L, mode = 1, size = 25, color = 0xFFFFFF, text = "无限进步"),
+            )
+
+        // At t = 31_200L: first "无限进步" burst (27s..31s, count=4) is the most recently active bubble
+        val foldedAt31 = foldDanmakuStream(raw, currentTimeMs = 31_200L, windowMs = 12_000L)
+        assertEquals(4, foldedAt31.items.size)
+
+        val firstBurst = foldedAt31.items[0]
+        assertEquals("无限进步", firstBurst.text)
+        assertEquals(4, firstBurst.count)
+        assertEquals(27_000L, firstBurst.firstAt)
+        assertEquals(31_000L, firstBurst.lastAt)
+
+        val uniqueMsg = foldedAt31.items[1]
+        assertEquals("画质太顶了", uniqueMsg.text)
+        assertEquals(1, uniqueMsg.count)
+        assertEquals(0xFF66CC, uniqueMsg.color)
+
+        val caseFolded = foldedAt31.items[2]
+        assertEquals(2, caseFolded.count)
+        assertEquals(29_500L, caseFolded.firstAt)
+        assertEquals(30_200L, caseFolded.lastAt)
+
+        val secondBurst = foldedAt31.items[3]
+        assertEquals("无限进步", secondBurst.text)
+        assertEquals(2, secondBurst.count)
+        assertEquals(42_000L, secondBurst.firstAt)
+        assertEquals(43_000L, secondBurst.lastAt)
+
+        // Active index tracks latest timestamp (31_000L in index 0 > 30_200L in index 2)
+        assertEquals(0, foldedAt31.activeIndex)
+
+        // At t = 42_500L: second burst is active
+        val foldedAt42 = foldDanmakuStream(raw, currentTimeMs = 42_500L, windowMs = 12_000L)
+        assertEquals(3, foldedAt42.activeIndex)
+
+        // Before first danmaku -> activeIndex is -1
+        val foldedEarly = foldDanmakuStream(raw, currentTimeMs = 10_000L, windowMs = 12_000L)
+        assertEquals(-1, foldedEarly.activeIndex)
+
+        // Empty list returns empty stream
+        val empty = foldDanmakuStream(emptyList(), currentTimeMs = 5_000L)
+        assertTrue(empty.items.isEmpty())
+        assertEquals(-1, empty.activeIndex)
+    }
+
+    @Test
+    fun scrubPreviewHorizontalBoundaryClamp() {
+        val barW = 640f
+        val trackStart = 89f
+        val trackW = 458f
+        val bubbleW = 74f
+        val edgePad = 16f
+
+        // Midpoint centers cleanly over drag anchor (89 + 229 - 37 = 281)
+        val mid = computeScrubPreviewLeftX(0.5f, trackStart, trackW, bubbleW, barW, edgePad)
+        assertEquals(281f, mid, 0.01f)
+
+        // Left extreme (0f) clamps safely inside left edge even when track starts near 0
+        val leftClamp = computeScrubPreviewLeftX(0f, 10f, 500f, bubbleW, barW, edgePad)
+        assertEquals(edgePad, leftClamp, 0.01f)
+
+        // Right extreme (1f) clamps safely inside right edge even when track ends near containerWidth
+        val rightClamp = computeScrubPreviewLeftX(1f, 10f, 620f, bubbleW, barW, edgePad)
+        assertEquals(barW - bubbleW - edgePad, rightClamp, 0.01f)
+
+        // Out-of-range fractions (<0 or >1) clamp safely without NaN or overflow
+        val under = computeScrubPreviewLeftX(-0.5f, 0f, 640f, bubbleW, barW, edgePad)
+        val over = computeScrubPreviewLeftX(1.5f, 0f, 640f, bubbleW, barW, edgePad)
+        assertEquals(edgePad, under, 0.01f)
+        assertEquals(barW - bubbleW - edgePad, over, 0.01f)
+    }
+
+    @Test
+    fun globalCinemaPrefsMergePreservesPerVideoState() {
+        val embyVideoA =
+            Prefs(
+                pos = 123_456L,
+                mode = "3D MVC",
+                swap = true,
+                aspect = 2,
+                audio = "pid:4355",
+                text = "pid:4608",
+                delay = 0.5f,
+                feather = 2,
+                glow = 0.78f,
+                glowEnabled = true,
+                envDim = 0.45f,
+                envTint = false,
+                corner = 2,
+                colorMap = 1,
+                spatial = 2,
+                size = 34f,
+                dm = false,
+                area = 0.5f,
+            )
+        val extracted =
+            extractGlobalCinemaPrefs(
+                embyVideoA,
+                isBili = false,
+                previousBiliArea = 0.40f,
+                previousBiliDm = true,
+            )
+        assertTrue(extracted.glowEnabled)
+        assertEquals(0.78f, extracted.glow, 0.001f)
+        assertEquals(2, extracted.feather)
+        assertEquals(0.45f, extracted.envDim, 0.001f)
+        assertFalse(extracted.envTint)
+        assertEquals(2, extracted.corner)
+        assertEquals(0.40f, extracted.biliArea!!, 0.001f)
+        assertEquals(true, extracted.biliDm)
+
+        // Applying onto Video B (previously watched Emby episode) inherits Tier 3 look & atmosphere,
+        // preserves Tier 2 (pos/audio/text), and resets ALL Tier 1 session fields (colorMap/delay/aspect/mode/swap/etc.).
+        val videoB =
+            Prefs(
+                pos = 999_000L,
+                mode = "HSBS",
+                swap = true,
+                aspect = 2,
+                audio = "track-2",
+                text = "sub-1",
+                delay = -0.2f,
+                colorMap = 0,
+                autoCrop = 0,
+                playSpeed = 1.5f,
+            )
+        val mergedB = applyGlobalCinemaPrefs(videoB, extracted, isBili = false)
+        assertEquals(999_000L, mergedB.pos)
+        assertEquals("track-2", mergedB.audio)
+        assertEquals("sub-1", mergedB.text)
+        assertEquals("2D", mergedB.mode)
+        assertFalse(mergedB.swap)
+        assertEquals(0, mergedB.aspect)
+        assertEquals(0f, mergedB.delay, 0.001f)
+        assertEquals(DEFAULT_COLOR_MAP_PREF, mergedB.colorMap)
+        assertEquals(DEFAULT_AUTO_CROP_PREF, mergedB.autoCrop)
+        assertEquals(DEFAULT_MVC_AUTO_CROP_PREF, mergedB.mvcAutoCrop)
+        assertEquals(1.0f, mergedB.playSpeed, 0.001f)
+        assertFalse("Emby must never inherit Bili dm=true", mergedB.dm)
+        assertTrue(mergedB.glowEnabled)
+        assertEquals(0.78f, mergedB.glow, 0.001f)
+        assertEquals(2, mergedB.feather)
+        assertEquals(0.45f, mergedB.envDim, 0.001f)
+        assertFalse(mergedB.envTint)
+        assertEquals(2, mergedB.corner)
+        assertEquals(34f, mergedB.size, 0.001f)
+
+        // Applying onto a Bili video preserves Bili's saved dm/area and inherits Tier 3 glow
+        val biliDefault = Prefs(pos = 0L, dm = true, area = 0.35f)
+        val mergedBili = applyGlobalCinemaPrefs(biliDefault, extracted, isBili = true)
+        assertTrue(mergedBili.dm)
+        assertEquals(0.40f, mergedBili.area, 0.001f)
+        assertTrue(mergedBili.glowEnabled)
+    }
+
+    @Test
+    fun aspectAwareTargetPlayerWindowSize() {
+        // Standard 16:9 presets
+        assertEquals(TargetWindowSize(1280, 720), computeTargetPlayerWindowSize(1280, 16f / 9f))
+        assertEquals(TargetWindowSize(1600, 900), computeTargetPlayerWindowSize(1600, 16f / 9f))
+        assertEquals(TargetWindowSize(2048, 1152), computeTargetPlayerWindowSize(2048, 16f / 9f))
+
+        // 2.39:1 Cinemascope adapts height tightly to avoid tall dead letterbox bars
+        val scope = computeTargetPlayerWindowSize(1600, 2.39f)
+        assertEquals(1600, scope.widthDp)
+        assertTrue("2.39:1 height should be ~669dp, was ${scope.heightDp}", scope.heightDp in 665..675)
+
+        // 4:3 classic aspect ratio caps height near comfortable 16:9 theater height (~972dp) so bottom bar & icon stay in view
+        val classic = computeTargetPlayerWindowSize(1600, 4f / 3f)
+        assertEquals(1296, classic.widthDp)
+        assertEquals(972, classic.heightDp)
+
+        // 9:16 portrait video stays tightly fitted horizontally (506x900) with zero forced empty side bars!
+        val portrait = computeTargetPlayerWindowSize(1600, 9f / 16f)
+        assertEquals(506, portrait.widthDp)
+        assertEquals(900, portrait.heightDp)
+
+        // Dragged window with mismatched aspect triggers clean aspect snap so PICO bottom icon & controls hug video
+        val drifted =
+            evaluateDraggedPlayerWindow(
+                actualWidthDp = 1800,
+                actualHeightDp = 1100,
+                fittedWidthDp = 1800f,
+                fittedHeightDp = 753f,
+                videoAspect = 2.39f,
+                currentPreferredWidthDp = 1600,
+            )
+        assertTrue(drifted.preferredChanged)
+        assertEquals(1800, drifted.newPreferredWidthDp)
+        assertTrue(drifted.needsAspectSnap)
+
+        val snug =
+            evaluateDraggedPlayerWindow(
+                actualWidthDp = 1800,
+                actualHeightDp = 753,
+                fittedWidthDp = 1800f,
+                fittedHeightDp = 753f,
+                videoAspect = 2.39f,
+                currentPreferredWidthDp = 1800,
+            )
+        assertFalse(snug.preferredChanged)
+        assertFalse(snug.needsAspectSnap)
+
+        // Ambient glow halo expands height cleanly while staying inside [640..2700] x [360..1800]
+        val glowed = computeTargetPlayerWindowSize(1600, 16f / 9f, glowMarginDp = 68f)
+        assertEquals(1600, glowed.widthDp)
+        assertTrue(glowed.heightDp in 950..970)
+    }
+
+    @Test
+    fun embyVideoColorHintAndDecodedVuiHdrMerge() {
+        // Real Emby《梦响年代》S01E01 MediaSource payload (HEVC Main10 HDR10, MKV omits EBML Colour element)
+        val dreamSource =
+            JSONObject(
+                """{
+                    "Id": "mediasource_71838",
+                    "Container": "mkv",
+                    "MediaStreams": [
+                        {
+                            "Type": "Video",
+                            "Codec": "hevc",
+                            "Profile": "Main 10",
+                            "Width": 3840,
+                            "Height": 2160,
+                            "VideoRange": "HDR",
+                            "VideoRangeType": "HDR10",
+                            "ColorTransfer": "smpte2084",
+                            "ColorSpace": "bt2020nc",
+                            "ColorPrimaries": "bt2020",
+                            "ColorRange": "tv"
+                        }
+                    ]
+                }"""
+            )
+        val hint = parseEmbyVideoColorHint(dreamSource)
+        assertNotNull(hint)
+        assertEquals(MimeTypes.VIDEO_H265, hint!!.sampleMimeType)
+        assertEquals(C.COLOR_TRANSFER_ST2084, hint.colorTransfer)
+        assertEquals(C.COLOR_SPACE_BT2020, hint.colorSpace)
+        assertEquals(C.COLOR_RANGE_LIMITED, hint.colorRange)
+
+        // Frame 0 (before Media3 Format or MediaCodec VUI) already activates HDR10 + GPU Filmic Tone-Map
+        val frame0 =
+            mergeHdrColorInfo(
+                sampleMimeType = MimeTypes.VIDEO_H265,
+                codecs = "hvc1.2.4.L150.B0",
+                formatColorSpace = Format.NO_VALUE,
+                formatColorTransfer = Format.NO_VALUE,
+                formatColorRange = Format.NO_VALUE,
+                hint = hint,
+            )
+        assertTrue(frame0.isHdr)
+        assertEquals(ShaderTransfer.PQ, frame0.effectiveTransfer)
+        assertTrue(frame0.effectiveBt2020)
+        assertEquals("HDR10 · BT.2020 PQ", frame0.displayLabel)
+        val decision = resolveToneMapPipeline(frame0, ColorMappingMode.AUTO, isNativeSurface = false, isMvc3d = false)
+        assertTrue(decision.useGpuToneMap)
+        assertEquals("BT.2390 着色器 (硬件回落)", decision.pipelineLabel)
+
+        // Local / WebDAV MKV with NO Emby hint and NO EBML Colour, discovered purely via MediaCodec SPS VUI
+        val localHdr =
+            mergeHdrColorInfo(
+                sampleMimeType = MimeTypes.VIDEO_H265,
+                codecs = "hev1.2.4.L150.B0",
+                formatColorSpace = Format.NO_VALUE,
+                formatColorTransfer = Format.NO_VALUE,
+                formatColorRange = Format.NO_VALUE,
+                decodedColorSpace = C.COLOR_SPACE_BT2020,
+                decodedColorTransfer = C.COLOR_TRANSFER_ST2084,
+                decodedColorRange = C.COLOR_RANGE_LIMITED,
+                hint = null,
+            )
+        assertTrue(localHdr.isHdr)
+        assertEquals("HDR10 · BT.2020 PQ", localHdr.displayLabel)
+
+        // Standard SDR remains untouched (no GPU tone-map overhead)
+        val sdr =
+            mergeHdrColorInfo(
+                sampleMimeType = MimeTypes.VIDEO_H264,
+                codecs = "avc1.640028",
+                formatColorSpace = C.COLOR_SPACE_BT709,
+                formatColorTransfer = C.COLOR_TRANSFER_SDR,
+                formatColorRange = C.COLOR_RANGE_LIMITED,
+                decodedColorSpace = C.COLOR_SPACE_BT709,
+                decodedColorTransfer = C.COLOR_TRANSFER_SDR,
+                decodedColorRange = C.COLOR_RANGE_LIMITED,
+                hint = null,
+            )
+        assertFalse(sdr.isHdr)
+        assertFalse(resolveToneMapPipeline(sdr, ColorMappingMode.AUTO, false, false).useGpuToneMap)
+    }
+
+    @Test
+    fun mvcAudioSyncActionClassifier() {
+        // Post-track-switch audio packet +2.25s ahead of rendered video -> WAIT_FOR_VIDEO (no frame drops!)
+        assertEquals(
+            AudioSyncAction.WAIT_FOR_VIDEO,
+            classifyAudioSyncAction(audioPtsUs = 12_250_000L, videoPtsUs = 10_000_000L),
+        )
+        // Stale packet >200ms behind video -> DROP_STALE
+        assertEquals(
+            AudioSyncAction.DROP_STALE,
+            classifyAudioSyncAction(audioPtsUs = 9_500_000L, videoPtsUs = 10_000_000L),
+        )
+        // In-window audio packet -> PLAY immediately
+        assertEquals(
+            AudioSyncAction.PLAY,
+            classifyAudioSyncAction(audioPtsUs = 10_050_000L, videoPtsUs = 10_000_000L),
+        )
+        // Uninitialized video PTS (-1) -> PLAY immediately on startup
+        assertEquals(
+            AudioSyncAction.PLAY,
+            classifyAudioSyncAction(audioPtsUs = 1_000_000L, videoPtsUs = -1L),
+        )
+    }
+
+    @Test
+    fun dtsHdFramerMergesCoreAndXllAndDropsOrphanExtension() {
+        val framer = DtsHdFramer()
+        val emitted = mutableListOf<Pair<ByteArray, Long>>()
+
+        val core1 = byteArrayOf(0x7F, 0xFE.toByte(), 0x80.toByte(), 0x01, 0x11, 0x22)
+        val xll1 = byteArrayOf(0x64, 0x58, 0x20, 0x25, 0x33, 0x44, 0x55)
+        val core2 = byteArrayOf(0x7F, 0xFE.toByte(), 0x80.toByte(), 0x01, 0x66, 0x77)
+        val core3 = byteArrayOf(0x7F, 0xFE.toByte(), 0x80.toByte(), 0x01, 0x88.toByte(), 0x99.toByte())
+        val xll3 = byteArrayOf(0x64, 0x58, 0x20, 0x25, 0xAA.toByte())
+
+        // 1. Orphan leading XLL extension (e.g. immediately after seek/track switch) MUST be discarded
+        framer.push(xll1, 1000L) { b, pts -> emitted.add(b to pts) }
+        assertTrue("Orphan leading XLL must not be emitted", emitted.isEmpty())
+
+        // 2. Core + XLL pair (Aquaman PID 0x1100 Blu-ray layout) merges into ONE access unit with zero latency
+        framer.push(core1, 10_000L) { b, pts -> emitted.add(b to pts) }
+        assertEquals(0, emitted.size)
+        framer.push(xll1, 10_000L) { b, pts -> emitted.add(b to pts) }
+        assertEquals(1, emitted.size)
+        assertEquals(10_000L, emitted[0].second)
+        assertEquals(core1.size + xll1.size, emitted[0].first.size)
+        assertTrue(DtsHdFramer.isDtsCoreSync(emitted[0].first))
+        assertEquals(0x64.toByte(), emitted[0].first[core1.size])
+
+        // 3. Core-only frame followed by next Core flushes the previous Core cleanly
+        framer.push(core2, 20_667L) { b, pts -> emitted.add(b to pts) }
+        framer.push(core3, 31_333L) { b, pts -> emitted.add(b to pts) }
+        assertEquals(2, emitted.size)
+        assertEquals(20_667L, emitted[1].second)
+        assertEquals(core2.size, emitted[1].first.size)
+
+        // 4. Subsequent XLL closes frame 3 immediately
+        framer.push(xll3, 31_333L) { b, pts -> emitted.add(b to pts) }
+        assertEquals(3, emitted.size)
+        assertEquals(31_333L, emitted[2].second)
+        assertEquals(core3.size + xll3.size, emitted[2].first.size)
+    }
+
+    @Test
+    fun playerAugmentOffsetsHugFittedVideoAndCropBlackBars() {
+        // 1. Aquaman 1920x1080 Blu-ray with 140px top/bottom black bars -> 2.40:1 active aspect
+        val cropFrac = 140f / 1080f
+        val croppedAspect = effectiveVideoAspect(16f / 9f, aspectPreset = 0, stereoMode = "2D", cropTopFrac = cropFrac, cropBottomFrac = cropFrac)
+        assertEquals(2.40f, croppedAspect, 0.01f)
+
+        // Manual 2.39:1 preset on 16:9 computes ~12.8% vertical crop instead of vertical squish
+        val manualCrop = computeManualVerticalCrop(16f / 9f, aspectPreset = 2)
+        assertTrue("Expected ~0.128 crop, got $manualCrop", manualCrop in 0.124f..0.132f)
+        // Already 2.39:1 source needs 0 extra crop
+        assertEquals(0f, computeManualVerticalCrop(2.39f, aspectPreset = 2), 0.001f)
+
+        // 2. Spatial Ambient Edge Glow extends freely in 3D space (computeGlowMarginDp == 0f so video
+        // never shrinks), while computeGlowHaloMeters gives a lush ~43% outer aura; Augment offsets
+        // still pull bottom bar & side wings inward tightly to fittedRect on letterboxed/custom windows!
+        assertEquals(0f, computeGlowMarginDp(glowActive = true, glow = 0.72f), 0.001f)
+        val haloM = computeGlowHaloMeters(widthMeter = 1.0f, heightMeter = 0.42f, glowActive = true, glow = 0.72f)
+        assertTrue("3D optical halo should be ~0.18m per side, got $haloM", haloM in 0.16f..0.21f)
+        val fitted = computeFittedVideoRect(windowW = 1280f, windowH = 720f, rawRatio = 2.39f, glowMargin = 0f)
+        val offsets = computePlayerAugmentOffsets(windowW = 1280f, windowH = 720f, fittedRect = fitted)
+        val expectedVertInset = (720f - fitted.height) * 0.5f
+        val expectedHorizInset = (1280f - fitted.width) * 0.5f
+        assertEquals(-expectedVertInset + 14f, offsets.bottomBarOffsetY, 0.01f)
+        assertEquals(-expectedHorizInset + 12f, offsets.rightDrawerOffsetX, 0.01f)
+        assertEquals(expectedHorizInset - 10f, offsets.leftWingOffsetX, 0.01f)
+        assertTrue("Compact 2.39:1 side drawer height adapts smoothly", offsets.sidePanelHeight in 440f..560f)
+
+        // 3. PGS bitmap cue remapping inside cropped 2.40:1 frame stays inside active bounds
+        val pgs = computePgsCueRect(
+            videoW = 1600f,
+            videoH = 667f,
+            bitmapW = 900,
+            bitmapH = 120,
+            cueSize = 900f / 1920f,
+            cueBitmapHeight = 120f / 1080f,
+            cuePosition = 510f / 1920f,
+            cueLine = 820f / 1080f,
+            userHeightFrac = 0.1f,
+            cropTopFrac = cropFrac,
+            cropBottomFrac = cropFrac,
+        )
+        assertTrue(pgs.y >= 0f && pgs.y + pgs.height <= 667f)
+        assertTrue("Remapped PGS height preserves original physical height", pgs.height in 95f..105f)
+    }
+
+    @Test
+    fun spatialAmbientFieldAndFourSidedBlackBarDetection() {
+        // 1. 2D Spatial Ambient Field preserves distinct local colors (red left, cyan right, never muddy average!)
+        val w = 32
+        val h = 90
+        val rgba = ByteArray(w * h * 4)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = (y * w + x) * 4
+                val isBar = y < 12 || y >= h - 12 // ~13.3% symmetric top/bottom black bars (2.40:1)
+                if (isBar) {
+                    rgba[idx] = 0; rgba[idx + 1] = 0; rgba[idx + 2] = 0; rgba[idx + 3] = 255.toByte()
+                } else if (x < w / 2) {
+                    // Bright crimson left half
+                    rgba[idx] = 240.toByte(); rgba[idx + 1] = 20; rgba[idx + 2] = 30; rgba[idx + 3] = 255.toByte()
+                } else {
+                    // Vivid cyan right half
+                    rgba[idx] = 20; rgba[idx + 1] = 220.toByte(); rgba[idx + 2] = 245.toByte(); rgba[idx + 3] = 255.toByte()
+                }
+            }
+        }
+        val bars = detectFrameBlackBarsFromRgba(rgba, w, h)
+        assertNotNull(bars)
+        assertEquals(0f, bars!!.left, 0.001f)
+        assertTrue("Expected ~0.133 letterbox crop, got ${bars.top}", bars.top in 0.12f..0.15f)
+        assertEquals(bars.top, bars.bottom, 0.001f)
+
+        val field = extractAmbientFieldFromRgba(rgba, w, h, 0f, bars.top, 0f, bars.bottom)
+        val leftCell = (7 * AmbientField.GRID_W + 1) * 3
+        val rightCell = (7 * AmbientField.GRID_W + (AmbientField.GRID_W - 2)) * 3
+        assertTrue("Left edge cell must preserve crimson red", field.rgb[leftCell] > 0.85f && field.rgb[leftCell + 2] < 0.2f)
+        assertTrue("Right edge cell must preserve vivid cyan", field.rgb[rightCell + 2] > 0.85f && field.rgb[rightCell] < 0.2f)
+
+        // Temporal smoother glides cleanly toward target without overshoot
+        val smoother = AmbientFieldSmoother(tauSec = 0.24f)
+        val step1 = smoother.step(field, 0.042f)
+        assertTrue(step1.rgb[leftCell] in 0.50f..0.75f)
+        val step2 = smoother.step(field, 1.0f)
+        assertTrue(step2.rgb[leftCell] > 0.85f)
+
+        // 2. Pillarbox (4:3 inside 16:9) detection + effectiveVideoAspect horizontal crop
+        val pillar = ByteArray(w * h * 4)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = (y * w + x) * 4
+                val isSideBar = x < 4 || x >= w - 4 // 12.5% left & right -> 4:3 active
+                val v = if (isSideBar) 0 else 180
+                pillar[idx] = v.toByte(); pillar[idx + 1] = v.toByte(); pillar[idx + 2] = v.toByte(); pillar[idx + 3] = 255.toByte()
+            }
+        }
+        val pBars = detectFrameBlackBarsFromRgba(pillar, w, h)
+        assertNotNull(pBars)
+        assertEquals(0f, pBars!!.top, 0.001f)
+        assertEquals(0.125f, pBars.left, 0.005f)
+        val pAspect = effectiveVideoAspect(16f / 9f, 0, "2D", 0f, 0f, pBars.left, pBars.right)
+        assertEquals(4f / 3f, pAspect, 0.02f)
+
+        // 3. Dark fade frame returns null (preserves existing crop without flicker)
+        val dark = ByteArray(w * h * 4) { 8 }
+        assertNull(detectFrameBlackBarsFromRgba(dark, w, h))
+    }
+
+    @Test
+    fun screenTapDedupeAndStereoDisparitySessionReset() {
+        assertTrue(shouldAcceptScreenTap(nowMs = 1000L, lastAcceptedMs = 0L))
+        assertFalse(shouldAcceptScreenTap(nowMs = 1050L, lastAcceptedMs = 1000L))
+        assertFalse(shouldAcceptScreenTap(nowMs = 1239L, lastAcceptedMs = 1000L))
+        assertTrue(shouldAcceptScreenTap(nowMs = 1240L, lastAcceptedMs = 1000L))
+        assertTrue(shouldAcceptScreenTap(nowMs = 500L, lastAcceptedMs = 1000L))
+
+        // Tier 1: stereoDisparity is session-only and ALWAYS resets to 0f on reopen (never persisted)
+        val custom = Prefs(stereoDisparity = -0.10f, swap = true)
+        val global = extractGlobalCinemaPrefs(custom)
+        val applied = applyGlobalCinemaPrefs(Prefs(stereoDisparity = 0.12f), global)
+        assertEquals(0f, applied.stereoDisparity, 0.0001f)
+        assertFalse("Global prefs must not copy per-video eye swap", applied.swap)
+        assertEquals(0f, sanitizePrefsForPersistence(custom).stereoDisparity, 0.0001f)
+
+        // In-session clamping: unsafe large disparity values auto-reset to 0
+        assertEquals(0f, sanitizeStereoDisparity(20f), 0.0001f)
+        assertEquals(0f, sanitizeStereoDisparity(-5f), 0.0001f)
+        assertEquals(0f, sanitizeStereoDisparity(Float.NaN), 0.0001f)
+        assertEquals(0f, sanitizeStereoDisparity(0.004f), 0.0001f)
+        assertEquals(MAX_SAFE_STEREO_DISPARITY, sanitizeStereoDisparity(0.30f), 0.0001f)
+        assertEquals(-0.08f, sanitizeStereoDisparity(-0.08f), 0.0001f)
+    }
+
+    @Test
+    fun embyEpisodeDetailResolvesParentSeriesWithSeasonAndFocusEpisode() {
+        val srv = ServerSocket(0)
+        val port = srv.localPort
+        val worker =
+            Thread {
+                while (!srv.isClosed) runCatching {
+                    val sock = srv.accept()
+                    sock.use { s ->
+                        val req = s.getInputStream().bufferedReader().readLine().orEmpty()
+                        val path = req.split(" ").getOrNull(1).orEmpty()
+                        val body =
+                            when {
+                                path.startsWith("/Users/u1/Items/ep11") ->
+                                    """{"Id":"ep11","Name":"急转直下","Type":"Episode","SeriesId":"ser1","SeriesName":"我独自升级","SeasonId":"sea2","ParentIndexNumber":2,"IndexNumber":11}"""
+                                path.startsWith("/Users/u1/Items/ser1") ->
+                                    """{"Id":"ser1","Name":"我独自升级","Type":"Series","Overview":"暗影君王崛起","ProductionYear":2024,"ChildCount":2,"BackdropImageTags":["bd1"]}"""
+                                path.startsWith("/Shows/ser1/Seasons") ->
+                                    """{"Items":[{"Id":"sea1","Name":"第 1 季","IndexNumber":1},{"Id":"sea2","Name":"第 2 季","IndexNumber":2}]}"""
+                                path.startsWith("/Shows/ser1/Episodes") ->
+                                    """{"Items":[{"Id":"ep10","Name":"第十集","Type":"Episode","ParentIndexNumber":2,"IndexNumber":10,"UserData":{"PlaybackPositionTicks":0}},{"Id":"ep11","Name":"急转直下","Type":"Episode","ParentIndexNumber":2,"IndexNumber":11,"UserData":{"PlaybackPositionTicks":6000000000}}]}"""
+                                else -> "{}"
+                            }
+                        val bytes = body.toByteArray()
+                        val resp =
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                        s.getOutputStream().write(resp.toByteArray())
+                        s.getOutputStream().write(bytes)
+                        s.getOutputStream().flush()
+                    }
+                }
+            }
+        worker.isDaemon = true
+        worker.start()
+        try {
+            val src = SourceInstance(Kind.EMBY, "Mock", "http://127.0.0.1:$port", "u", "tok", "u1", "emby-test")
+            val page = Emby(src).detail(Entry(id = "ep11", name = "我独自升级 · S02E11 急转直下", itemType = "Episode", seriesId = "ser1"))
+            assertEquals("ser1", page.hero?.id)
+            assertEquals("Series", page.hero?.itemType)
+            assertEquals("我独自升级", page.hero?.name)
+            assertTrue("Series detail must carry full 1600px Series Backdrop", page.hero?.banner?.contains("/Items/ser1/Images/Backdrop/0") == true)
+            assertEquals(2, page.seasons.size)
+            assertEquals("sea2", page.selectedSeasonId)
+            assertEquals("ep11", page.focusEpisodeId)
+            assertEquals(2, page.sections.first().entries.size)
+            assertEquals("ep11", page.sections.first().entries[1].id)
+            assertEquals(600_000L, page.sections.first().entries[1].progress)
+        } finally {
+            runCatching { srv.close() }
+        }
+    }
+
+    @Test
+    fun stereoAutoDetectionAndNoSwapPersistence() {
+        // 1. Persisted Prefs MUST strip ALL Tier 1 session overrides (mode, swap, stereoDisparity, etc.)
+        //    and keep ONLY Tier 2 per-video state (pos, audio, text)
+        val dirty =
+            Prefs(
+                pos = 123_000L,
+                audio = "pid:4355",
+                text = "pid:4608",
+                mode = "3D MVC",
+                swap = true,
+                stereoDisparity = 12f,
+            )
+        val saved = sanitizePrefsForPersistence(dirty)
+        assertFalse("Eye-swap must never be persisted", saved.swap)
+        assertEquals("Manual 3D mode must never be persisted", "2D", saved.mode)
+        assertEquals(0f, saved.stereoDisparity, 0.0001f)
+        assertEquals(123_000L, saved.pos)
+        assertEquals("pid:4355", saved.audio)
+        assertEquals("pid:4608", saved.text)
+
+        // 2. 3D Blu-ray MVC always trusts MPLS mvc_base_view_r_flag (swapEyes = false even if name mentions RL)
+        val mvc = detectStereoOnOpen(isMvc3d = true, name = "Aquaman.3D.RL.iso")
+        assertEquals("3D MVC", mvc.mode)
+        assertFalse(mvc.swapEyes)
+        assertFalse(mvc.autoRightFirst)
+
+        // 3. Non-MVC 3D filename & container metadata detection (LR & RL)
+        val hsbsLr = detectStereoOnOpen(isMvc3d = false, name = "Avatar.2009.1080p.Half-SBS.mkv")
+        assertEquals("HSBS", hsbsLr.mode)
+        assertFalse(hsbsLr.swapEyes)
+
+        val fsbsRl = detectStereoOnOpen(isMvc3d = false, name = "Gravity.3D.Full-SBS.RL.mkv")
+        assertEquals("FSBS", fsbsRl.mode)
+        assertTrue(fsbsRl.swapEyes)
+        assertTrue(fsbsRl.autoRightFirst)
+
+        val houRl = detectStereoOnOpen(isMvc3d = false, name = "Demo.HTAB.Right-Left.mp4")
+        assertEquals("HOU", houRl.mode)
+        assertTrue(houRl.swapEyes)
+
+        val containerFsbs =
+            detectStereoOnOpen(
+                isMvc3d = false,
+                name = "SpatialSample.mkv",
+                containerStereoMode = 2, // C.STEREO_MODE_LEFT_RIGHT
+                videoWidth = 3840,
+                videoHeight = 1080,
+            )
+        assertEquals("FSBS", containerFsbs.mode)
+        assertFalse(containerFsbs.swapEyes)
+
+        // 4. Normal 2D titles with 'rl' substrings ('World', 'Girl', 'URL') MUST NOT false-trigger 3D or swap
+        val normal2d = detectStereoOnOpen(isMvc3d = false, name = "Jurassic World - Girl URL 4K HDR")
+        assertEquals("2D", normal2d.mode)
+        assertFalse(normal2d.swapEyes)
+        assertFalse(normal2d.detectedFromMetadata)
+    }
+
+    @Test
+    fun jellyfinAuthViewsLoginAndPlaybackRouting() {
+        val srv = ServerSocket(0)
+        val port = srv.localPort
+        var sawMediaBrowserAuth = false
+        val worker =
+            Thread {
+                repeat(2) {
+                    val sock = srv.accept()
+                    sock.use { s ->
+                        val r = s.getInputStream().bufferedReader()
+                        val reqLine = r.readLine().orEmpty()
+                        val path = reqLine.split(" ").getOrNull(1).orEmpty()
+                        var contentLen = 0
+                        while (true) {
+                            val line = r.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Authorization:", true) && line.contains("MediaBrowser")) {
+                                sawMediaBrowserAuth = true
+                            }
+                            if (line.startsWith("Content-Length:", true)) {
+                                contentLen = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        if (contentLen > 0) {
+                            val chars = CharArray(contentLen)
+                            r.read(chars)
+                        }
+                        val body =
+                            when {
+                                path.startsWith("/Users/AuthenticateByName") ->
+                                    """{"AccessToken":"jf-tok-123","User":{"Id":"jf-uid-99"}}"""
+                                path.startsWith("/Users/jf-uid-99/Items/mv1") ->
+                                    """{"Id":"mv1","Name":"海王","Type":"Movie","MediaSources":[{"Id":"mv1","Container":"ts","VideoType":"Iso","Path":"/media/Aquaman.3D.iso","Size":50603491328}]}"""
+                                else -> "{}"
+                            }
+                        val bytes = body.toByteArray()
+                        val resp =
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                        s.getOutputStream().write(resp.toByteArray())
+                        s.getOutputStream().write(bytes)
+                        s.getOutputStream().flush()
+                    }
+                }
+            }
+        worker.isDaemon = true
+        worker.start()
+        try {
+            val jf = connectJellyfin("My Jellyfin", "http://127.0.0.1:$port", "demo", "pw", "")
+            assertEquals(Kind.JELLYFIN, jf.kind)
+            assertTrue(jf.isMediaServer)
+            assertTrue(jf.caps.search)
+            assertTrue(jf.caps.serverProgress)
+            assertEquals("jf-uid-99", jf.accountScope)
+            assertTrue("Jellyfin login must send MediaBrowser Authorization header", sawMediaBrowserAuth)
+            val headers = jf.auth()
+            assertTrue(headers["Authorization"]?.contains("Token=\"jf-tok-123\"") == true)
+            assertEquals("jf-tok-123", headers["X-Emby-Token"])
+
+            // Views parser must drop non-video Jellyfin libraries (music, playlists) while keeping movies/tvshows
+            val views =
+                parseEmbyViews(
+                    JSONObject(
+                        """{"Items":[
+                            {"Id":"v1","Name":"电视","CollectionType":"tvshows"},
+                            {"Id":"v2","Name":"电影","CollectionType":"movies"},
+                            {"Id":"v3","Name":"Playlists","CollectionType":"playlists"},
+                            {"Id":"v4","Name":"音乐","CollectionType":"music"}
+                        ]}"""
+                    )
+                )
+            assertEquals(listOf("电影", "电视"), views.map { it.name })
+
+            // ISO playback routes to /Items/{id}/Download and refreshPlaybackTarget supports Kind.JELLYFIN
+            val target = Emby(jf).play(Entry("mv1", "海王", iso = true))
+            assertTrue(target.url.contains("/Items/mv1/Download"))
+            assertTrue(target.item.iso)
+            var refreshedCalled = false
+            refreshPlaybackTarget(
+                current = target,
+                embyFetcher = { src, item ->
+                    refreshedCalled = (src.kind == Kind.JELLYFIN)
+                    target
+                },
+            )
+            assertTrue("refreshPlaybackTarget must refresh Jellyfin links", refreshedCalled)
+        } finally {
+            runCatching { srv.close() }
+        }
+    }
+
+    @Test
+    fun heroAtmosphereColorExtractionClampsToCinemaGamut() {
+        // 1. Warm crimson artwork mixed with dark charcoal shadows retains rich warm crimson mood
+        val warmSamples =
+            List(12) { Rgb(0.14f, 0.14f, 0.15f) } +
+                List(10) { Rgb(0.72f, 0.17f, 0.14f) } +
+                List(4) { Rgb(0.02f, 0.02f, 0.02f) } // dead black ignored
+        val warm = computeHeroAtmosphereRgb(warmSamples)
+        assertNotNull("Warm crimson hero should yield a cinema wash color", warm)
+        assertTrue("Warm tint must keep red dominant: $warm", warm!!.r > warm.g * 1.4f && warm.r > warm.b * 1.4f)
+        assertTrue("Warm tint value must stay within velvety cinema ceiling", maxOf(warm.r, warm.g, warm.b) in 0.27f..0.45f)
+
+        // 2. Cool ocean-teal artwork retains cool teal/blue-green hue
+        val coolSamples = List(16) { Rgb(0.10f, 0.44f, 0.56f) } + List(6) { Rgb(0.18f, 0.24f, 0.28f) }
+        val cool = computeHeroAtmosphereRgb(coolSamples)
+        assertNotNull("Cool teal hero should yield a cinema wash color", cool)
+        assertTrue("Cool tint must keep blue/green ahead of red: $cool", cool!!.b > cool.r && cool.g > cool.r)
+        assertTrue("Cool tint value must stay restrained", maxOf(cool.r, cool.g, cool.b) in 0.27f..0.45f)
+
+        // 3. Hyper-saturated neon magenta is clamped down to tasteful deep plum (zero garish glare)
+        val neon = computeHeroAtmosphereRgb(List(20) { Rgb(1.0f, 0.0f, 1.0f) })
+        assertNotNull(neon)
+        val neonMax = maxOf(neon!!.r, neon.g, neon.b)
+        val neonMin = minOf(neon.r, neon.g, neon.b)
+        val neonSat = (neonMax - neonMin) / neonMax
+        assertTrue("Neon value must be clamped <= 0.44f, got $neonMax", neonMax <= 0.445f)
+        assertTrue("Neon saturation must be clamped <= 0.56f, got $neonSat", neonSat <= 0.565f)
+
+        // 4. Monochrome grey, pure black, blown-out white, or empty -> null (pure neutral smoked glass)
+        assertNull(computeHeroAtmosphereRgb(emptyList()))
+        assertNull(computeHeroAtmosphereRgb(List(20) { Rgb(0.03f, 0.03f, 0.03f) }))
+        assertNull(computeHeroAtmosphereRgb(List(20) { Rgb(0.95f, 0.96f, 0.95f) }))
+        assertNull(computeHeroAtmosphereRgb(List(20) { Rgb(0.42f, 0.43f, 0.42f) }))
+    }
+
+    @Test
+    fun cardCoverOverlaysKeepPostersAndContinueWatchingClean() {
+        // 1. Movie / Series vertical poster wall -> 100% pure artwork (no format tags, no duration, no scrim)
+        val moviePoster =
+            resolveCardCoverOverlays(
+                kind = Kind.JELLYFIN,
+                isEmbyEpisodeCard = false,
+                isBiliHistoryCard = false,
+                hasSubtitle = true,
+                durationMs = 8_596_000L,
+                progressMs = 0L,
+            )
+        assertFalse(moviePoster.showFormatTags)
+        assertFalse(moviePoster.showEpisodeBadge)
+        assertFalse(moviePoster.showDurationBadge)
+        assertFalse(moviePoster.showProgressBar)
+        assertFalse(moviePoster.needsBottomScrim)
+
+        // 2. Continue Watching card -> ONLY progress bar (+ scrim), zero format tags & zero duration box
+        val continueWatching =
+            resolveCardCoverOverlays(
+                kind = Kind.EMBY,
+                isEmbyEpisodeCard = false,
+                isBiliHistoryCard = false,
+                hasSubtitle = true,
+                durationMs = 8_596_000L,
+                progressMs = 2_400_000L,
+            )
+        assertFalse(continueWatching.showFormatTags)
+        assertFalse(continueWatching.showDurationBadge)
+        assertTrue(continueWatching.showProgressBar)
+        assertTrue(continueWatching.needsBottomScrim)
+
+        // 3. Series detail episode card -> keeps S01E01 badge + single-episode duration (+ optional progress)
+        val seriesEpisode =
+            resolveCardCoverOverlays(
+                kind = Kind.EMBY,
+                isEmbyEpisodeCard = true,
+                isBiliHistoryCard = false,
+                hasSubtitle = true,
+                durationMs = 3_060_000L,
+                progressMs = 0L,
+            )
+        assertFalse(seriesEpisode.showFormatTags)
+        assertTrue(seriesEpisode.showEpisodeBadge)
+        assertTrue(seriesEpisode.showDurationBadge)
+        assertTrue(seriesEpisode.needsBottomScrim)
+
+        // 4. Bilibili horizontal video card -> keeps duration badge (and history badge when applicable)
+        val biliCard =
+            resolveCardCoverOverlays(
+                kind = Kind.BILI,
+                isEmbyEpisodeCard = false,
+                isBiliHistoryCard = false,
+                hasSubtitle = true,
+                durationMs = 764_000L,
+                progressMs = 0L,
+            )
+        assertFalse(biliCard.showFormatTags)
+        assertTrue(biliCard.showDurationBadge)
+        assertTrue(biliCard.needsBottomScrim)
+    }
+
+    @Test
+    fun spatialTimelineGeometryAndPinchReleaseJitterImmunity() {
+        val geom =
+            SpatialScrubGeometry(
+                widthPx = 600,
+                padPx = 24f,
+                grabRadiusPx = 56f,
+                cellStepPx = 20f,
+            )
+        assertTrue(geom.cellCount in 20..40)
+        // Every cell center must resolve right back to its exact index (1:1 gaze hover <-> pinch target)
+        for (i in 0..geom.cellCount) {
+            val cx = geom.cellCenterX(i)
+            assertEquals("Cell center mismatch at $i", i, geom.cellIndexAtX(cx))
+            assertTrue(geom.cellLeftPx(i) <= geom.cellRightPx(i))
+        }
+        // Edge padding respected cleanly
+        assertEquals(0f, geom.xToFraction(geom.padPx), 0.0001f)
+        assertEquals(1f, geom.xToFraction(geom.padPx + geom.spanPx), 0.0001f)
+
+        // 1. Thumb grab relative drag ignores jittery release coordinates
+        val thumbStartX = geom.fractionToX(0.30f)
+        val drag =
+            ScrubInteraction(
+                geometry = geom,
+                downX = thumbStartX + 10f,
+                downY = 44f,
+                anchorFraction = 0.30f,
+                touchSlopPx = 16f,
+            )
+        assertTrue("Down within grab radius must start thumb drag", drag.isThumbDrag)
+        val moved = drag.onPointerMove(thumbStartX + 10f + geom.spanPx * 0.25f, 44f)
+        assertNotNull(moved)
+        assertEquals(0.55f, moved!!, 0.01f)
+        // NaN move ignored
+        assertNull(drag.onPointerMove(Float.NaN, 44f))
+        // Release commits last held valid fraction (0.55f) without touching release-frame coords
+        assertEquals(0.55f, drag.onPointerRelease()!!, 0.01f)
+
+        // 2. Direct cell tap commits exact gazed cell, and cancels if finger drifts past touchSlop
+        val tapX = geom.cellCenterX(geom.cellCount - 3)
+        val goodTap = ScrubInteraction(geom, tapX, 40f, anchorFraction = 0.10f, touchSlopPx = 16f)
+        assertFalse(goodTap.isThumbDrag)
+        goodTap.onPointerMove(tapX + 6f, 44f) // within touchSlop
+        assertTrue(goodTap.tapStillValid)
+        assertEquals(geom.cellFraction(geom.cellCount - 3), goodTap.onPointerRelease()!!, 0.0001f)
+
+        val cancelledTap = ScrubInteraction(geom, tapX, 40f, anchorFraction = 0.10f, touchSlopPx = 16f)
+        cancelledTap.onPointerMove(tapX + 40f, 40f) // drifted past touchSlop
+        assertFalse(cancelledTap.tapStillValid)
+        assertNull(cancelledTap.onPointerRelease())
+
+        // 3. Gaze-hold control bar auto-fade spec
+        val activeSpec = resolveControlBarFadeSpec(idle = false, gazeActive = false)
+        assertEquals(1f, activeSpec.alpha, 0.001f)
+        assertFalse(activeSpec.collapseBounds)
+
+        val heldByGaze = resolveControlBarFadeSpec(idle = true, gazeActive = true)
+        assertEquals(1f, heldByGaze.alpha, 0.001f)
+        assertEquals(0, heldByGaze.delayMillis)
+        assertFalse(heldByGaze.collapseBounds)
+
+        val fadedOut = resolveControlBarFadeSpec(idle = true, gazeActive = false)
+        assertEquals(0f, fadedOut.alpha, 0.001f)
+        assertTrue(fadedOut.delayMillis >= 1500)
+        assertTrue(fadedOut.collapseBounds)
+    }
+
+    @Test
+    fun playbackSpeedAndEpisodeQueueAndGlobalCinemaPrefs() {
+        assertEquals(1.0f, sanitizePlaybackSpeed(Float.NaN), 0.001f)
+        assertEquals(1.0f, sanitizePlaybackSpeed(0f), 0.001f)
+        assertEquals(0.5f, sanitizePlaybackSpeed(0.2f), 0.001f)
+        assertEquals(1.5f, sanitizePlaybackSpeed(1.5f), 0.001f)
+        assertEquals(2.5f, sanitizePlaybackSpeed(4.0f), 0.001f)
+
+        val src = SourceInstance(Kind.EMBY, "Home", "http://127.0.0.1:8096")
+        val ep1 = Entry("ep1", "第 1 集", itemType = "Episode")
+        val ep2 = Entry("ep2", "第 2 集", itemType = "Episode")
+        val ep3 = Entry("ep3", "第 3 集", itemType = "Episode")
+        val t1 = PlaybackTarget(src, ep1, "http://127.0.0.1:8096/v1", episodeQueue = listOf(ep1, ep2, ep3))
+        assertEquals("ep2", t1.nextEpisode?.id)
+        val t3 = PlaybackTarget(src, ep3, "http://127.0.0.1:8096/v3", episodeQueue = listOf(ep1, ep2, ep3))
+        assertNull(t3.nextEpisode)
+
+        val extracted = extractGlobalCinemaPrefs(Prefs(autoPlayNext = false, assRichRender = false))
+        assertFalse(extracted.autoPlayNext)
+        assertFalse(extracted.assRichRender)
+        val applied = applyGlobalCinemaPrefs(Prefs(), extracted)
+        assertFalse(applied.autoPlayNext)
+        assertFalse(applied.assRichRender)
+    }
+
+    @Test
+    fun embyExternalSubtitlesAndSidecarAssMatching() {
+        val ms =
+            JSONObject(
+                """{
+                    "Id": "ms_99",
+                    "MediaStreams": [
+                        {"Type": "Video", "Index": 0, "Codec": "hevc"},
+                        {"Type": "Subtitle", "Index": 2, "Codec": "subrip", "IsExternal": false, "DisplayTitle": "内嵌中文"},
+                        {"Type": "Subtitle", "Index": 3, "Codec": "ass", "IsExternal": true, "Language": "chi", "DisplayTitle": "简日双语特效 (ASS)", "IsDefault": true, "DeliveryUrl": "/Videos/item1/ms_99/Subtitles/3/0/Stream.ass"},
+                        {"Type": "Subtitle", "Index": 4, "Codec": "subrip", "IsExternal": true, "Language": "eng", "Title": "English SRT", "IsForced": true}
+                    ]
+                }"""
+            )
+        val extSubs = parseEmbyExternalSubtitles("http://192.168.1.5:8096", "item1", ms)
+        assertEquals(2, extSubs.size)
+        assertEquals("http://192.168.1.5:8096/Videos/item1/ms_99/Subtitles/3/0/Stream.ass", extSubs[0].url)
+        assertEquals("text/x-ssa", extSubs[0].mimeType)
+        assertTrue(extSubs[0].isDefault)
+        assertEquals("简日双语特效 (ASS)", extSubs[0].label)
+
+        assertEquals("http://192.168.1.5:8096/Videos/item1/ms_99/Subtitles/4/Stream.srt", extSubs[1].url)
+        assertEquals("application/x-subrip", extSubs[1].mimeType)
+        assertTrue(extSubs[1].isForced)
+
+        // File browser sidecar pairing must include .ass & .ssa alongside .srt & .vtt
+        val page =
+            files(
+                listOf(
+                    Entry("smb://nas/share/Anime.01.mkv", "Anime.01.mkv", size = 1000L),
+                    Entry("smb://nas/share/Anime.01.chs.ass", "Anime.01.chs.ass", size = 50L),
+                    Entry("smb://nas/share/Anime.01.srt", "Anime.01.srt", size = 20L),
+                    Entry("smb://nas/share/Other.ass", "Other.ass", size = 20L),
+                ),
+                order = 0,
+            )
+        val entry = page.sections.first().entries.single()
+        assertEquals(2, entry.subs.size)
+        assertTrue(entry.subs.any { it.endsWith(".ass") })
+        assertTrue(entry.subs.any { it.endsWith(".srt") })
+        assertEquals("text/x-ssa", guessSubtitleMimeType("Anime.01.chs.ass"))
+    }
+
+    @Test
+    fun subtitleCharsetDetectsAndTranscodesCjkLegacyEncodings() {
+        val sampleZh = "1\n00:00:01,000 --> 00:00:04,000\n欢迎来到空间影院，杜比视界测试字幕！\n"
+        // UTF-8 with BOM -> strips BOM cleanly
+        val utf8Bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + sampleZh.toByteArray(Charsets.UTF_8)
+        assertEquals(sampleZh, String(SubtitleCharset.transcodeToUtf8(utf8Bom), Charsets.UTF_8))
+
+        // UTF-16LE with BOM
+        val utf16Le = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + sampleZh.toByteArray(Charsets.UTF_16LE)
+        assertEquals("UTF-16LE", SubtitleCharset.detectCharsetName(utf16Le))
+        assertEquals(sampleZh, String(SubtitleCharset.transcodeToUtf8(utf16Le), Charsets.UTF_8))
+
+        // GB18030 / GBK Chinese subtitle
+        val gbkBytes = sampleZh.toByteArray(java.nio.charset.Charset.forName("GB18030"))
+        assertFalse(SubtitleCharset.isValidStrictUtf8(gbkBytes))
+        assertEquals("GB18030", SubtitleCharset.detectCharsetName(gbkBytes))
+        assertEquals(sampleZh, String(SubtitleCharset.transcodeToUtf8(gbkBytes), Charsets.UTF_8))
+
+        // Shift_JIS Japanese anime subtitle
+        val sampleJa = "1\n00:00:01,000 --> 00:00:04,000\nこんにちは、これはテスト字幕です！\n"
+        val sjisBytes = sampleJa.toByteArray(java.nio.charset.Charset.forName("Shift_JIS"))
+        assertEquals("Shift_JIS", SubtitleCharset.detectCharsetName(sjisBytes))
+        assertEquals(sampleJa, String(SubtitleCharset.transcodeToUtf8(sjisBytes), Charsets.UTF_8))
+
+        // EUC-KR Korean subtitle
+        val sampleKo = "1\n00:00:01,000 --> 00:00:04,000\n안녕하세요 이것은 테스트 자막입니다\n"
+        val euckrBytes = sampleKo.toByteArray(java.nio.charset.Charset.forName("EUC-KR"))
+        assertEquals("EUC-KR", SubtitleCharset.detectCharsetName(euckrBytes))
+        assertEquals(sampleKo, String(SubtitleCharset.transcodeToUtf8(euckrBytes), Charsets.UTF_8))
+    }
+
+    @Test
+    fun pgsCueCacheRestoresActiveGraphicsSubtitleAfterSeek() {
+        val cache = PgsCueCache(maxEntries = 4, defaultSpanMs = 6_000L)
+        // Cue without bitmap doesn't pollute cache, verify lookup empty initially
+        assertNull(cache.lookup(5_000L))
+        // Simulate plain text pass-through
+        val textCue = androidx.media3.common.text.Cue.Builder().setText("Hello").build()
+        assertEquals(1, cache.onCues(listOf(textCue), 2_000L, 100L).size)
+        cache.onSeekStarted(2_500L, 200L)
+        assertTrue(cache.onCues(emptyList(), 2_500L, 250L).isEmpty())
+    }
+
+    @Test
+    fun assDialogueConverterAndMkvEmbeddedFontScanner() {
+        val rawLine = "Dialogue: 0:00:00.00,0:00:04.25,Default,,0,0,0,,{\\pos(960,120)}你好世界".toByteArray(Charsets.UTF_8)
+        val parsed = AssDialogueConverter.convertMedia3MkvDialogue(rawLine, readOrder = 7)
+        assertNotNull(parsed)
+        assertEquals(4_250L, parsed!!.durationMs)
+        assertEquals("7,0,Default,,0,0,0,,{\\pos(960,120)}你好世界", String(parsed.chunkBytes, Charsets.UTF_8))
+
+        // Real MatroskaExtractor block where raw MKV payload already begins with ReadOrder,Layer,Style,...
+        val rawMkvBlock = "Dialogue: 0:00:00.00,0:00:14.00,0,0,TopBanner,,0,0,0,,{\\an8}顶部横幅".toByteArray(Charsets.UTF_8)
+        val parsedMkv = AssDialogueConverter.convertMedia3MkvDialogue(rawMkvBlock, readOrder = 3)
+        assertNotNull(parsedMkv)
+        assertEquals(14_000L, parsedMkv!!.durationMs)
+        assertEquals("3,0,TopBanner,,0,0,0,,{\\an8}顶部横幅", String(parsedMkv.chunkBytes, Charsets.UTF_8))
+
+        // Build a valid minimal Matroska binary: EBML header + Segment + Inline Attachments -> AttachedFile (TTF)
+        fun ebmlSize(n: Int): ByteArray =
+            if (n < 127) byteArrayOf((0x80 or n).toByte())
+            else byteArrayOf((0x40 or (n ushr 8)).toByte(), (n and 0xFF).toByte())
+
+        val fakeFont = ByteArray(256) { i -> (i and 0xFF).toByte() }
+        val fileNameBytes = "FancyAnime.ttf".toByteArray(Charsets.UTF_8)
+        val fileMimeBytes = "application/x-truetype-font".toByteArray(Charsets.UTF_8)
+        val fnElem = byteArrayOf(0x46, 0x6E) + ebmlSize(fileNameBytes.size) + fileNameBytes
+        val fmElem = byteArrayOf(0x46, 0x60) + ebmlSize(fileMimeBytes.size) + fileMimeBytes
+        val fdElem = byteArrayOf(0x46, 0x5C) + ebmlSize(fakeFont.size) + fakeFont
+        val attachedBody = fnElem + fmElem + fdElem
+        val attachedElem = byteArrayOf(0x61, 0xA7.toByte()) + ebmlSize(attachedBody.size) + attachedBody
+        val attachmentsElem =
+            byteArrayOf(0x19, 0x41, 0xA4.toByte(), 0x69) + ebmlSize(attachedElem.size) + attachedElem
+        val ebmlHeader = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x80.toByte())
+        val segmentElem =
+            byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67) + ebmlSize(attachmentsElem.size) + attachmentsElem
+        val mkv = ebmlHeader + segmentElem
+
+        val fonts =
+            MkvFontScanner.extractFonts(mkv.size.toLong()) { off, buf, len ->
+                val o = off.toInt()
+                if (o >= mkv.size) 0
+                else {
+                    val take = minOf(len, mkv.size - o)
+                    System.arraycopy(mkv, o, buf, 0, take)
+                    take
+                }
+            }
+        assertEquals(1, fonts.size)
+        assertEquals("FancyAnime.ttf", fonts[0].fileName)
+        assertEquals(256, fonts[0].data.size)
+    }
+
+    @Test
+    fun seiFramePackingParserDetectsAvcAndHevc3dStereoAndEyeOrder() {
+        // Construct H.264 Annex-B SEI (nalType=6), payloadType=45 (frame_packing_arrangement):
+        // Bits: ue(0)='1', cancel_flag=0, arrType=3 (0000011 -> SBS), quincunx=0, content_interp=2 (000010 -> R-first)
+        // Bitstream: 1 0 0000011 0 000010 00 = 10000001 (0x81), 10000010 (0x82), 00000000 (0x00)
+        val avcSei =
+            byteArrayOf(
+                0x00, 0x00, 0x00, 0x01, // Annex-B start code
+                0x06, // H.264 SEI NAL
+                45, // payloadType = frame_packing_arrangement
+                3, // payloadSize = 3 bytes
+                0x81.toByte(), 0x82.toByte(), 0x00,
+                0x80.toByte(), // RBSP trailing bits
+            )
+        val avcDetected =
+            SeiStereoParser.detectFromAccessUnit(
+                bytes = avcSei,
+                offset = 0,
+                length = avcSei.size,
+                mimeType = "video/avc",
+                videoWidth = 1920,
+                videoHeight = 1080,
+            )
+        assertNotNull(avcDetected)
+        assertEquals("HSBS", avcDetected!!.layout)
+        assertTrue("content_interpretation_type=2 must flag rightFirst", avcDetected.rightFirst)
+
+        // Construct HEVC 4-byte length-prefixed prefix SEI (nalType=39 -> header byte0 = 39<<1 = 0x4E, byte1 = 0x01)
+        // Bits: ue(0)='1', cancel=0, arrType=4 (0000100 -> Top-Bottom), quincunx=0, content_interp=1 (000001 -> L-first)
+        // Bitstream: 10000010 (0x82), 00000001 (0x01)
+        val hevcPayload =
+            byteArrayOf(
+                0x4E, 0x01, // HEVC prefix SEI header
+                45, // payloadType
+                2, // payloadSize
+                0x82.toByte(), 0x01,
+                0x80.toByte(),
+            )
+        val hevcAu =
+            byteArrayOf(0, 0, 0, hevcPayload.size.toByte()) + hevcPayload
+        val hevcDetected =
+            SeiStereoParser.detectFromAccessUnit(
+                bytes = hevcAu,
+                offset = 0,
+                length = hevcAu.size,
+                mimeType = "video/hevc",
+                videoWidth = 1920,
+                videoHeight = 2160,
+            )
+        assertNotNull(hevcDetected)
+        assertEquals("FOU", hevcDetected!!.layout)
+        assertFalse(hevcDetected.rightFirst)
+
+        // Feed into detectStereoOnOpen and verify SEI overrides ambiguous filename without persisting swap
+        val opened =
+            detectStereoOnOpen(
+                isMvc3d = false,
+                name = "Untitled_Camera_Clip.mp4",
+                seiLayout = avcDetected.layout,
+                seiRightFirst = avcDetected.rightFirst,
+            )
+        assertEquals("HSBS", opened.mode)
+        assertTrue(opened.swapEyes)
+        assertTrue(opened.autoRightFirst)
+    }
+
+    @Test
+    fun smbUrlBuildingParsingAndCredentials() {
+        val rootUrl = buildSmbRootUrl("192.168.1.20:445", "Media", "4K Movies/蓝光原盘")
+        assertTrue(rootUrl.startsWith("smb://192.168.1.20/Media/"))
+        assertTrue(rootUrl.endsWith("/"))
+        val parsed = parseSmbUrl(rootUrl)
+        assertEquals("192.168.1.20", parsed.host)
+        assertEquals(445, parsed.port)
+        assertEquals("Media", parsed.share)
+        assertEquals("4K Movies/蓝光原盘", parsed.path)
+        assertEquals("4K Movies\\蓝光原盘", parsed.smbPath)
+
+        val domainCred = parseSmbCredentials("WORKGROUP\\alice", "s3cr3t")
+        assertEquals("WORKGROUP", domainCred.domain)
+        assertEquals("alice", domainCred.username)
+        assertEquals("s3cr3t", domainCred.password)
+
+        val guestCred = parseSmbCredentials("", "")
+        assertEquals("", guestCred.username)
+
+        val smbSrc = SourceInstance(Kind.SMB, "NAS", rootUrl, "alice", "pw")
+        assertTrue(smbSrc.caps.files)
+        assertFalse(smbSrc.isMediaServer)
+    }
+
+    @Test
+    fun nasSystemFileFilteringInFilesListing() {
+        val raw =
+            listOf(
+                Entry("1", "#recycle", folder = true),
+                Entry("2", "@eaDir", folder = true),
+                Entry("3", "\$RECYCLE.BIN", folder = true),
+                Entry("4", "System Volume Information", folder = true),
+                Entry("5", ".DS_Store", folder = false),
+                Entry("6", "._Vinland.mkv", folder = false),
+                Entry("7", "Thumbs.db", folder = false),
+                Entry("8", "Anime", folder = true),
+                Entry("9", "Vinland Saga S01E01.mkv", folder = false, size = 1_800_000_000L),
+                Entry("10", "Vinland Saga S01E01.default.ass", folder = false, size = 40_000L),
+            )
+        val entries = files(raw, order = 0).sections.first().entries
+        assertEquals(listOf("Anime", "Vinland Saga S01E01.mkv"), entries.map { it.name })
+        assertEquals(listOf("10"), entries[1].subs)
+        assertTrue(isHiddenSystemEntry("@eaDir"))
+        assertTrue(isHiddenSystemEntry("#recycle"))
+        assertFalse(isHiddenSystemEntry("八仙！ (2026)"))
+    }
+
+    @Test
+    fun sidecarSubtitleAutoSelectionAndLanguageInference() {
+        assertEquals("zh", inferSubtitleLanguage("Movie.chs.ass"))
+        assertEquals("zh", inferSubtitleLanguage("剧集.简体中文字幕.srt"))
+        assertEquals("en", inferSubtitleLanguage("Movie.eng.srt"))
+        assertEquals("ja", inferSubtitleLanguage("Anime.jpn.ass"))
+        assertNull(inferSubtitleLanguage("Vinland Saga S01E01.default.ass"))
+
+        val subs =
+            listOf(
+                "http://127.0.0.1:15244/dav/Movie.eng.srt",
+                "http://127.0.0.1:15244/dav/Movie.chs.ass",
+                "http://127.0.0.1:15244/dav/Movie.forced.srt",
+            )
+        assertEquals(1, selectPrimarySidecarIndex(subs))
+
+        val defaultWins =
+            listOf(
+                "smb://127.0.0.1/media/Ep01.chs.srt",
+                "smb://127.0.0.1/media/Ep01.default.ass",
+            )
+        assertEquals(1, selectPrimarySidecarIndex(defaultWins))
+    }
+
+    @Test
+    fun smbBlockCacheLruSpanningAndSequentialPrefetch() {
+        val totalSize = 64 * 1024L // 16 blocks of 4 KiB
+        val backing = ByteArray(totalSize.toInt()) { (it * 31 + 7).toByte() }
+        val cache = SmbBlockCache(blockSize = 4096, maxSlots = 4, prefetchBlocks = 2)
+        var fetchCalls = 0
+        val prefetched = ArrayList<Long>()
+
+        val fetch: (Long, Long, Int) -> ByteArray = { _, start, len ->
+            fetchCalls++
+            backing.copyOfRange(start.toInt(), (start + len).toInt())
+        }
+
+        // 1. Spanning read across block 0 and block 1
+        val out = ByteArray(5000)
+        val n1 = cache.readRange(1000L, totalSize, out, out.size, fetch)
+        assertEquals(5000, n1)
+        assertArrayEquals(backing.copyOfRange(1000, 6000), out)
+        assertEquals(2, fetchCalls)
+
+        // 2. Random jump to block 10 and back to block 0 -> block 0 stays hot in 4-slot LRU!
+        val jump = ByteArray(256)
+        assertEquals(256, cache.readRange(10L * 4096L, totalSize, jump, 256, fetch))
+        assertEquals(3, fetchCalls)
+        val again = ByteArray(512)
+        assertEquals(512, cache.readRange(1024L, totalSize, again, 512, fetch))
+        assertEquals(3, fetchCalls) // 0 extra fetches on hot block 0!
+        assertArrayEquals(backing.copyOfRange(1024, 1536), again)
+
+        // 3. Sequential reads (block 1 -> block 2) trigger prefetch of blocks 3 & 4
+        val seq = ByteArray(4096)
+        cache.readRange(1L * 4096L, totalSize, seq, 4096, fetch) { idx, start, len, fut ->
+            prefetched.add(idx)
+            cache.completeInFlight(idx, fut, fetch(idx, start, len))
+        }
+        cache.readRange(2L * 4096L, totalSize, seq, 4096, fetch) { idx, start, len, fut ->
+            prefetched.add(idx)
+            cache.completeInFlight(idx, fut, fetch(idx, start, len))
+        }
+        assertTrue("Sequential read must prefetch look-ahead blocks 3 & 4", 3L in prefetched && 4L in prefetched)
+        assertTrue("Hit rate must be positive after hot reads", cache.hitRate() > 0f)
+
+        // 4. Eviction respects maxSlots=4
+        for (b in 6L..12L) {
+            cache.readRange(b * 4096L, totalSize, jump, 16, fetch)
+        }
+        assertTrue("Cache must stay bounded by maxSlots=4", cache.cachedBlockCount() <= 4)
+    }
+
+    @Test
+    fun pureBlackCinemaTransitionEasingDomeRgbaAndGlobalPrefsCompat() {
+        // 1. Environment mode resolution
+        assertEquals(CinemaEnvMode.PASSTHROUGH, resolveCinemaEnvMode(pureBlack = false, envDim = 0f))
+        assertEquals(CinemaEnvMode.DIMMED, resolveCinemaEnvMode(pureBlack = false, envDim = 0.55f))
+        assertEquals(CinemaEnvMode.PURE_BLACK, resolveCinemaEnvMode(pureBlack = true, envDim = 0f))
+        assertEquals(CinemaEnvMode.PURE_BLACK, resolveCinemaEnvMode(pureBlack = true, envDim = 0.70f))
+
+        // 2. C2 quintic curtain easing endpoints, monotonicity, and midpoint symmetry
+        assertEquals(0f, cinemaCurtainEase(-0.2f), 1e-6f)
+        assertEquals(0f, cinemaCurtainEase(0f), 1e-6f)
+        assertEquals(0.5f, cinemaCurtainEase(0.5f), 1e-6f)
+        assertEquals(1f, cinemaCurtainEase(1f), 1e-6f)
+        assertEquals(1f, cinemaCurtainEase(1.4f), 1e-6f)
+        var prev = -1f
+        for (i in 0..20) {
+            val t = i / 20f
+            val e = cinemaCurtainEase(t)
+            assertTrue("Curtain ease must be monotonically non-decreasing at t=$t", e >= prev)
+            assertEquals("Curtain ease must be odd-symmetric around 0.5", 1f, e + cinemaCurtainEase(1f - t), 1e-5f)
+            prev = e
+        }
+        assertEquals(0f, cinemaPerceptualDomeAlpha(0f), 1e-6f)
+        assertEquals(1f, cinemaPerceptualDomeAlpha(1f), 1e-6f)
+        assertTrue("Perceptual mid-alpha must compensate linear blending (>0.65 at 0.5)", cinemaPerceptualDomeAlpha(0.5f) > 0.65f)
+
+        // 3. Smooth duration scaling for full & interrupted directional transitions
+        val enterFullMs = computeCurtainTransitionDurationMs(CinemaEnvMode.PASSTHROUGH, CinemaEnvMode.PURE_BLACK, 0f, 1f)
+        val enterFromDimMs = computeCurtainTransitionDurationMs(CinemaEnvMode.DIMMED, CinemaEnvMode.PURE_BLACK, 0.6f, 1f)
+        val exitFullMs = computeCurtainTransitionDurationMs(CinemaEnvMode.PURE_BLACK, CinemaEnvMode.PASSTHROUGH, 1f, 0f)
+        val exitToDimMs = computeCurtainTransitionDurationMs(CinemaEnvMode.PURE_BLACK, CinemaEnvMode.DIMMED, 1f, 0.6f)
+        assertTrue("Entering pure black from passthrough should feel cinematic (~760ms), got $enterFullMs", enterFullMs in 700L..780L)
+        assertTrue("Entering pure black from dimmed should be shorter (~580ms), got $enterFromDimMs", enterFromDimMs in 540L..620L && enterFromDimMs < enterFullMs)
+        assertTrue("Exiting pure black to passthrough should sweep smoothly (~680ms), got $exitFullMs", exitFullMs in 640L..700L)
+        assertTrue("Exiting pure black to dimmed should sweep smoothly (~540ms), got $exitToDimMs", exitToDimMs in 500L..560L)
+
+        // 4. Dome RGBA converges smoothly to exact #000000 alpha=1.0 at pureBlackBlend=1.0, while keeping Mixed <= 0.92
+        val mixedRgba = computeEnvironmentDomeRgba(Rgb(0.8f, 0.4f, 0.2f), dim = 0.95f, tint = true, pureBlackBlend = 0f)
+        assertEquals(0.92f, mixedRgba[3], 1e-5f)
+        assertTrue("Mixed tint should retain warm red bias", mixedRgba[0] > 0.05f)
+
+        val midRgba = computeEnvironmentDomeRgba(Rgb(0.8f, 0.4f, 0.2f), dim = 0.96f, tint = true, pureBlackBlend = 0.5f)
+        assertEquals(0.96f, midRgba[3], 1e-5f)
+        assertTrue("Mid pureBlackBlend should attenuate tint halfway toward black", midRgba[0] < mixedRgba[0])
+
+        val pureBlackRgba = computeEnvironmentDomeRgba(Rgb(0.8f, 0.4f, 0.2f), dim = 1.0f, tint = true, pureBlackBlend = 1.0f)
+        assertEquals(0f, pureBlackRgba[0], 1e-6f)
+        assertEquals(0f, pureBlackRgba[1], 1e-6f)
+        assertEquals(0f, pureBlackRgba[2], 1e-6f)
+        assertEquals(1f, pureBlackRgba[3], 1e-6f)
+
+        // 5. GlobalCinemaPrefs round-trip & backward-compatible Gson deserialization from v1.0.19 JSON
+        val pref = Prefs(pureBlack = true, pureBlackHideHands = true, envDim = 0.65f, envTint = false)
+        val extracted = extractGlobalCinemaPrefs(pref)
+        assertTrue(extracted.pureBlack)
+        assertTrue(extracted.pureBlackHideHands)
+        val applied = applyGlobalCinemaPrefs(Prefs(), extracted)
+        assertTrue(applied.pureBlack)
+        assertTrue(applied.pureBlackHideHands)
+        assertEquals(0.65f, applied.envDim, 1e-5f)
+
+        val legacyJson = """{"envDim":0.45,"envTint":true,"corner":1}"""
+        val legacy = com.google.gson.Gson().fromJson(legacyJson, GlobalCinemaPrefs::class.java)
+        assertFalse("Legacy prefs must default pureBlack to false", legacy.pureBlack)
+        assertFalse("Legacy prefs must default pureBlackHideHands to false (hands visible)", legacy.pureBlackHideHands)
+
+        // 6. Diagnostic string & single-stage opaque pure-black seal predicate
+        assertTrue(formatCinemaEnvDiag(Prefs(pureBlack = true, pureBlackHideHands = false), ActiveStageKind.FULL).contains("手部显示"))
+        assertTrue(formatCinemaEnvDiag(Prefs(pureBlack = true, pureBlackHideHands = true), ActiveStageKind.FULL).contains("手部隐藏"))
+        assertTrue(formatCinemaEnvDiag(Prefs(pureBlack = false, envDim = 0.6f), ActiveStageKind.MIXED).contains("60%"))
+        assertTrue(formatCinemaEnvDiag(Prefs(pureBlack = false, envDim = 0f), ActiveStageKind.NONE).contains("透视"))
+        assertFalse(shouldSealPureBlackVoidDome(active = true, dim = 0.90f, pureBlackBlend = 0f))
+        assertFalse(shouldSealPureBlackVoidDome(active = true, dim = 0.98f, pureBlackBlend = 0.98f))
+        assertTrue(shouldSealPureBlackVoidDome(active = true, dim = 1.0f, pureBlackBlend = 1.0f))
+        assertFalse(shouldSealPureBlackVoidDome(active = false, dim = 1.0f, pureBlackBlend = 1.0f))
+    }
+
+    @Test
+    fun playbackTargetPrevAndNextEpisodeSymmetricNavigation() {
+        val src = SourceInstance(Kind.EMBY, "Emby", "http://127.0.0.1:8096", "u", "t")
+        val ep1 = Entry("ep1", "第 1 集")
+        val ep2 = Entry("ep2", "第 2 集")
+        val ep3 = Entry("ep3", "第 3 集")
+        val queue = listOf(ep1, ep2, ep3)
+
+        val t1 = PlaybackTarget(src, ep1, "http://127.0.0.1/1", episodeQueue = queue)
+        assertNull(t1.prevEpisode)
+        assertEquals("ep2", t1.nextEpisode?.id)
+
+        val t2 = PlaybackTarget(src, ep2, "http://127.0.0.1/2", episodeQueue = queue)
+        assertEquals("ep1", t2.prevEpisode?.id)
+        assertEquals("ep3", t2.nextEpisode?.id)
+
+        val t3 = PlaybackTarget(src, ep3, "http://127.0.0.1/3", episodeQueue = queue)
+        assertEquals("ep2", t3.prevEpisode?.id)
+        assertNull(t3.nextEpisode)
+
+        val movie = PlaybackTarget(src, ep1, "http://127.0.0.1/m", episodeQueue = listOf(ep1))
+        assertNull(movie.prevEpisode)
+        assertNull(movie.nextEpisode)
+    }
+
+    @Test
+    fun threeTierPersistenceMatrixDirtyLegacyJsonAndCarrySpeed() {
+        val gson = com.google.gson.Gson()
+
+        // 1. Fresh defaults satisfy Tier 1 defaults
+        val fresh = Prefs()
+        assertEquals(DEFAULT_COLOR_MAP_PREF, fresh.colorMap)
+        assertEquals(ColorMappingMode.PASSTHROUGH.prefValue, fresh.colorMap)
+        assertEquals(DEFAULT_AUTO_CROP_PREF, fresh.autoCrop)
+        assertEquals(DEFAULT_MVC_AUTO_CROP_PREF, fresh.mvcAutoCrop)
+        assertEquals(0, fresh.aspect)
+        assertEquals("2D", fresh.mode)
+        assertFalse(fresh.swap)
+        assertEquals(0f, fresh.stereoDisparity, 1e-6f)
+        assertEquals(0f, fresh.delay, 1e-6f)
+        assertEquals(1.0f, fresh.playSpeed, 1e-6f)
+        assertFalse(fresh.native)
+
+        // 2. Simulate dirty v1.0.26 persisted JSON for BOTH global.cinema.prefs AND per-video t.key
+        //    containing non-default values for EVERY Tier 1 field alongside real Tier 2 & Tier 3 data.
+        val dirtyV1026GlobalJson =
+            """{
+                "colorMap": 0,
+                "colorMapDefaultVersion": 2,
+                "autoCrop": 0,
+                "autoCropDefaultVersion": 2,
+                "mvcAutoCrop": 1,
+                "aspect": 2,
+                "mode": "HSBS",
+                "swap": true,
+                "stereoDisparity": 0.12,
+                "delay": 1.5,
+                "playSpeed": 1.5,
+                "native": true,
+                "pureBlack": true,
+                "pureBlackHideHands": true,
+                "envDim": 0.55,
+                "envTint": false,
+                "feather": 2,
+                "glowEnabled": true,
+                "glow": 0.78,
+                "corner": 2,
+                "spatial": 3,
+                "autoPlayNext": false,
+                "size": 36.0,
+                "color": 1,
+                "outline": false,
+                "bg": true,
+                "height": 0.25,
+                "dim": 0.85,
+                "depth": 18.0,
+                "opacity": 0.8,
+                "assRichRender": false,
+                "dmMode": 2,
+                "dmScale": 1.25,
+                "dmAlpha": 0.5,
+                "speed": 1.5,
+                "dmDim": 0.6,
+                "biliArea": 0.45,
+                "biliDm": false
+            }"""
+
+        val dirtyV1026PerVideoAJson =
+            """{
+                "pos": 543210,
+                "audio": "track-jpn",
+                "text": "sub-chs",
+                "colorMap": 1,
+                "colorMapDefaultVersion": 2,
+                "autoCrop": 0,
+                "autoCropDefaultVersion": 2,
+                "mvcAutoCrop": 1,
+                "aspect": 2,
+                "mode": "HSBS",
+                "swap": true,
+                "stereoDisparity": 0.12,
+                "delay": 1.5,
+                "playSpeed": 1.75,
+                "native": true,
+                "pureBlack": false,
+                "feather": 0,
+                "dm": true,
+                "area": 0.9
+            }"""
+
+        val parsedGlobal = sanitizeGlobalCinemaPrefs(gson.fromJson(dirtyV1026GlobalJson, GlobalCinemaPrefs::class.java))
+        val serializedGlobalJson = gson.toJson(parsedGlobal)
+        // Re-serialized global.cinema.prefs MUST NOT contain ANY Tier 1 keys (zero residue!)
+        for (forbiddenKey in listOf(
+            "\"colorMap\"",
+            "\"autoCrop\"",
+            "\"mvcAutoCrop\"",
+            "\"aspect\"",
+            "\"mode\"",
+            "\"swap\"",
+            "\"stereoDisparity\"",
+            "\"delay\"",
+            "\"playSpeed\"",
+            "\"native\"",
+        )) {
+            assertFalse(
+                "GlobalCinemaPrefs JSON must never serialize Tier 1 key $forbiddenKey: $serializedGlobalJson",
+                serializedGlobalJson.contains(forbiddenKey),
+            )
+        }
+
+        // Vault.read() equivalent (`resolveOpenedVideoPrefs`) on 2D Emby video A with dirty legacy JSON:
+        val savedVideoA = gson.fromJson(dirtyV1026PerVideoAJson, PersistedVideoPrefs::class.java)
+        val detected2d = detectStereoOnOpen(isMvc3d = false, name = "Dune.Part.Two.4K.HDR10.mkv")
+        val openedA =
+            resolveOpenedVideoPrefs(
+                savedVideo = savedVideoA,
+                global = parsedGlobal,
+                isBili = false,
+                defaultPos = 0L,
+                detectedStereo = detected2d,
+            )
+
+        // Verify ALL 9 Tier 1 items are 100% reset / auto-detected
+        assertEquals(DEFAULT_COLOR_MAP_PREF, openedA.colorMap)
+        assertEquals(DEFAULT_AUTO_CROP_PREF, openedA.autoCrop)
+        assertEquals(DEFAULT_MVC_AUTO_CROP_PREF, openedA.mvcAutoCrop)
+        assertEquals(0, openedA.aspect)
+        assertEquals("2D", openedA.mode)
+        assertFalse(openedA.swap)
+        assertEquals(0f, openedA.stereoDisparity, 1e-6f)
+        assertEquals(0f, openedA.delay, 1e-6f)
+        assertEquals(1.0f, openedA.playSpeed, 1e-6f)
+        assertFalse(openedA.native)
+
+        // Verify Tier 2 per-video state (pos/audio/text) preserved cleanly for Video A
+        assertEquals(543_210L, openedA.pos)
+        assertEquals("track-jpn", openedA.audio)
+        assertEquals("sub-chs", openedA.text)
+
+        // Verify ALL Tier 3 global preferences preserved across dirty legacy JSON
+        assertTrue(openedA.pureBlack)
+        assertTrue(openedA.pureBlackHideHands)
+        assertEquals(0.55f, openedA.envDim, 1e-5f)
+        assertFalse(openedA.envTint)
+        assertEquals(2, openedA.feather)
+        assertTrue(openedA.glowEnabled)
+        assertEquals(0.78f, openedA.glow, 1e-5f)
+        assertEquals(2, openedA.corner)
+        assertEquals(3, openedA.spatial)
+        assertFalse(openedA.autoPlayNext)
+        assertEquals(36f, openedA.size, 1e-5f)
+        assertEquals(1, openedA.color)
+        assertFalse(openedA.outline)
+        assertTrue(openedA.bg)
+        assertEquals(0.25f, openedA.height, 1e-5f)
+        assertEquals(0.85f, openedA.dim, 1e-5f)
+        assertEquals(18f, openedA.depth, 1e-5f)
+        assertEquals(0.80f, openedA.opacity, 1e-5f)
+        assertFalse(openedA.assRichRender)
+        assertEquals(2, openedA.dmMode)
+        assertEquals(1.25f, openedA.dmScale, 1e-5f)
+        assertEquals(0.50f, openedA.dmAlpha, 1e-5f)
+        assertEquals(1.50f, openedA.speed, 1e-5f)
+        assertEquals(0.60f, openedA.dmDim, 1e-5f)
+        assertFalse("Non-Bili source MUST keep dm=false regardless of dirty legacy JSON", openedA.dm)
+
+        // 3. Direct call to applyGlobalCinemaPrefs with dirty base ALSO 100% resets all Tier 1 fields
+        val dirtyBase =
+            Prefs(
+                pos = 77_000L,
+                audio = "eng",
+                text = "off",
+                colorMap = 0,
+                autoCrop = 0,
+                mvcAutoCrop = 1,
+                aspect = 2,
+                mode = "FOU",
+                swap = true,
+                stereoDisparity = 0.14f,
+                delay = -2.2f,
+                playSpeed = 2.0f,
+                native = true,
+            )
+        val appliedDirect = applyGlobalCinemaPrefs(dirtyBase, parsedGlobal, isBili = false)
+        assertEquals(77_000L, appliedDirect.pos)
+        assertEquals("eng", appliedDirect.audio)
+        assertEquals("off", appliedDirect.text)
+        assertEquals(DEFAULT_COLOR_MAP_PREF, appliedDirect.colorMap)
+        assertEquals(DEFAULT_AUTO_CROP_PREF, appliedDirect.autoCrop)
+        assertEquals(DEFAULT_MVC_AUTO_CROP_PREF, appliedDirect.mvcAutoCrop)
+        assertEquals(0, appliedDirect.aspect)
+        assertEquals("2D", appliedDirect.mode)
+        assertFalse(appliedDirect.swap)
+        assertEquals(0f, appliedDirect.stereoDisparity, 1e-6f)
+        assertEquals(0f, appliedDirect.delay, 1e-6f)
+        assertEquals(1.0f, appliedDirect.playSpeed, 1e-6f)
+        assertFalse(appliedDirect.native)
+
+        // 4. sanitizePrefsForPersistence & extractPersistedVideoPrefs strip ALL Tier 1 fields (and emit minimal Tier 2 JSON)
+        val sanitized = sanitizePrefsForPersistence(dirtyBase)
+        assertEquals(77_000L, sanitized.pos)
+        assertEquals("eng", sanitized.audio)
+        assertEquals("off", sanitized.text)
+        assertEquals(DEFAULT_COLOR_MAP_PREF, sanitized.colorMap)
+        assertEquals(DEFAULT_AUTO_CROP_PREF, sanitized.autoCrop)
+        assertEquals(DEFAULT_MVC_AUTO_CROP_PREF, sanitized.mvcAutoCrop)
+        assertEquals(0, sanitized.aspect)
+        assertEquals("2D", sanitized.mode)
+        assertFalse(sanitized.swap)
+        assertEquals(0f, sanitized.stereoDisparity, 1e-6f)
+        assertEquals(0f, sanitized.delay, 1e-6f)
+        assertEquals(1.0f, sanitized.playSpeed, 1e-6f)
+        assertFalse(sanitized.native)
+
+        val videoDiskJson = gson.toJson(extractPersistedVideoPrefs(sanitized))
+        val diskObj = JSONObject(videoDiskJson)
+        assertEquals(setOf("pos", "audio", "text"), diskObj.keys().asSequence().toSet())
+        assertEquals(77_000L, diskObj.getLong("pos"))
+        assertEquals("eng", diskObj.getString("audio"))
+        assertEquals("off", diskObj.getString("text"))
+
+        // 5. Tier 2 isolation: Video B has its own pos/audio/text and unseen Video C uses defaultPos without contamination from A
+        val savedVideoB = PersistedVideoPrefs(pos = 910_000L, audio = "pid:4352", text = "pid:4609")
+        val detectedMvc = detectStereoOnOpen(isMvc3d = true, name = "Aquaman.3D.iso")
+        val openedB =
+            resolveOpenedVideoPrefs(
+                savedVideo = savedVideoB,
+                global = parsedGlobal,
+                isBili = false,
+                defaultPos = 0L,
+                detectedStereo = detectedMvc,
+            )
+        assertEquals(910_000L, openedB.pos)
+        assertEquals("pid:4352", openedB.audio)
+        assertEquals("pid:4609", openedB.text)
+        assertEquals("3D MVC", openedB.mode)
+        assertFalse(openedB.swap)
+        assertEquals(DEFAULT_MVC_AUTO_CROP_PREF, openedB.mvcAutoCrop)
+        assertTrue(openedB.pureBlack)
+
+        val detectedRl = detectStereoOnOpen(isMvc3d = false, name = "Avatar.3D.Full-SBS.RL.mkv")
+        val openedC =
+            resolveOpenedVideoPrefs(
+                savedVideo = null,
+                global = parsedGlobal,
+                isBili = false,
+                defaultPos = 35_000L,
+                detectedStereo = detectedRl,
+            )
+        assertEquals(35_000L, openedC.pos)
+        assertEquals("", openedC.audio)
+        assertEquals("", openedC.text)
+        assertEquals("FSBS", openedC.mode)
+        assertTrue("Auto-detected RL swap must apply on open even though manual swap is never persisted", openedC.swap)
+
+        // 6. Tier 3 Bilibili danmaku toggle (`biliDm`) & area (`biliArea`) scoping:
+        //    - Legacy/global biliDm=false applies on Bili, while toggling biliDm=true persists across Bili videos
+        //    - Non-Bili (Emby/Local) ALWAYS stays dm=false and editing Emby Tier 3 prefs NEVER clobbers biliDm/biliArea
+        val openedBiliOff =
+            resolveOpenedVideoPrefs(
+                savedVideo = null,
+                global = parsedGlobal, // has biliDm=false, biliArea=0.45f
+                isBili = true,
+                defaultPos = 0L,
+                detectedStereo = detected2d,
+            )
+        assertFalse("Persisted biliDm=false must disable danmaku on Bili", openedBiliOff.dm)
+        assertEquals(0.45f, openedBiliOff.area, 1e-5f)
+        assertEquals(2, openedBiliOff.dmMode)
+        assertEquals(1.25f, openedBiliOff.dmScale, 1e-5f)
+
+        val biliTurnedOn = openedBiliOff.copy(dm = true, area = 0.60f)
+        val globalAfterBiliOn =
+            extractGlobalCinemaPrefs(
+                p = biliTurnedOn,
+                isBili = true,
+                previousBiliArea = parsedGlobal.biliArea,
+                previousBiliDm = parsedGlobal.biliDm,
+            )
+        assertEquals(true, globalAfterBiliOn.biliDm)
+        assertEquals(0.60f, globalAfterBiliOn.biliArea!!, 1e-5f)
+
+        // Opening Emby with globalAfterBiliOn (biliDm=true) MUST stay dm=false!
+        val embyAfterBiliOn =
+            resolveOpenedVideoPrefs(
+                savedVideo = null,
+                global = globalAfterBiliOn,
+                isBili = false,
+                defaultPos = 0L,
+                detectedStereo = detected2d,
+            )
+        assertFalse("Emby/Local must ALWAYS stay dm=false even when biliDm=true", embyAfterBiliOn.dm)
+        // Editing pureBlack on Emby must preserve biliDm=true and biliArea=0.60f
+        val globalAfterEmbyEdit =
+            extractGlobalCinemaPrefs(
+                p = embyAfterBiliOn.copy(pureBlack = false),
+                isBili = false,
+                previousBiliArea = globalAfterBiliOn.biliArea,
+                previousBiliDm = globalAfterBiliOn.biliDm,
+            )
+        assertFalse(globalAfterEmbyEdit.pureBlack)
+        assertEquals(true, globalAfterEmbyEdit.biliDm)
+        assertEquals(0.60f, globalAfterEmbyEdit.biliArea!!, 1e-5f)
+
+        // Fresh install (global == null or biliDm == null): Bili defaults dm=true & area=0.35f; Emby defaults dm=false
+        val freshBili = resolveOpenedVideoPrefs(null, null, isBili = true, defaultPos = 0L, detectedStereo = detected2d)
+        assertTrue(freshBili.dm)
+        assertEquals(0.35f, freshBili.area, 1e-5f)
+        val legacyNoBiliDmGlobal = gson.fromJson("""{"feather":1}""", GlobalCinemaPrefs::class.java)
+        assertNull(legacyNoBiliDmGlobal.biliDm)
+        val biliFromLegacyNoDm = resolveOpenedVideoPrefs(null, legacyNoBiliDmGlobal, isBili = true, defaultPos = 0L, detectedStereo = detected2d)
+        assertTrue(biliFromLegacyNoDm.dm)
+        assertEquals(0.35f, biliFromLegacyNoDm.area, 1e-5f)
+        assertEquals(1, biliFromLegacyNoDm.feather)
+
+        // 7. Series carrySpeed exception vs normal reopen reset to 1.0x:
+        val carriedNextEp = resolveSessionInitialPrefs(loaded = openedA, carriedPlaySpeed = 1.5f)
+        assertEquals(1.5f, carriedNextEp.playSpeed, 1e-5f)
+        val reopenedFromLibrary = resolveSessionInitialPrefs(loaded = openedA.copy(playSpeed = 1.5f), carriedPlaySpeed = null)
+        assertEquals(1.0f, reopenedFromLibrary.playSpeed, 1e-5f)
+    }
+
+    @Test
+    fun blackBarStabilizerRejectsCreditsDarkSkyAndLocksWithHysteresis() {
+        val w = 32
+        val h = 90
+
+        // 1. Black-background white-text opening credits (tiny bright ratio ~6%) must return null
+        val credits = ByteArray(w * h * 4) { idx -> if (idx % 4 == 3) 255.toByte() else 0 }
+        for (y in 42..47) {
+            for (x in 11..20) {
+                val idx = (y * w + x) * 4
+                credits[idx] = 240.toByte(); credits[idx + 1] = 240.toByte(); credits[idx + 2] = 240.toByte()
+            }
+        }
+        assertNull("Opening white credits on black screen must return null", detectFrameBlackBarsFromRgba(credits, w, h))
+
+        // 2. Dark night sky touching top edge (asymmetric black top, bright bottom) must return null
+        val nightSky = ByteArray(w * h * 4) { idx -> if (idx % 4 == 3) 255.toByte() else 0 }
+        for (y in 0 until 62) {
+            for (x in 0 until w) {
+                val idx = (y * w + x) * 4
+                nightSky[idx] = 160.toByte(); nightSky[idx + 1] = 140.toByte(); nightSky[idx + 2] = 120.toByte()
+            }
+        }
+        assertNull("Asymmetric dark top sky must return null", detectFrameBlackBarsFromRgba(nightSky, w, h))
+
+        // 3. Time-based stabilizer requires 2.2s continuous confirmation before first crop, locks with anti-deepening & 10s cooldown
+        val stab = BlackBarStabilizer()
+        val scope = snapDetectedBlackBars(DetectedBlackBars(0f, 0.132f, 0f, 0.132f), 16f / 9f)
+        var tMs = 1_000L
+        var locked: DetectedBlackBars? = null
+        // Feed 11 samples over 2.0s (200ms stride -> elapsed 2000ms < 2200ms) -> must NOT lock yet
+        repeat(11) {
+            assertNull("Must not trigger before 2.2s continuous confirmation", stab.step(scope, tMs))
+            tMs += 200L
+        }
+        // 12th sample at elapsed=2200ms locks cleanly onto canonical 2.39:1 (~12.81%)
+        locked = stab.step(scope, tMs)
+        assertNotNull("Must lock once >= 2.2s continuous confirmation is reached", locked)
+        assertEquals(0.1281f, locked!!.top, 0.002f)
+
+        // Interleaved dark/credit frames (null), minor fluctuations, and dark-scene deepening NEVER break lock
+        repeat(20) {
+            tMs += 200L
+            assertNull(stab.step(null, tMs))
+        }
+        repeat(40) {
+            tMs += 200L
+            assertNull(stab.step(DetectedBlackBars(0f, 0.115f, 0f, 0.115f), tMs))
+            tMs += 200L
+            assertNull(stab.step(DetectedBlackBars(0f, 0.180f, 0f, 0.180f), tMs))
+        }
+        assertEquals(0.1281f, stab.active.top, 0.002f)
+
+        // Full-frame IMAX bright breakout (past 10s cooldown) requires >= 3.5s continuous full-frame confirmation
+        var released: DetectedBlackBars? = null
+        repeat(17) {
+            tMs += 200L
+            assertNull("Must not unlock before 3.5s continuous full-frame IMAX", stab.step(DetectedBlackBars.None, tMs))
+        }
+        tMs += 200L
+        tMs += 200L
+        released = stab.step(DetectedBlackBars.None, tMs)
+        assertNotNull("Confirmed >= 3.5s IMAX breakout must release crop", released)
+        assertEquals(0f, released!!.top, 0.001f)
+    }
+
+    @Test
+    fun autoCropSixtySecondMovieStabilityCanonicalSnapCooldownInheritanceAndHdrPrimaryFallback() {
+        val w = 36
+        val h = 144
+
+        fun makeFrame(
+            botBarRows: Int,
+            topBarRows: Int,
+            luma: Int = 155,
+            bottomSubtitle: Boolean = false,
+            noiseSparksInBars: Boolean = false,
+        ): ByteArray {
+            val buf = ByteArray(w * h * 4)
+            for (y in 0 until h) {
+                val inBotBar = y < botBarRows
+                val inTopBar = y >= h - topBarRows
+                val v = if (inBotBar || inTopBar) 8 else luma
+                for (x in 0 until w) {
+                    val idx = (y * w + x) * 4
+                    buf[idx] = v.toByte()
+                    buf[idx + 1] = v.toByte()
+                    buf[idx + 2] = v.toByte()
+                    buf[idx + 3] = 255.toByte()
+                }
+            }
+            if (bottomSubtitle && botBarRows >= 8) {
+                // Bright centered embedded subtitle inside bottom black bar (x in 30%..70%, y in 2..botBarRows-3)
+                for (y in 2 until (botBarRows - 2)) {
+                    for (x in (w * 30 / 100) until (w * 70 / 100)) {
+                        val idx = (y * w + x) * 4
+                        buf[idx] = 240.toByte()
+                        buf[idx + 1] = 240.toByte()
+                        buf[idx + 2] = 240.toByte()
+                    }
+                }
+            }
+            if (noiseSparksInBars) {
+                // Film-grain / compression noise outlier pixels inside top & bottom bars
+                for (y in 0 until botBarRows) {
+                    val idx = (y * w + (w * 20 / 100)) * 4
+                    buf[idx] = 64.toByte(); buf[idx + 1] = 64.toByte(); buf[idx + 2] = 64.toByte()
+                }
+                for (y in (h - topBarRows) until h) {
+                    val idx = (y * w + (w * 80 / 100)) * 4
+                    buf[idx] = 58.toByte(); buf[idx + 1] = 58.toByte(); buf[idx + 2] = 58.toByte()
+                }
+            }
+            return buf
+        }
+
+        // 1. Canonical aspect snapping collapses 11.1%..14.4% drift cleanly into exact 2.39:1 (0.1281f)
+        val rawAspect = 16f / 9f
+        val snapLow = snapDetectedBlackBars(DetectedBlackBars(0f, 0.112f, 0f, 0.112f), rawAspect)
+        val snapHigh = snapDetectedBlackBars(DetectedBlackBars(0f, 0.144f, 0f, 0.144f), rawAspect)
+        assertEquals(snapLow.top, snapHigh.top, 1e-5f)
+        assertEquals((1f - rawAspect / 2.39f) * 0.5f, snapLow.top, 0.001f)
+        assertEquals((1f - rawAspect / 2.20f) * 0.5f, snapDetectedBlackBars(DetectedBlackBars(0f, 0.098f, 0f, 0.098f), rawAspect).top, 0.001f)
+        assertEquals((1f - rawAspect / 2.00f) * 0.5f, snapDetectedBlackBars(DetectedBlackBars(0f, 0.055f, 0f, 0.055f), rawAspect).top, 0.001f)
+        assertEquals(0.125f, snapDetectedBlackBars(DetectedBlackBars(0.122f, 0f, 0.122f, 0f), rawAspect).left, 0.001f)
+
+        // 2. Realistic 60-second movie timeline (sampled every 200ms = 5Hz, 300 ticks)
+        val stab = BlackBarStabilizer()
+        val openingCredits = ByteArray(w * h * 4) { idx -> if (idx % 4 == 3) 255.toByte() else 0 }
+        for (y in 66..76) {
+            for (x in 12..24) {
+                val idx = (y * w + x) * 4
+                openingCredits[idx] = 235.toByte(); openingCredits[idx + 1] = 235.toByte(); openingCredits[idx + 2] = 235.toByte()
+            }
+        }
+        val scopeClean = makeFrame(botBarRows = 18, topBarRows = 18) // 12.5%
+        val scopeDrifted = makeFrame(botBarRows = 20, topBarRows = 17, noiseSparksInBars = true) // 11.8%-13.9% + noise
+        val scopeSubtitled = makeFrame(botBarRows = 18, topBarRows = 18, bottomSubtitle = true, noiseSparksInBars = true)
+        val darkSkyAsym = makeFrame(botBarRows = 0, topBarRows = 30) // Asymmetric night sky
+        val darkFloorAsym = makeFrame(botBarRows = 30, topBarRows = 0) // Asymmetric dark ground
+        val darkDeepened = makeFrame(botBarRows = 26, topBarRows = 26, luma = 120) // 18% deep shadow bar
+        val brightExplosion = makeFrame(botBarRows = 0, topBarRows = 0, luma = 230) // Full-frame 16:9 flash
+
+        var tMs = 0L
+        var initialLockCount = 0
+        var postLockTransitions = 0
+        var isLocked = false
+
+        fun stepScene(frame: ByteArray, durationMs: Long) {
+            val ticks = (durationMs / 200L).toInt()
+            repeat(ticks) {
+                tMs += 200L
+                val raw = detectFrameBlackBarsFromRgba(frame, w, h)
+                val snapped = raw?.let { snapDetectedBlackBars(it, rawAspect) }
+                val changed = stab.step(snapped, tMs)
+                if (changed != null) {
+                    if (!isLocked) {
+                        initialLockCount++
+                        isLocked = true
+                    } else {
+                        postLockTransitions++
+                    }
+                }
+            }
+        }
+
+        // 0s..4s: Opening black-background credits -> must NEVER lock
+        stepScene(openingCredits, 4_000L)
+        assertEquals(0, initialLockCount)
+        assertFalse(stab.active.hasCrop)
+
+        // 4s..8s: Clean 2.39:1 establishing shot -> locks ONCE cleanly onto canonical 2.39:1
+        stepScene(scopeClean, 4_000L)
+        assertEquals(1, initialLockCount)
+        assertEquals(0, postLockTransitions)
+        assertEquals(snapLow.top, stab.active.top, 0.002f)
+
+        // 8s..64s (56 seconds of chaotic real cinema):
+        // - Drifted edges + film grain noise
+        // - Asymmetric dark sky & dark floor shots
+        // - Embedded bright white subtitles in bottom black bar + sparks
+        // - Deep dark shadows (18% bars) trying to deepen crop
+        // - 1.5s bright explosion / camera flash across full frame
+        stepScene(scopeDrifted, 12_000L)
+        stepScene(darkSkyAsym, 6_000L)
+        stepScene(darkFloorAsym, 6_000L)
+        stepScene(scopeSubtitled, 12_000L)
+        stepScene(darkDeepened, 8_000L)
+        stepScene(brightExplosion, 1_400L) // < 3.5s -> MUST NOT unlock!
+        stepScene(scopeSubtitled, 6_000L)
+        stepScene(brightExplosion, 1_600L) // Another short flash -> MUST NOT unlock!
+        stepScene(scopeClean, 4_000L)
+
+        assertEquals("Must have ZERO false unlocks, deepenings, or jumps over 60s movie", 0, postLockTransitions)
+        assertEquals(snapLow.top, stab.active.top, 0.002f)
+
+        // 3. Sustained 4.0s true IMAX 16:9 full-frame scene (top AND bottom lit) -> cleanly unlocks to 16:9
+        var unlocked: DetectedBlackBars? = null
+        repeat(20) {
+            tMs += 200L
+            val raw = detectFrameBlackBarsFromRgba(brightExplosion, w, h)
+            val snapped = raw?.let { snapDetectedBlackBars(it, rawAspect) }
+            val res = stab.step(snapped, tMs)
+            if (res != null) unlocked = res
+        }
+        assertNotNull("4.0s sustained IMAX full-frame must unlock back to 16:9", unlocked)
+        assertFalse(unlocked!!.hasCrop)
+        assertFalse(stab.active.hasCrop)
+
+        // 4. Cooldown guard (10.0s): feeding 2.39:1 bars for 8.0s immediately after unlock is blocked
+        repeat(40) {
+            tMs += 200L
+            val raw = detectFrameBlackBarsFromRgba(scopeClean, w, h)
+            val snapped = raw?.let { snapDetectedBlackBars(it, rawAspect) }
+            assertNull("Transitions inside 10s cooldown must be blocked", stab.step(snapped, tMs))
+        }
+        assertFalse("Active crop must stay 16:9 throughout cooldown", stab.active.hasCrop)
+
+        // 5. Eyes rebuild inheritance: passing initialActive preserves 2.39:1 lock seamlessly without resetting to 16:9
+        val rebuilt = BlackBarStabilizer(initialActive = snapLow)
+        assertTrue(rebuilt.active.hasCrop)
+        assertEquals(snapLow.top, rebuilt.active.top, 1e-5f)
+        assertNull(rebuilt.step(snapHigh, 500L))
+        assertEquals(snapLow.top, rebuilt.active.top, 1e-5f)
+
+        // 6. Window geometry aspect deadband (0.04f): ignores 1-3% drift, allows all real cinema aspect switches
+        assertFalse(shouldUpdatePlayerVideoAspect(2.39f, 2.36f))
+        assertFalse(shouldUpdatePlayerVideoAspect(2.39f, 2.42f))
+        assertTrue(shouldUpdatePlayerVideoAspect(1.78f, 2.00f))
+        assertTrue(shouldUpdatePlayerVideoAspect(2.00f, 2.20f))
+        assertTrue(shouldUpdatePlayerVideoAspect(2.20f, 2.39f))
+
+        // 7. Non-BT.2020 HDR primaries fallback in Eyes RGBA16F scRGB mode
+        assertTrue(resolveHdrLinearPrimaryBt2020(hdrLinearMode = 1, hdrPassthroughBt2020 = true, toneMapBt2020 = false))
+        assertFalse(resolveHdrLinearPrimaryBt2020(hdrLinearMode = 1, hdrPassthroughBt2020 = false, toneMapBt2020 = true))
+        assertFalse(resolveHdrLinearPrimaryBt2020(hdrLinearMode = 2, hdrPassthroughBt2020 = false, toneMapBt2020 = true))
+        assertTrue(resolveHdrLinearPrimaryBt2020(hdrLinearMode = 3, hdrPassthroughBt2020 = false, toneMapBt2020 = false))
+        assertFalse(resolveHdrLinearPrimaryBt2020(hdrLinearMode = 0, hdrPassthroughBt2020 = true, toneMapBt2020 = false))
+
+        val linSample = floatArrayOf(0.8f, 0.2f, 0.1f)
+        val outBt709 = mapHdrLinearScRgbPrimaries(linSample, isBt2020 = false)
+        assertEquals(0.8f, outBt709[0], 1e-6f)
+        assertEquals(0.2f, outBt709[1], 1e-6f)
+        assertEquals(0.1f, outBt709[2], 1e-6f)
+
+        val outBt2020 = mapHdrLinearScRgbPrimaries(linSample, isBt2020 = true)
+        assertTrue("BT.2020 pure red expands beyond sRGB linear (r > 1.1)", outBt2020[0] > 1.15f)
+    }
+
+    @Test
+    fun systemVolumeMappingAndEyeSliderRailMapping() {
+        // System STREAM_MUSIC step <-> fraction round-trip
+        assertEquals(0f, systemVolumeStepToFraction(0, 15), 1e-5f)
+        assertEquals(1f, systemVolumeStepToFraction(15, 15), 1e-5f)
+        assertEquals(0.5f, systemVolumeStepToFraction(10, 20), 1e-5f)
+        assertEquals(0, fractionToSystemVolumeStep(0f, 15))
+        assertEquals(8, fractionToSystemVolumeStep(0.52f, 15))
+        assertEquals(15, fractionToSystemVolumeStep(1f, 15))
+        assertEquals(0, fractionToSystemVolumeStep(Float.NaN, 15))
+        assertEquals(7, resolveUnmuteVolumeStep(0, 15))
+        assertEquals(11, resolveUnmuteVolumeStep(11, 15))
+
+        // Eye-tracking spatial slider rail coordinate mapping
+        assertEquals(0.05f, mapRailXToRangeValue(10f, 300, 10f, 0.05f, 1.0f), 1e-4f)
+        assertEquals(1.0f, mapRailXToRangeValue(290f, 300, 10f, 0.05f, 1.0f), 1e-4f)
+        assertEquals(0.525f, mapRailXToRangeValue(150f, 300, 10f, 0.05f, 1.0f), 1e-3f)
+        assertEquals(-0.15f, mapRailXToRangeValue(-20f, 300, 10f, -0.15f, 0.15f), 1e-4f)
+        assertEquals(0.0f, mapRailXToRangeValue(Float.NaN, 300, 10f, 0f, 1f), 1e-4f)
+    }
+
+    @Test
+    fun hdrVividHdr10PlusDolbyBadgesStereoChineseLabelsAndScenes() {
+        // Emby HDR Vivid detection (e.g. 《八仙！》)
+        val baxianSource =
+            JSONObject(
+                """{
+                    "Name": "BaXian.2026.2160p.HDR.Vivid.HEVC.mkv",
+                    "Path": "/media/BaXian.2026.2160p.HDR.Vivid.mkv",
+                    "MediaStreams": [
+                        {"Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160, "VideoRange": "HDR", "VideoRangeType": "HDRVivid", "ColorTransfer": "smpte2084", "ColorPrimaries": "bt2020"}
+                    ]
+                }"""
+            )
+        val vividHint = parseEmbyVideoColorHint(baxianSource)
+        assertNotNull(vividHint)
+        assertEquals("HDR Vivid", vividHint!!.hdrFormatTag)
+        val vividInfo =
+            mergeHdrColorInfo(
+                sampleMimeType = MimeTypes.VIDEO_H265,
+                codecs = "hvc1.2.4.L150.B0",
+                formatColorSpace = C.COLOR_SPACE_BT2020,
+                formatColorTransfer = C.COLOR_TRANSFER_ST2084,
+                formatColorRange = C.COLOR_RANGE_LIMITED,
+                hint = vividHint,
+            )
+        assertEquals(HdrBadgeKind.HDR_VIVID, vividInfo.hdrBadgeKind)
+        assertEquals("HDR Vivid", vividInfo.shortBadge)
+        assertTrue(vividInfo.displayLabel.contains("HDR Vivid"))
+        val vividTags = parseEmbyTags(JSONObject(), baxianSource)
+        assertTrue("HDR Vivid" in vividTags)
+
+        // HDR10+ detection
+        val hdr10PlusInfo =
+            analyzeVideoColor(
+                sampleMimeType = MimeTypes.VIDEO_H265,
+                codecs = "hvc1.2.4.L150.B0",
+                colorSpace = C.COLOR_SPACE_BT2020,
+                colorTransfer = C.COLOR_TRANSFER_ST2084,
+                colorRange = C.COLOR_RANGE_LIMITED,
+                hdrFormatTag = "HDR10+",
+            )
+        assertEquals(HdrBadgeKind.HDR10_PLUS, hdr10PlusInfo.hdrBadgeKind)
+        assertEquals("HDR10+", hdr10PlusInfo.shortBadge)
+
+        // Human-friendly Chinese 3D labels (no opaque HSBS/FSBS/HOU/FOU in UI labels)
+        assertEquals("2D", stereoModeDisplayLabel("2D"))
+        assertEquals("左右半宽", stereoModeDisplayLabel("HSBS"))
+        assertEquals("左右全宽", stereoModeDisplayLabel("FSBS"))
+        assertEquals("上下半高", stereoModeDisplayLabel("HOU"))
+        assertEquals("上下全高", stereoModeDisplayLabel("FOU"))
+        assertEquals("3D MVC", stereoModeDisplayLabel("3D MVC"))
+        assertEquals(5, NON_MVC_STEREO_LAYOUT_OPTIONS.size)
+
+        // Extensible spatial scene catalog
+        assertEquals(
+            listOf(CinemaEnvMode.PASSTHROUGH, CinemaEnvMode.DIMMED, CinemaEnvMode.PURE_BLACK),
+            CINEMA_SCENE_CATALOG.map { it.mode },
+        )
+    }
+
+    @Test
+    fun photonAmbientGlowEmissionVibrancyAndResponsiveIntensityCurve() {
+        // 1. Pure black stays exact zero (zero grey fog)
+        val dark = computePhotonGlowEmission(0.015f, 0.015f, 0.015f)
+        assertEquals(0f, dark.energy, 1e-5f)
+
+        // 2. Real B3110 dragon-logo emerald green (18.6, 85.6, 32.1)/255 lifts into bright luminous emerald
+        val emerald = computePhotonGlowEmission(18.6f / 255f, 85.6f / 255f, 32.1f / 255f)
+        assertTrue("Emerald glow must emit strong energy (>0.75), got ${emerald.energy}", emerald.energy > 0.75f)
+        assertTrue("Emerald glow must be luminous bright green (>0.75), got g=${emerald.g}", emerald.g > 0.75f)
+        assertTrue("Emerald hue must remain distinctly green", emerald.g > emerald.r * 2.5f && emerald.g > emerald.b * 2.0f)
+
+        // 3. Responsive intensity curve spans delicate 5% -> lush 72% -> full 100% bloom
+        val gLow = computePhotonGlowGain(0.05f)
+        val gMid = computePhotonGlowGain(0.72f)
+        val gMax = computePhotonGlowGain(1.00f)
+        assertTrue("5% gain should be subtle (<0.25), got $gLow", gLow in 0.14f..0.25f)
+        assertTrue("72% default gain should be lush (>0.70), got $gMid", gMid > 0.70f)
+        assertTrue("100% gain should be vibrant (>0.92), got $gMax", gMax > 0.92f)
+        assertTrue(gMax > gMid && gMid > gLow)
+
+        // 4. Halo radius grows noticeably with intensity
+        val rLow = computeGlowHaloMeters(1.6f, 0.9f, true, 0.10f)
+        val rHigh = computeGlowHaloMeters(1.6f, 0.9f, true, 1.00f)
+        assertTrue("100% halo radius must clearly exceed 10% halo radius", rHigh > rLow * 1.6f)
+
+        // 5. Chromatic-weighted cell extraction keeps a vivid lantern bright instead of diluting to grey
+        val w = 32
+        val h = 90
+        val mixed = ByteArray(w * h * 4) { idx -> if (idx % 4 == 3) 255.toByte() else 12 }
+        // Paint a vibrant orange lantern across ~25% of top-left cell area
+        for (y in h - 6 until h) {
+            for (x in 0 until 4) {
+                val idx = (y * w + x) * 4
+                mixed[idx] = 250.toByte(); mixed[idx + 1] = 130.toByte(); mixed[idx + 2] = 15
+            }
+        }
+        val field = extractAmbientFieldFromRgba(mixed, w, h)
+        // Top-left cell (gy=0, gx=0) must retain vivid warm orange (>0.70 red)
+        assertTrue("Chromatic weighting must preserve vibrant orange cell, got r=${field.rgb[0]}", field.rgb[0] > 0.70f)
+    }
+
+    @Test
+    fun pureBlackZeroCopyVignettePolicyMatrix() {
+        val hdr10 =
+            analyzeVideoColor(
+                sampleMimeType = MimeTypes.VIDEO_H265,
+                codecs = "hvc1.2.4.L150",
+                colorSpace = C.COLOR_SPACE_BT2020,
+                colorTransfer = C.COLOR_TRANSFER_ST2084,
+                colorRange = C.COLOR_RANGE_LIMITED,
+            )
+        val sdr =
+            analyzeVideoColor(
+                sampleMimeType = MimeTypes.VIDEO_H264,
+                codecs = "avc1.640028",
+                colorSpace = C.COLOR_SPACE_BT709,
+                colorTransfer = C.COLOR_TRANSFER_SDR,
+                colorRange = C.COLOR_RANGE_LIMITED,
+            )
+
+        // 1. Pure Black + HDR Passthrough + feather > 0 + no Eyes-only effects => zero-copy vignette ON, Eyes bypassed
+        val useVignette =
+            shouldUsePureBlackZeroCopyVignette(
+                pureBlack = true,
+                mode = ColorMappingMode.PASSTHROUGH,
+                hdrInfo = hdr10,
+                featherLevel = 2,
+                isMvc3d = false,
+                isNativeSurface = false,
+                glowActive = false,
+                needsEyesSwap = false,
+                wants2dAutoCropScan = false,
+                needsEyesManualCrop = false,
+            )
+        assertTrue(useVignette)
+        assertTrue(
+            shouldBypassEyesForHdrPassthrough(
+                mode = ColorMappingMode.PASSTHROUGH,
+                hdrInfo = hdr10,
+                isMvc3d = false,
+                isNativeSurface = false,
+                needsEyesSwap = false,
+                hasActiveSpatialEffects = false,
+            )
+        )
+
+        // 2. VST Passthrough (pureBlack == false) + feather > 0 => vignette OFF (requires Eyes RGBA16F)
+        assertFalse(
+            shouldUsePureBlackZeroCopyVignette(
+                pureBlack = false,
+                mode = ColorMappingMode.PASSTHROUGH,
+                hdrInfo = hdr10,
+                featherLevel = 2,
+                isMvc3d = false,
+                isNativeSurface = false,
+                glowActive = false,
+                needsEyesSwap = false,
+                wants2dAutoCropScan = false,
+            )
+        )
+
+        // 3. Glow active OR 3D swap OR auto-crop scan OR Eyes-only crop => vignette OFF (uses Eyes)
+        assertFalse(
+            shouldUsePureBlackZeroCopyVignette(
+                pureBlack = true,
+                mode = ColorMappingMode.PASSTHROUGH,
+                hdrInfo = hdr10,
+                featherLevel = 2,
+                isMvc3d = false,
+                isNativeSurface = false,
+                glowActive = true,
+                needsEyesSwap = false,
+                wants2dAutoCropScan = false,
+            )
+        )
+        assertFalse(
+            shouldUsePureBlackZeroCopyVignette(
+                pureBlack = true,
+                mode = ColorMappingMode.PASSTHROUGH,
+                hdrInfo = hdr10,
+                featherLevel = 2,
+                isMvc3d = false,
+                isNativeSurface = false,
+                glowActive = false,
+                needsEyesSwap = true,
+                wants2dAutoCropScan = false,
+            )
+        )
+        assertFalse(
+            shouldUsePureBlackZeroCopyVignette(
+                pureBlack = true,
+                mode = ColorMappingMode.PASSTHROUGH,
+                hdrInfo = hdr10,
+                featherLevel = 2,
+                isMvc3d = false,
+                isNativeSurface = false,
+                glowActive = false,
+                needsEyesSwap = false,
+                wants2dAutoCropScan = true,
+            )
+        )
+        assertFalse(
+            shouldUsePureBlackZeroCopyVignette(
+                pureBlack = true,
+                mode = ColorMappingMode.PASSTHROUGH,
+                hdrInfo = hdr10,
+                featherLevel = 2,
+                isMvc3d = false,
+                isNativeSurface = false,
+                glowActive = false,
+                needsEyesSwap = false,
+                wants2dAutoCropScan = false,
+                needsEyesManualCrop = true,
+            )
+        )
+
+        // 4. Feather off or non-HDR or non-passthrough => vignette OFF
+        assertFalse(
+            shouldUsePureBlackZeroCopyVignette(
+                pureBlack = true,
+                mode = ColorMappingMode.PASSTHROUGH,
+                hdrInfo = hdr10,
+                featherLevel = 0,
+                isMvc3d = false,
+                isNativeSurface = false,
+                glowActive = false,
+                needsEyesSwap = false,
+                wants2dAutoCropScan = false,
+            )
+        )
+        assertFalse(
+            shouldUsePureBlackZeroCopyVignette(
+                pureBlack = true,
+                mode = ColorMappingMode.PASSTHROUGH,
+                hdrInfo = sdr,
+                featherLevel = 2,
+                isMvc3d = false,
+                isNativeSurface = false,
+                glowActive = false,
+                needsEyesSwap = false,
+                wants2dAutoCropScan = false,
+            )
+        )
+        assertFalse(
+            shouldUsePureBlackZeroCopyVignette(
+                pureBlack = true,
+                mode = ColorMappingMode.FILMIC,
+                hdrInfo = hdr10,
+                featherLevel = 2,
+                isMvc3d = false,
+                isNativeSurface = false,
+                glowActive = false,
+                needsEyesSwap = false,
+                wants2dAutoCropScan = false,
+            )
+        )
+    }
+
+    @Test
+    fun blueNoiseDitheredVignetteOverlayGeneration() {
+        val w = 160
+        val h = 90
+        val feather = 0.135f
+        val corner = 0.046f
+        val aspect = 16f / 9f
+        val pixels = generateVignetteOverlayPixels(w, h, feather, corner, aspect)
+        assertEquals(w * h, pixels.size)
+
+        // 1. Every pixel must have pure #000000 RGB (zero color tint, premul == straight)
+        for (px in pixels) {
+            assertEquals("RGB must be pure black #000000", 0, px and 0x00FFFFFF)
+        }
+
+        // 2. Center interior must be 100% transparent (alpha == 0, zero HDR attenuation)
+        val centerA = (pixels[(h / 2) * w + (w / 2)] ushr 24) and 0xFF
+        assertEquals(0, centerA)
+
+        // 3. Outer corners must be 100% opaque #000000 (alpha == 255)
+        val tlA = (pixels[0] ushr 24) and 0xFF
+        val brA = (pixels[pixels.size - 1] ushr 24) and 0xFF
+        assertEquals(255, tlA)
+        assertEquals(255, brA)
+
+        // 4. Feather profile decreases smoothly from center to edge, and dithering stays in [-0.5, +0.5]
+        val midEdgeA = (pixels[4 * w + (w / 2)] ushr 24) and 0xFF
+        assertTrue("Transition band must have intermediate alpha, got $midEdgeA", midEdgeA in 20..240)
+        assertEquals(1f, evaluateRoundedFeatherAlpha(0.5f, 0.5f, feather, corner, aspect), 1e-5f)
+        assertEquals(0f, evaluateRoundedFeatherAlpha(0f, 0f, feather, corner, aspect), 1e-5f)
+
+        var minD = Float.POSITIVE_INFINITY
+        var maxD = Float.NEGATIVE_INFINITY
+        val ditherSamples = HashSet<Int>()
+        for (y in 0 until 32) {
+            for (x in 0 until 32) {
+                val d = blueNoiseTriangularDither(x, y)
+                assertTrue("Dither out of [-0.5, 0.5]: $d", d in -0.5001f..0.5001f)
+                if (d < minD) minD = d
+                if (d > maxD) maxD = d
+                ditherSamples.add((d * 100f).toInt())
+            }
+        }
+        assertTrue("Blue-noise dither must span both negative and positive lobes", minD < -0.25f && maxD > 0.25f)
+        assertTrue("Blue-noise dither must vary spatially to break banding", ditherSamples.size > 20)
+    }
+
+    @Test
+    fun videoTrimMarginRectZeroCopyComputation() {
+        // 1. 4K 16:9 -> 2.39:1 manual vertical crop matches exact B3110 verified pixel rect
+        val cropFrac = computeManualVerticalCrop(16f / 9f, aspectPreset = 2, stereoMode = "2D")
+        val rect =
+            computeVideoTrimMarginRect(
+                videoW = 3840,
+                videoH = 2160,
+                cropLeftFrac = 0f,
+                cropTopFrac = cropFrac,
+                cropRightFrac = 0f,
+                cropBottomFrac = cropFrac,
+                stereoMode = "2D",
+            )
+        assertNotNull(rect)
+        assertEquals(0, rect!!.left)
+        assertEquals(3840, rect.right)
+        assertTrue("Top trim should be ~277px, got ${rect.top}", rect.top in 270..285)
+        assertEquals(2160 - rect.top, rect.bottom)
+
+        // 2. Zero crop returns null (caller clears with Rect(0,0,0,0))
+        assertNull(computeVideoTrimMarginRect(3840, 2160, 0f, 0f, 0f, 0f, "2D"))
+
+        // 3. Packed 3D stereo modes return null so per-eye UV crop runs in Eyes.kt
+        assertNull(computeVideoTrimMarginRect(3840, 2160, 0f, cropFrac, 0f, cropFrac, "HSBS"))
+        assertNull(computeVideoTrimMarginRect(3840, 2160, 0f, cropFrac, 0f, cropFrac, "HOU"))
+
+        // 4. Unknown/tiny video dimensions return null safely
+        assertNull(computeVideoTrimMarginRect(0, 0, 0f, cropFrac, 0f, cropFrac, "2D"))
+    }
+
+    @Test
+    fun dolbyVisionFp16PrecisionPolicy() {
+        // B3110 PASSTHROUGH / FILMIC: c2.dolby.decoder.hevc DM v4.0 outputs BT.2020 + Power 2.16 (cs=6, ct=3)
+        // Must negotiate RGBA16F + SCRGB_LINEAR (0x3350) with BT.2020->scRGB conversion
+        val dvDmBt2020 =
+            mergeHdrColorInfo(
+                sampleMimeType = MimeTypes.VIDEO_DOLBY_VISION,
+                codecs = "dvhe.08.06",
+                formatColorSpace = C.COLOR_SPACE_BT2020,
+                formatColorTransfer = C.COLOR_TRANSFER_ST2084,
+                formatColorRange = C.COLOR_RANGE_LIMITED,
+                decodedColorSpace = C.COLOR_SPACE_BT2020,
+                decodedColorTransfer = C.COLOR_TRANSFER_SDR,
+                codecToneMappedToSdr = true,
+            )
+        assertTrue(dvDmBt2020.decodedOutputBt2020)
+        assertTrue(shouldUseDolbyVisionFp16(dvDmBt2020))
+        assertTrue(shouldUseDolbyVisionScrgbLinear(dvDmBt2020))
+
+        // DV Profile 5 (IPTPQc2) with DM v4.0 BT.2020 output also uses SCRGB_LINEAR wide gamut
+        val dvP5Bt2020 =
+            mergeHdrColorInfo(
+                sampleMimeType = MimeTypes.VIDEO_DOLBY_VISION,
+                codecs = "dvhe.05.06",
+                formatColorSpace = Format.NO_VALUE,
+                formatColorTransfer = Format.NO_VALUE,
+                formatColorRange = C.COLOR_RANGE_FULL,
+                decodedColorSpace = C.COLOR_SPACE_BT2020,
+                decodedColorTransfer = C.COLOR_TRANSFER_SDR,
+                codecToneMappedToSdr = true,
+            )
+        assertTrue(dvP5Bt2020.decodedOutputBt2020)
+        assertTrue(shouldUseDolbyVisionScrgbLinear(dvP5Bt2020))
+
+        // B3110 AUTO (reqSdr=true): c2.dolby.decoder.hevc DM v4.0 outputs BT.709 sRGB (cs=1, ct=3)
+        // Keeps RGBA16F + EGL_NONE 1:1 sRGB passthrough (must NOT double-apply BT.2020 matrix)
+        val dvDmBt709 =
+            mergeHdrColorInfo(
+                sampleMimeType = MimeTypes.VIDEO_DOLBY_VISION,
+                codecs = "dvhe.08.06",
+                formatColorSpace = C.COLOR_SPACE_BT2020,
+                formatColorTransfer = C.COLOR_TRANSFER_ST2084,
+                formatColorRange = C.COLOR_RANGE_LIMITED,
+                decodedColorSpace = C.COLOR_SPACE_BT709,
+                decodedColorTransfer = C.COLOR_TRANSFER_SDR,
+                codecToneMappedToSdr = true,
+            )
+        assertFalse(dvDmBt709.decodedOutputBt2020)
+        assertTrue(shouldUseDolbyVisionFp16(dvDmBt709))
+        assertFalse(shouldUseDolbyVisionScrgbLinear(dvDmBt709))
+
+        // Standard HDR10 (not DV) uses linear HDR RGBA16F path, not DV FP16
+        val hdr10 =
+            analyzeVideoColor(
+                sampleMimeType = MimeTypes.VIDEO_H265,
+                codecs = "hvc1.2.4.L150",
+                colorSpace = C.COLOR_SPACE_BT2020,
+                colorTransfer = C.COLOR_TRANSFER_ST2084,
+                colorRange = C.COLOR_RANGE_LIMITED,
+            )
+        assertFalse(shouldUseDolbyVisionFp16(hdr10))
+        assertFalse(shouldUseDolbyVisionScrgbLinear(hdr10))
+
+        // Unmapped DV (not codecToneMappedToSdr) uses PQ HDR path
+        val dvRawPq =
+            analyzeVideoColor(
+                sampleMimeType = MimeTypes.VIDEO_DOLBY_VISION,
+                codecs = "dvhe.08.06",
+                colorSpace = C.COLOR_SPACE_BT2020,
+                colorTransfer = C.COLOR_TRANSFER_ST2084,
+                colorRange = C.COLOR_RANGE_LIMITED,
+            )
+        assertFalse(shouldUseDolbyVisionFp16(dvRawPq))
+        assertFalse(shouldUseDolbyVisionScrgbLinear(dvRawPq))
+    }
+
+    @Test
+    fun videoPanelCornerRadiusRetainsRoundingWithoutClippingFeather() {
+        val wM = 1.6f
+        val hM = 0.9f
+        val rawCornerM = 0.022f
+
+        // 1. Feather OFF: keeps physical rounded corner (clamped to 12% of min dim)
+        val rOff =
+            computeVideoPanelCornerRadiusMeter(
+                widthMeter = wM,
+                heightMeter = hM,
+                rawCornerMeter = rawCornerM,
+                featherNorm = 0f,
+                cornerNorm = cornerNormForLevel(0),
+            )
+        assertEquals(rawCornerM, rOff, 1e-5f)
+
+        // 2. Feather ON (both mild and soft, all corner presets): NEVER drops to 0f (no 90° sharp corner!)
+        for (featherLevel in listOf(1, 2)) {
+            val fNorm = featherNormForLevel(featherLevel)
+            for (cornerLevel in listOf(0, 1, 2)) {
+                val cNorm = cornerNormForLevel(cornerLevel)
+                val r =
+                    computeVideoPanelCornerRadiusMeter(
+                        widthMeter = wM,
+                        heightMeter = hM,
+                        rawCornerMeter = rawCornerM,
+                        featherNorm = fNorm,
+                        cornerNorm = cNorm,
+                    )
+                assertTrue("Corner radius must remain > 0f when feather=$featherLevel corner=$cornerLevel, got $r", r > 0.01f)
+                val sdfRadiusM = maxOf(cNorm, fNorm * 1.15f).coerceIn(0f, 0.34f) * hM
+                assertTrue("Mesh corner radius ($r) must stay strictly inside SDF zero-alpha contour ($sdfRadiusM)", r <= sdfRadiusM * 0.9201f)
+
+                // Verify mathematically that EVERY pixel clipped by mesh corner radius r has exact alpha == 0f
+                val cornerArcNorm = r / hM
+                val asp = wM / hM
+                // Point right on the 90° corner outside the rounded mesh arc (u=0, v=0) and near the chord
+                assertEquals(0f, evaluateRoundedFeatherAlpha(0f, 0f, fNorm, cNorm, asp), 1e-5f)
+                // Point just outside the mesh rounded arc along the 45° diagonal from the corner
+                val diagOutside = cornerArcNorm * (1f - 0.7071f) * 0.5f
+                val uDiag = (diagOutside / asp).coerceIn(0f, 0.5f)
+                val vDiag = diagOutside.coerceIn(0f, 0.5f)
+                assertEquals(
+                    "Feathered alpha must be 0f outside the physical mesh rounded arc",
+                    0f,
+                    evaluateRoundedFeatherAlpha(uDiag, vDiag, fNorm, cNorm, asp),
+                    1e-5f,
+                )
+            }
+        }
+
+        // 3. Large raw corner on small screen with mild feather clamps safely to SDF limit without zeroing
+        val rTight =
+            computeVideoPanelCornerRadiusMeter(
+                widthMeter = 0.8f,
+                heightMeter = 0.45f,
+                rawCornerMeter = 0.10f,
+                featherNorm = featherNormForLevel(1),
+                cornerNorm = cornerNormForLevel(1),
+            )
+        val expectedCap = maxOf(cornerNormForLevel(1), featherNormForLevel(1) * 1.15f) * 0.45f * 0.92f
+        assertEquals(expectedCap, rTight, 1e-4f)
+    }
+
+    @Test
+    fun photonGlowRoundedSdfEliminatesSquareCornersAndMatchesFeather() {
+        val asp = 16f / 9f
+        val padY = 0.22f
+        // Keep physical halo equal on X and Y: padX / (1 - 2*padX) * asp == padY / (1 - 2*padY)
+        val haloNorm = padY / (1f - 2f * padY)
+        val padX = (haloNorm / asp) / (1f + 2f * (haloNorm / asp))
+
+        // 1. Center & straight mid-edges lie at outDist == 0f
+        assertEquals(0f, computePhotonGlowRoundedOutDist(0.5f, 0.5f, padX, padY, asp, 0.046f, 0f), 1e-5f)
+        assertEquals(0f, computePhotonGlowRoundedOutDist(0.5f, 0.0f, padX, padY, asp, 0.046f, 0f), 1e-4f)
+        assertEquals(0f, computePhotonGlowRoundedOutDist(0.0f, 0.5f, padX, padY, asp, 0.046f, 0f), 1e-4f)
+
+        // 2. 90° geometric corner (u=0, v=0) is STRICTLY OUTSIDE the rounded SDF (outDist > 0),
+        //    preventing square bright glow corners from poking out behind rounded video corners!
+        val cornerDistNoFeather = computePhotonGlowRoundedOutDist(0f, 0f, padX, padY, asp, 0.046f, 0f)
+        assertTrue("90° corner must have positive rounded SDF outDist, got $cornerDistNoFeather", cornerDistNoFeather > 0.04f)
+
+        // 3. Soft feathering expands the rounded SDF corner radius so glow corners curve even more organically
+        val cornerDistSoftFeather =
+            computePhotonGlowRoundedOutDist(0f, 0f, padX, padY, asp, 0.046f, featherNormForLevel(2))
+        assertTrue(
+            "Feathered glow corner outDist ($cornerDistSoftFeather) must exceed unfeathered ($cornerDistNoFeather)",
+            cornerDistSoftFeather > cornerDistNoFeather * 2.5f,
+        )
+
+        // 4. All 4 outer Augment borders reach outDist >= 1.0f (guaranteed past the 0.86 zero-alpha envelope)
+        val innerW = 1f - 2f * padX
+        val innerH = 1f - 2f * padY
+        val uLeftEdge = (0f - padX) / innerW
+        val uRightEdge = (1f - padX) / innerW
+        val vTopEdge = (0f - padY) / innerH
+        val vBotEdge = (1f - padY) / innerH
+        assertTrue(computePhotonGlowRoundedOutDist(uLeftEdge, 0.5f, padX, padY, asp, 0.046f, 0f) >= 0.99f)
+        assertTrue(computePhotonGlowRoundedOutDist(uRightEdge, 0.5f, padX, padY, asp, 0.046f, 0f) >= 0.99f)
+        assertTrue(computePhotonGlowRoundedOutDist(0.5f, vTopEdge, padX, padY, asp, 0.046f, 0f) >= 0.99f)
+        assertTrue(computePhotonGlowRoundedOutDist(0.5f, vBotEdge, padX, padY, asp, 0.046f, 0f) >= 0.99f)
+    }
+
+    @Test
+    fun prewarmedSlotRegistryHandoffExpiryEvictionAndRelease() {
+        class FakeHandle(val id: String) : java.io.Closeable {
+            var closeCount = 0
+            override fun close() {
+                closeCount++
+            }
+        }
+
+        var nowMs = 10_000L
+        val reg =
+            PrewarmedSlotRegistry<FakeHandle>(
+                ttlMs = 60_000L,
+                maxEntries = 2,
+                clockMs = { nowMs },
+                scheduleCleanup = false,
+            )
+
+        // 1. One-shot atomic take succeeds once and does not close the handed-off handle
+        val h1 = FakeHandle("disc1")
+        val t1 = reg.register(h1, key = "http://emby/aquaman.iso")
+        assertEquals(1, reg.activeCount())
+        val taken1 = reg.take(t1, expectedKey = "http://emby/aquaman.iso")
+        assertSame(h1, taken1)
+        assertEquals(0, h1.closeCount)
+        assertEquals(0, reg.activeCount())
+        assertNull("Second take of same token must return null", reg.take(t1, expectedKey = "http://emby/aquaman.iso"))
+
+        // 2. Explicit release closes unclaimed handle immediately (e.g. dismissing title picker)
+        val h2 = FakeHandle("disc2")
+        val t2 = reg.register(h2, key = "http://emby/avatar.iso")
+        reg.release(t2)
+        assertEquals(1, h2.closeCount)
+        assertEquals(0, reg.activeCount())
+        reg.release(t2) // idempotent
+        assertEquals(1, h2.closeCount)
+
+        // 3. Key mismatch rejects handoff and closes stale handle cleanly
+        val h3 = FakeHandle("disc3")
+        val t3 = reg.register(h3, key = "http://emby/a.iso")
+        assertNull(reg.take(t3, expectedKey = "http://emby/b.iso"))
+        assertEquals(1, h3.closeCount)
+
+        // 4. Capacity eviction closes oldest unclaimed entry when maxEntries exceeded
+        val hA = FakeHandle("A")
+        val hB = FakeHandle("B")
+        val hC = FakeHandle("C")
+        val tA = reg.register(hA, key = "kA")
+        val tB = reg.register(hB, key = "kB")
+        val tC = reg.register(hC, key = "kC")
+        assertEquals(1, hA.closeCount)
+        assertEquals(0, hB.closeCount)
+        assertEquals(0, hC.closeCount)
+        assertEquals(2, reg.activeCount())
+        assertNull(reg.take(tA))
+
+        // 5. TTL expiration closes expired entries cleanly
+        nowMs += 60_001L
+        assertNull("Expired token must not be handed off", reg.take(tB, expectedKey = "kB"))
+        assertEquals(1, hB.closeCount)
+        assertEquals("Remaining expired entry evicted during take", 1, hC.closeCount)
+        assertEquals(0, reg.activeCount())
+        assertNull(reg.take(tC))
+
+        // 6. Real background timer auto-expiry closes unclaimed handle automatically
+        val liveReg = PrewarmedSlotRegistry<FakeHandle>(ttlMs = 60L, maxEntries = 2, scheduleCleanup = true)
+        val hAuto = FakeHandle("auto")
+        liveReg.register(hAuto, key = "kAuto")
+        Thread.sleep(180L)
+        assertEquals(1, hAuto.closeCount)
+        assertEquals(0, liveReg.activeCount())
+    }
+
+    @Test
+    fun mvcSurfaceHotSwapControllerAndKeepAliveAndUnifiedMaterial() {
+        val s1 = Any()
+        val s2 = Any()
+        val s3 = Any()
+        val ctrl = MvcSurfaceSwapController<Any>(s1)
+
+        // Initial surface is pending once
+        assertTrue(ctrl.hasPending())
+        val (initDirty, initSurf) = ctrl.consumePending()
+        assertTrue(initDirty)
+        assertSame(s1, initSurf)
+        assertFalse(ctrl.hasPending())
+
+        // Identical surface request is deduplicated (zero redundant EGL detach/reattach)
+        assertFalse(ctrl.requestSwap(s1))
+        assertEquals(0L, ctrl.swapCount())
+
+        // Detach (null) then attach new surface s2
+        assertTrue(ctrl.requestSwap(null))
+        val (d1, surf1) = ctrl.consumePending()
+        assertTrue(d1)
+        assertNull(surf1)
+        assertTrue(ctrl.requestSwap(s2))
+        val (d2, surf2) = ctrl.consumePending()
+        assertTrue(d2)
+        assertSame(s2, surf2)
+        assertEquals(2L, ctrl.swapCount())
+
+        // Rapid swaps (null -> s3 before renderThread consumes) coalesce cleanly to s3
+        assertTrue(ctrl.requestSwap(null))
+        assertTrue(ctrl.requestSwap(s3))
+        val (d3, surf3) = ctrl.consumePending()
+        assertTrue(d3)
+        assertSame(s3, surf3)
+        assertFalse(ctrl.hasPending())
+
+        // Keep-alive key stays constant across Surface swaps for BOTH Media3 and 3D MVC
+        assertFalse(resolvePlayerKeepAliveKey(useMvc = true, hasInitialOutput = false))
+        assertTrue(resolvePlayerKeepAliveKey(useMvc = true, hasInitialOutput = true))
+        assertTrue(resolvePlayerKeepAliveKey(useMvc = false, hasInitialOutput = true))
+
+        // 3D MVC keeps transparent VideoMaterial invariant whether feather is OFF or ON (0 ms toggle!)
+        assertTrue(shouldUseTransparentVideoMaterial(isMvc3d = true, featherActive = false, usePureBlackZeroCopyVignette = false))
+        assertTrue(shouldUseTransparentVideoMaterial(isMvc3d = true, featherActive = true, usePureBlackZeroCopyVignette = false))
+        // Non-MVC keeps opaque when feather OFF or pure-black zero-copy vignette ON
+        assertFalse(shouldUseTransparentVideoMaterial(isMvc3d = false, featherActive = false, usePureBlackZeroCopyVignette = false))
+        assertTrue(shouldUseTransparentVideoMaterial(isMvc3d = false, featherActive = true, usePureBlackZeroCopyVignette = false))
+        assertFalse(shouldUseTransparentVideoMaterial(isMvc3d = false, featherActive = true, usePureBlackZeroCopyVignette = true))
+    }
+
+    @Test
+    fun photonGlowRenderGateSkipsBlackStartupAndStaticFrames() {
+        val smoother = AmbientFieldSmoother(tauSec = 0.22f)
+        val gate = PhotonGlowRenderGate()
+
+        // 1. Startup loading phase: rawAmbientFieldRef is AmbientField.Black -> 100% skipped (0 blur CPU!)
+        assertTrue(AmbientField.Black.isEffectivelyBlack())
+        assertTrue(smoother.isSettledBlack())
+        assertTrue(gate.shouldSkipBlackIdle(AmbientField.Black, smoother))
+        assertEquals(
+            GlowRenderAction.SKIP,
+            gate.evaluateAfterStep(AmbientField.Black, 0.72f, 0.16f, 0.22f, 16f / 9f, 0.046f, 0.135f),
+        )
+
+        // 2. First lit video frame arrives -> triggers RENDER
+        val litRgb = FloatArray(AmbientField.FLOAT_COUNT) { 0.35f }
+        val litField = AmbientField(litRgb, Rgb(0.35f, 0.35f, 0.35f))
+        assertFalse(litField.isEffectivelyBlack())
+        assertFalse(gate.shouldSkipBlackIdle(litField, smoother))
+        val smoothed1 = smoother.step(litField, 0.042f)
+        assertFalse(smoother.isSettledBlack())
+        assertEquals(
+            GlowRenderAction.RENDER,
+            gate.evaluateAfterStep(smoothed1, 0.72f, 0.16f, 0.22f, 16f / 9f, 0.046f, 0.135f),
+        )
+        gate.markRendered(smoothed1, 0.72f, 0.16f, 0.22f, 16f / 9f, 0.046f, 0.135f)
+
+        // 3. Static / unchanged smoothed field + unchanged params -> SKIP (0 duplicate blur!)
+        assertEquals(
+            GlowRenderAction.SKIP,
+            gate.evaluateAfterStep(smoothed1, 0.72f, 0.16f, 0.22f, 16f / 9f, 0.046f, 0.135f),
+        )
+
+        // 4. Toggling featherNorm (0.135 -> 0.0) or dragging intensity immediately triggers RENDER
+        assertEquals(
+            GlowRenderAction.RENDER,
+            gate.evaluateAfterStep(smoothed1, 0.72f, 0.16f, 0.22f, 16f / 9f, 0.046f, 0f),
+        )
+        assertEquals(
+            GlowRenderAction.RENDER,
+            gate.evaluateAfterStep(smoothed1, 0.85f, 0.16f, 0.22f, 16f / 9f, 0.046f, 0.135f),
+        )
+
+        // 5. Even a single bright spot changing > threshold triggers RENDER
+        val tweakedRgb = smoothed1.rgb.copyOf()
+        tweakedRgb[42] += 0.02f
+        val tweaked = AmbientField(tweakedRgb, smoothed1.average)
+        assertEquals(
+            GlowRenderAction.RENDER,
+            gate.evaluateAfterStep(tweaked, 0.72f, 0.16f, 0.22f, 16f / 9f, 0.046f, 0.135f),
+        )
+
+        // 6. Returning to black emits CLEAR once, then SKIP (zero blur work)
+        assertEquals(
+            GlowRenderAction.CLEAR,
+            gate.evaluateAfterStep(AmbientField.Black, 0.72f, 0.16f, 0.22f, 16f / 9f, 0.046f, 0.135f),
+        )
+        gate.markCleared()
+        assertEquals(
+            GlowRenderAction.SKIP,
+            gate.evaluateAfterStep(AmbientField.Black, 0.72f, 0.16f, 0.22f, 16f / 9f, 0.046f, 0.135f),
+        )
+    }
+
+    @Test
+    fun authReaderRandomSeekProbesAvoidPrefetchStorm() {
+        val totalSize = 16L * 1024L * 1024L // 16 MiB virtual ISO
+        val requestRanges = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        val server = java.net.ServerSocket(0)
+        val worker =
+            Thread {
+                while (!server.isClosed) {
+                    val sock = runCatching { server.accept() }.getOrNull() ?: break
+                    Thread {
+                        sock.use { s ->
+                            val reader = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
+                            var line = reader.readLine() ?: return@use
+                            var rangeHdr = ""
+                            while (line.isNotEmpty()) {
+                                if (line.startsWith("Range:", ignoreCase = true)) {
+                                    rangeHdr = line.substringAfter(':').trim()
+                                }
+                                line = reader.readLine() ?: break
+                            }
+                            val m = Regex("bytes=(\\d+)-(\\d+)").find(rangeHdr) ?: return@use
+                            val a = m.groupValues[1].toLong()
+                            val z = minOf(m.groupValues[2].toLong(), totalSize - 1L)
+                            val len = (z - a + 1L).toInt()
+                            requestRanges.add(len.toLong())
+                            val resp =
+                                "HTTP/1.1 206 Partial Content\r\n" +
+                                    "Content-Type: application/octet-stream\r\n" +
+                                    "Content-Range: bytes $a-$z/$totalSize\r\n" +
+                                    "Content-Length: $len\r\n" +
+                                    "Connection: close\r\n\r\n"
+                            val out = s.getOutputStream()
+                            out.write(resp.toByteArray())
+                            out.write(ByteArray(len) { 0x47 })
+                            out.flush()
+                        }
+                    }.start()
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        try {
+            val ar = AuthReader("http://127.0.0.1:${server.localPort}/aquaman.iso", emptyMap())
+            val probe = ByteArray(48 * 1024)
+            // Simulate 3 distant random binary-search probes (0 -> 8 MiB -> 4 MiB)
+            assertEquals(probe.size, ar.readAt(0L, probe, probe.size))
+            assertEquals(probe.size, ar.readAt(8L * 1024 * 1024, probe, probe.size))
+            assertEquals(probe.size, ar.readAt(4L * 1024 * 1024, probe, probe.size))
+            Thread.sleep(120L)
+            assertEquals("Random 48 KiB probes must not spawn background prefetch storms", 3L, ar.httpRequestCount())
+            assertTrue(
+                "Each random probe must use bounded 256 KiB window, got $requestRanges",
+                requestRanges.all { it <= 256L * 1024L },
+            )
+            ar.cancelPending()
+        } finally {
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
+    fun mvcAutoCropDefaultsOnWhile2dHdrAutoCropStaysOffAndResetsOnReopen() {
+        val fresh = Prefs()
+        // 3D MVC defaults ON (0) so baked-in 2.39:1 Blu-ray letterbox bars never swallow rounded feathering
+        assertTrue(isAutoCropEnabledForMode(fresh, isMvc3d = true))
+        // 2D / Media3 HDR stays OFF (1) by default to preserve 100% zero-copy P010 passthrough
+        assertFalse(isAutoCropEnabledForMode(fresh, isMvc3d = false))
+
+        // In-session toggling works independently for 3D MVC and 2D
+        val mvcOff = fresh.copy(mvcAutoCrop = 1, autoCrop = 0)
+        assertFalse(isAutoCropEnabledForMode(mvcOff, isMvc3d = true))
+        assertTrue(isAutoCropEnabledForMode(mvcOff, isMvc3d = false))
+
+        // Tier 1: autoCrop & mvcAutoCrop NEVER persist across opens — always reset to default!
+        val global = extractGlobalCinemaPrefs(mvcOff)
+        val reopened = applyGlobalCinemaPrefs(mvcOff, global)
+        assertTrue(isAutoCropEnabledForMode(reopened, isMvc3d = true))
+        assertFalse(isAutoCropEnabledForMode(reopened, isMvc3d = false))
+
+        // Legacy v1.0.26 JSON with mvcAutoCrop=1 & autoCrop=0 also resets cleanly on open
+        val legacyGlobal =
+            com.google.gson.Gson()
+                .fromJson("""{"autoCrop":0,"mvcAutoCrop":1,"autoCropDefaultVersion":2}""", GlobalCinemaPrefs::class.java)
+        val appliedLegacy = applyGlobalCinemaPrefs(Prefs(), legacyGlobal)
+        assertTrue(isAutoCropEnabledForMode(appliedLegacy, isMvc3d = true))
+        assertFalse(isAutoCropEnabledForMode(appliedLegacy, isMvc3d = false))
+    }
+
+    @Test
+    fun distinctVersionLabelsDifferentiates4kDvVs3dIsoSame4kEditionsAndLongPrefixes() {
+        // 1. Real-world Emby multi-version JSON: 4K Dolby Vision MKV vs 1080P 3D MVC ISO
+        val itemJson =
+            JSONObject(
+                """
+                {
+                  "Id": "aq1",
+                  "Name": "海王",
+                  "Type": "Movie",
+                  "MediaSources": [
+                    {
+                      "Id": "ms_4k_dv",
+                      "Name": "Aquaman.2018.2160p.UHD.BluRay.REMUX.HEVC.DV.TrueHD.7.1.Atmos",
+                      "Container": "mkv",
+                      "Path": "/movies/Aquaman/Aquaman.2018.2160p.DV.mkv",
+                      "Size": 69800000000,
+                      "Bitrate": 68000000,
+                      "MediaStreams": [
+                        {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRangeType":"DOVI"},
+                        {"Type":"Audio","Codec":"truehd","Channels":8,"DisplayTitle":"English TrueHD 7.1 Atmos"}
+                      ]
+                    },
+                    {
+                      "Id": "ms_3d_iso",
+                      "Name": "Aquaman.2018.1080p.3D.BluRay.MVC.DTS-HD.MA.5.1",
+                      "Container": "iso",
+                      "VideoType": "Iso",
+                      "Path": "/movies/Aquaman/Aquaman.2018.3D.iso",
+                      "Size": 49500000000,
+                      "Bitrate": 42000000,
+                      "MediaStreams": [
+                        {"Type":"Video","Codec":"h264","Width":1920,"Height":1080},
+                        {"Type":"Audio","Codec":"dts","Channels":6,"DisplayTitle":"English DTS-HD MA 5.1"}
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        val sources = itemJson.getJSONArray("MediaSources")
+        val parsedVersions =
+            (0 until sources.length()).map { idx ->
+                val v = sources.getJSONObject(idx)
+                parseEmbyEntry(
+                    "http://emby.local",
+                    JSONObject(itemJson.toString()).put("MediaSources", org.json.JSONArray().put(v)),
+                ).copy(name = v.optString("Name"))
+            }
+        val labelsA = buildDistinctVersionLabels(parsedVersions)
+        assertEquals(2, labelsA.size)
+        assertEquals("4K 杜比视界", labelsA[0].primary)
+        assertTrue(labelsA[0].secondary.contains("HEVC") && labelsA[0].secondary.contains("Atmos"))
+        assertEquals("3D MVC 原盘", labelsA[1].primary)
+        assertTrue(labelsA[1].secondary.contains("1080P"))
+
+        // 2. Same 4K HDR10 differing by Remux / size / bitrate
+        val same4k =
+            listOf(
+                Entry(
+                    id = "m1",
+                    name = "Dune.2021.2160p.HDR10.REMUX.HEVC.mkv",
+                    version = "v1",
+                    size = 66_000_000_000L,
+                    versionSpec =
+                        VersionSpec(
+                            rawName = "Dune.2021.2160p.HDR10.REMUX.HEVC",
+                            resolution = "4K",
+                            hdrLabel = "HDR10",
+                            videoCodec = "HEVC",
+                            audioLabel = "TrueHD 7.1",
+                            sizeBytes = 66_000_000_000L,
+                            bitrateBps = 62_000_000L,
+                        ),
+                ),
+                Entry(
+                    id = "m1",
+                    name = "Dune.2021.2160p.HDR10.WEB-DL.HEVC.mkv",
+                    version = "v2",
+                    size = 19_500_000_000L,
+                    versionSpec =
+                        VersionSpec(
+                            rawName = "Dune.2021.2160p.HDR10.WEB-DL.HEVC",
+                            resolution = "4K",
+                            hdrLabel = "HDR10",
+                            videoCodec = "HEVC",
+                            audioLabel = "EAC3 5.1",
+                            sizeBytes = 19_500_000_000L,
+                            bitrateBps = 18_000_000L,
+                        ),
+                ),
+            )
+        val labelsB = buildDistinctVersionLabels(same4k)
+        assertEquals("4K HDR10", labelsB[0].primary)
+        assertEquals("4K HDR10", labelsB[1].primary)
+        assertNotEquals(
+            "Same-resolution/HDR versions must surface distinct diffBadge",
+            labelsB[0].diffBadge,
+            labelsB[1].diffBadge,
+        )
+        assertEquals("Remux", labelsB[0].diffBadge)
+
+        // 3. Director's Cut vs Theatrical Cut
+        val cuts =
+            listOf(
+                Entry(
+                    id = "c1",
+                    name = "Kingdom.of.Heaven.2005.2160p.DV.Directors.Cut.HEVC.mkv",
+                    version = "dc",
+                    size = 54_000_000_000L,
+                ),
+                Entry(
+                    id = "c1",
+                    name = "Kingdom.of.Heaven.2005.2160p.DV.Theatrical.Cut.HEVC.mkv",
+                    version = "tc",
+                    size = 41_000_000_000L,
+                ),
+            )
+        val labelsC = buildDistinctVersionLabels(cuts)
+        assertEquals("导演剪辑版", labelsC[0].diffBadge)
+        assertEquals("剧场版", labelsC[1].diffBadge)
+
+        // 4. Ultra-long identical prefix filenames differing only at tail
+        val longPrefix =
+            "The.Lord.of.the.Rings.The.Fellowship.of.the.Ring.2001.2160p.UHD.BluRay.x265.10bit.HDR10.TrueHD.7.1.Atmos-SWTYBLZ"
+        val longVersions =
+            listOf(
+                Entry(id = "l1", name = "$longPrefix.国语配音.mkv", version = "cn", size = 40_000_000_000L),
+                Entry(id = "l1", name = "$longPrefix.原声版.mkv", version = "orig", size = 40_000_000_000L),
+            )
+        val labelsD = buildDistinctVersionLabels(longVersions)
+        assertEquals("国语配音", labelsD[0].diffBadge)
+        assertEquals("原声版", labelsD[1].diffBadge)
+        assertNotEquals(labelsD[0], labelsD[1])
+    }
+
+    @Test
+    fun systemVolumeBidirectionalStepMappingWithMinStepAndMute() {
+        // Exact integer round-trip across [0..15]
+        for (step in 0..15) {
+            val frac = systemVolumeStepToFraction(step, maxStep = 15, minStep = 0)
+            assertEquals(step, fractionToSystemVolumeStep(frac, maxStep = 15, minStep = 0))
+        }
+        // Non-zero minStep support [1..15]
+        assertEquals(0f, systemVolumeStepToFraction(1, maxStep = 15, minStep = 1), 1e-5f)
+        assertEquals(1f, systemVolumeStepToFraction(15, maxStep = 15, minStep = 1), 1e-5f)
+        assertEquals(1, fractionToSystemVolumeStep(0f, maxStep = 15, minStep = 1))
+        assertEquals(8, fractionToSystemVolumeStep(0.5f, maxStep = 15, minStep = 1))
+        assertEquals(15, fractionToSystemVolumeStep(1f, maxStep = 15, minStep = 1))
+        assertEquals(1, fractionToSystemVolumeStep(Float.NaN, maxStep = 15, minStep = 1))
+
+        // Mute state overrides raw step to minStep
+        assertEquals(0, computeEffectiveVolumeStep(rawStep = 7, isMuted = true, minStep = 0, maxStep = 15))
+        assertEquals(7, computeEffectiveVolumeStep(rawStep = 7, isMuted = false, minStep = 0, maxStep = 15))
+        assertEquals(1, computeEffectiveVolumeStep(rawStep = 9, isMuted = true, minStep = 1, maxStep = 15))
+
+        // Unmute fallback resolves safely above minStep
+        assertEquals(8, resolveUnmuteVolumeStep(savedStep = 0, maxStep = 15, minStep = 1))
+        assertEquals(11, resolveUnmuteVolumeStep(savedStep = 11, maxStep = 15, minStep = 1))
+    }
+
+    @Test
+    fun screenSettingsVisibilityStrictlyIsolates2dAnd3d() {
+        // 1. Pure 2D video: ZERO 3D options in Screen tab, rescue toggle only in Diagnostics
+        val vis2d =
+            resolveScreenSettingsVisibility(
+                isMvcDisc = false,
+                isMvc3d = false,
+                stereoMode = "2D",
+                detected3dFromMetadata = false,
+                isHdr = true,
+            )
+        assertFalse(vis2d.is3dContext)
+        assertFalse(vis2d.show3dSectionInScreenTab)
+        assertTrue(vis2d.showHdrToneMapInScreenTab)
+        assertTrue(vis2d.showPlaybackSpeedControl)
+        assertTrue(vis2d.showAssRichRenderToggle)
+        assertTrue(vis2d.showManual3dRescueInDiagnostics)
+
+        // 2. 3D MVC Blu-ray: focused 3D controls, ZERO 2D-only HDR/speed/ASS clutter
+        val visMvc =
+            resolveScreenSettingsVisibility(
+                isMvcDisc = true,
+                isMvc3d = true,
+                stereoMode = "3D MVC",
+                detected3dFromMetadata = true,
+                isHdr = false,
+            )
+        assertTrue(visMvc.is3dContext)
+        assertTrue(visMvc.show3dSectionInScreenTab)
+        assertFalse(visMvc.showHdrToneMapInScreenTab)
+        assertFalse(visMvc.showPlaybackSpeedControl)
+        assertFalse(visMvc.showAssRichRenderToggle)
+        assertFalse(visMvc.showManual3dRescueInDiagnostics)
+
+        // 3. Auto-detected SDR 3D HSBS: shows 3D controls, hides irrelevant 2D HDR tone-map
+        val visSdr3d =
+            resolveScreenSettingsVisibility(
+                isMvcDisc = false,
+                isMvc3d = false,
+                stereoMode = "HSBS",
+                detected3dFromMetadata = true,
+                isHdr = false,
+            )
+        assertTrue(visSdr3d.show3dSectionInScreenTab)
+        assertFalse(visSdr3d.showHdrToneMapInScreenTab)
+        assertFalse(visSdr3d.showManual3dRescueInDiagnostics)
+
+        // 4. Auto-detected HDR 3D FSBS: keeps both 3D controls and HDR tone-map
+        val visHdr3d =
+            resolveScreenSettingsVisibility(
+                isMvcDisc = false,
+                isMvc3d = false,
+                stereoMode = "FSBS",
+                detected3dFromMetadata = true,
+                isHdr = true,
+            )
+        assertTrue(visHdr3d.show3dSectionInScreenTab)
+        assertTrue(visHdr3d.showHdrToneMapInScreenTab)
+        assertFalse(visHdr3d.showManual3dRescueInDiagnostics)
+    }
+
+    @Test
+    fun biliAutoPaginationPullRefreshAndFileBrowserViews() {
+        // Auto-pagination triggers 2 rows ahead of bottom and guards against reentrancy/errors
+        assertTrue(
+            shouldTriggerAutoLoadMore(
+                lastVisibleRowIndex = 5,
+                totalRowCount = 8,
+                hasMore = true,
+                loadingMore = false,
+                refreshing = false,
+                busy = false,
+                loadMoreError = false,
+            )
+        )
+        assertFalse(
+            shouldTriggerAutoLoadMore(
+                lastVisibleRowIndex = 4,
+                totalRowCount = 8,
+                hasMore = true,
+                loadingMore = false,
+                refreshing = false,
+                busy = false,
+                loadMoreError = false,
+            )
+        )
+        assertFalse(
+            shouldTriggerAutoLoadMore(
+                lastVisibleRowIndex = 7,
+                totalRowCount = 8,
+                hasMore = true,
+                loadingMore = true,
+                refreshing = false,
+                busy = false,
+                loadMoreError = false,
+            )
+        )
+        assertFalse(
+            shouldTriggerAutoLoadMore(
+                lastVisibleRowIndex = 7,
+                totalRowCount = 8,
+                hasMore = true,
+                loadingMore = false,
+                refreshing = true,
+                busy = false,
+                loadMoreError = false,
+            )
+        )
+        assertFalse(
+            shouldTriggerAutoLoadMore(
+                lastVisibleRowIndex = 7,
+                totalRowCount = 8,
+                hasMore = true,
+                loadingMore = false,
+                refreshing = false,
+                busy = false,
+                loadMoreError = true,
+            )
+        )
+
+        // Pull-to-refresh progress clamping
+        assertEquals(0f, computePullIndicatorProgress(-10f, 82f), 1e-5f)
+        assertEquals(0.5f, computePullIndicatorProgress(41f, 82f), 1e-5f)
+        assertEquals(1f, computePullIndicatorProgress(140f, 82f), 1e-5f)
+        assertEquals(0f, computePullIndicatorProgress(Float.NaN, 82f), 1e-5f)
+
+        // File browser List / Grid preference, adaptive columns, badges, and dates
+        assertEquals(FileViewMode.LIST, FileViewMode.fromPref(null))
+        assertEquals(FileViewMode.LIST, FileViewMode.fromPref("list"))
+        assertEquals(FileViewMode.GRID, FileViewMode.fromPref("grid"))
+        assertEquals(FileViewMode.GRID, FileViewMode.fromPref("GRID"))
+        assertTrue(computeFileGridColumns(1280f) in 4..5)
+        assertTrue(computeFileGridColumns(700f) >= 2)
+        assertEquals(
+            listOf("3D", "ISO"),
+            detectFileBadges(Entry("1", "Aquaman.2018.3D.MVC.iso", iso = true)),
+        )
+        assertEquals(
+            listOf("MKV"),
+            detectFileBadges(Entry("2", "Blade.Runner.2049.2160p.mkv")),
+        )
+        assertTrue(detectFileBadges(Entry("3", "Movies", folder = true)).isEmpty())
+        assertEquals("", formatFileDate(0L))
+        assertTrue(formatFileDate(1_700_000_000_000L).startsWith("2023-11-"))
+    }
+
+    @Test
+    fun embyLogoAndThemeAudioParsing() {
+        val ownLogoItem =
+            JSONObject(
+                """
+                {
+                  "Id": "25228",
+                  "Name": "进击的巨人",
+                  "Type": "Series",
+                  "ImageTags": { "Primary": "p1", "Logo": "logoTag123" }
+                }
+                """.trimIndent()
+            )
+        val parsedOwn = parseEmbyEntry("http://emby.local", ownLogoItem)
+        assertTrue(parsedOwn.logo.contains("/Items/25228/Images/Logo"))
+        assertTrue(parsedOwn.logo.contains("tag=logoTag123"))
+
+        val parentLogoItem =
+            JSONObject(
+                """
+                {
+                  "Id": "ep99",
+                  "Name": "第一话",
+                  "Type": "Episode",
+                  "ParentLogoItemId": "25228",
+                  "ParentLogoImageTag": "parentLogoTag"
+                }
+                """.trimIndent()
+            )
+        val parsedParent = parseEmbyEntry("http://emby.local", parentLogoItem)
+        assertTrue(parsedParent.logo.contains("/Items/25228/Images/Logo"))
+        assertTrue(parsedParent.logo.contains("tag=parentLogoTag"))
+
+        val themeJson =
+            JSONObject(
+                """
+                {
+                  "ThemeSongsResult": { "Items": [{ "Id": "song777", "Name": "theme.mp3" }] },
+                  "SoundtrackSongsResult": { "Items": [] }
+                }
+                """.trimIndent()
+            )
+        assertEquals(
+            "http://emby.local/Audio/song777/stream?static=true",
+            parseEmbyThemeAudioUrl("http://emby.local/", themeJson),
+        )
+        assertEquals("", parseEmbyThemeAudioUrl("http://emby.local", JSONObject()))
+
+        // ThemeSongsResult with MediaSources (MediaSourceId + safe audio container extension)
+        val themeWithSource =
+            JSONObject(
+                """
+                {
+                  "ThemeSongsResult": {
+                    "Items": [{
+                      "Id": "song888",
+                      "Container": "mp3",
+                      "MediaSources": [{ "Id": "ms_888", "Container": "mp3" }]
+                    }]
+                  }
+                }
+                """.trimIndent()
+            )
+        assertEquals(
+            "http://emby.local/Audio/song888/stream.mp3?static=true&MediaSourceId=ms_888",
+            parseEmbyThemeAudioUrl("http://emby.local/", themeWithSource),
+        )
+
+        // ThemeVideosResult fallback when ThemeSongsResult is empty
+        val themeVideoOnly =
+            JSONObject(
+                """
+                {
+                  "ThemeSongsResult": { "Items": [] },
+                  "ThemeVideosResult": {
+                    "Items": [{
+                      "Id": "vid999",
+                      "MediaSources": [{ "Id": "ms_999", "Container": "mp4" }]
+                    }]
+                  }
+                }
+                """.trimIndent()
+            )
+        assertEquals(
+            "http://emby.local/Videos/vid999/stream.mp4?static=true&MediaSourceId=ms_999",
+            parseEmbyThemeAudioUrl("http://emby.local/", themeVideoOnly),
+        )
+
+        // Emby 4.10 .strm theme sidecar mis-indexed as unnumbered Episode ("theme" / theme.strm)
+        val rawEps =
+            listOf(
+                JSONObject(
+                    """
+                    {
+                      "Id": "71615",
+                      "Name": "theme",
+                      "Type": "Episode",
+                      "Path": "/data/Strm/Cloud/Anime/蓝眼武士/theme.strm",
+                      "MediaSources": [{ "Id": "mediasource_71615", "Container": "strm" }]
+                    }
+                    """.trimIndent()
+                ),
+                JSONObject(
+                    """
+                    {
+                      "Id": "71617",
+                      "Name": "第一集",
+                      "Type": "Episode",
+                      "IndexNumber": 1,
+                      "Path": "/data/Strm/Cloud/Anime/蓝眼武士/S01E01.strm"
+                    }
+                    """.trimIndent()
+                ),
+            )
+        val (strmThemeUrl, cleanEps) = extractEmbyThemeFromRawEpisodes("http://emby.local/", rawEps)
+        assertEquals(
+            "http://emby.local/Audio/71615/stream?Static=true&MediaSourceId=mediasource_71615",
+            strmThemeUrl,
+        )
+        assertEquals(1, cleanEps.size)
+        assertEquals("71617", cleanEps[0].getString("Id"))
+
+        // Multi-folder merged Series with empty top-level ImageTags recovers twin Series & Season artwork
+        val bareSeries =
+            parseEmbyEntry(
+                "http://emby.local",
+                JSONObject("""{"Id":"64186","Name":"赛博朋克：边缘行者","Type":"Series","ImageTags":{}}"""),
+            )
+        assertEquals("", bareSeries.art)
+        val mergedSeasons =
+            listOf(
+                JSONObject(
+                    """
+                    {
+                      "Id": "54705",
+                      "Name": "第 1 季",
+                      "IndexNumber": 1,
+                      "SeriesId": "54621",
+                      "SeriesPrimaryImageTag": "twinSeriesPosterTag",
+                      "ImageTags": { "Primary": "season1PosterTag" },
+                      "ParentBackdropItemId": "54621",
+                      "ParentBackdropImageTags": ["twinBackdropTag"],
+                      "ParentLogoItemId": "54621",
+                      "ParentLogoImageTag": "twinLogoTag"
+                    }
+                    """.trimIndent()
+                )
+            )
+        val recoveredSeries = resolveEmbySeriesFallbackArtwork("http://emby.local", bareSeries, mergedSeasons)
+        assertTrue(recoveredSeries.art.contains("/Items/54621/Images/Primary"))
+        assertTrue(recoveredSeries.art.contains("tag=twinSeriesPosterTag"))
+        assertTrue(recoveredSeries.banner.contains("/Items/54621/Images/Backdrop/0"))
+        assertTrue(recoveredSeries.logo.contains("/Items/54621/Images/Logo"))
+
+        // Series without twin SeriesPrimaryImageTag falls back to Season 1 Primary poster
+        val seasonOnlyFallback =
+            resolveEmbySeriesFallbackArtwork(
+                "http://emby.local",
+                bareSeries,
+                listOf(
+                    JSONObject(
+                        """{"Id":"54705","Name":"第 1 季","IndexNumber":1,"ImageTags":{"Primary":"s1OnlyTag"}}"""
+                    )
+                ),
+            )
+        assertTrue(seasonOnlyFallback.art.contains("/Items/54705/Images/Primary"))
+        assertTrue(seasonOnlyFallback.art.contains("tag=s1OnlyTag"))
+    }
+
+    @Test
+    fun v1029DisplayNamesSearchHistoryCastSkipIntroAndActivationToast() {
+        // 1. Smart display file name formatting preserves decimals & H.264/H.265
+        assertEquals(
+            "Blade Runner 2049 2160p HDR10 TrueHD 7.1",
+            formatDisplayFileName("Blade.Runner.2049.2160p.HDR10.TrueHD.7.1.mkv", isFolder = false),
+        )
+        assertEquals(
+            "Dune Part Two 2024 H.265 Atmos 5.1",
+            formatDisplayFileName("Dune_Part_Two.2024.H.265.Atmos.5.1.mp4", isFolder = false),
+        )
+        assertEquals(
+            "4K Dolby Vision Movies",
+            formatDisplayFileName("4K_Dolby.Vision.Movies", isFolder = true),
+        )
+
+        // 2. Recent search history deduplication, MRU ordering, and serialization round-trip
+        val h1 = addSearchHistoryTerm(emptyList(), "进击的巨人")
+        val h2 = addSearchHistoryTerm(h1, "头号玩家")
+        val h3 = addSearchHistoryTerm(h2, "进击的巨人")
+        assertEquals(listOf("进击的巨人", "头号玩家"), h3)
+        assertEquals(h3, parseSearchHistoryPref(serializeSearchHistoryPref(h3)))
+
+        // 3. Emby cast parsing orders Director first, followed by actors with portrait URLs
+        val castItem =
+            JSONObject(
+                """
+                {
+                  "Id": "m1",
+                  "People": [
+                    {"Id":"p2","Name":"Tye Sheridan","Role":"Wade Watts","Type":"Actor","PrimaryImageTag":"img2"},
+                    {"Id":"p1","Name":"Steven Spielberg","Type":"Director","PrimaryImageTag":"img1"}
+                  ]
+                }
+                """.trimIndent()
+            )
+        val cast = parseEmbyCast("http://emby.local", castItem)
+        assertEquals(2, cast.size)
+        assertEquals("Steven Spielberg", cast[0].name)
+        assertEquals("导演", cast[0].role)
+        assertTrue(cast[0].art.contains("/Items/p1/Images/Primary"))
+        assertEquals("Wade Watts", cast[1].role)
+
+        // 4. Intro / Credits skip detection (both Emby MarkerType and named chapters)
+        val markerChapters =
+            listOf(
+                Chapter("Intro", 10_000L, markerType = "IntroStart"),
+                Chapter("Main", 100_000L, markerType = "IntroEnd"),
+                Chapter("Credits", 1_300_000L, markerType = "CreditsStart"),
+            )
+        val introSeg = detectActiveSkipSegment(positionMs = 25_000L, durationMs = 1_440_000L, chapters = markerChapters)
+        assertNotNull(introSeg)
+        assertEquals("跳过片头", introSeg!!.label)
+        assertEquals(100_000L, introSeg.targetMs)
+        assertNull(detectActiveSkipSegment(positionMs = 120_000L, durationMs = 1_440_000L, chapters = markerChapters))
+        val creditsSeg = detectActiveSkipSegment(positionMs = 1_320_000L, durationMs = 1_440_000L, chapters = markerChapters)
+        assertNotNull(creditsSeg)
+        assertEquals("跳过片尾", creditsSeg!!.label)
+
+        // 5. Top-right Dolby Vision / Atmos / HDR / 3D MVC activation toast resolver
+        val dvAtmos = resolvePlaybackActivationToast(HdrBadgeKind.DOLBY_VISION, hasAtmos = true, isMvc3d = false)
+        assertNotNull(dvAtmos)
+        assertEquals(HdrBadgeKind.DOLBY_VISION, dvAtmos!!.hdrKind)
+        assertTrue(dvAtmos.hasAtmos)
+        assertNull(resolvePlaybackActivationToast(HdrBadgeKind.NONE, hasAtmos = false, isMvc3d = false))
+        val mvcToast = resolvePlaybackActivationToast(HdrBadgeKind.HDR10, hasAtmos = true, isMvc3d = true)
+        assertNotNull(mvcToast)
+        assertEquals(HdrBadgeKind.NONE, mvcToast!!.hdrKind)
+        assertTrue(mvcToast.isMvc3d && mvcToast.hasAtmos)
+    }
+
+    @Test
+    fun v1030HeroCarouselSelectionDedupAndPortraitFallback() {
+        fun movie(id: String, name: String, hasBackdrop: Boolean, hasLogo: Boolean = false): Entry {
+            val primary = "http://emby.local/Items/$id/Images/Primary?maxWidth=520&tag=p$id"
+            val backdrop = "http://emby.local/Items/$id/Images/Backdrop/0?maxWidth=1600&tag=b$id"
+            return Entry(
+                id = id,
+                name = name,
+                art = primary,
+                banner = if (hasBackdrop) backdrop else primary,
+                itemType = "Movie",
+                logo = if (hasLogo) "http://emby.local/Items/$id/Images/Logo?maxWidth=720&tag=l$id" else "",
+            )
+        }
+
+        fun series(id: String, name: String, hasBackdrop: Boolean, hasLogo: Boolean = false): Entry {
+            val primary = "http://emby.local/Items/$id/Images/Primary?maxWidth=520&tag=p$id"
+            val backdrop = "http://emby.local/Items/$id/Images/Backdrop/0?maxWidth=1600&tag=b$id"
+            return Entry(
+                id = id,
+                name = name,
+                art = primary,
+                banner = if (hasBackdrop) backdrop else primary,
+                itemType = "Series",
+                logo = if (hasLogo) "http://emby.local/Items/$id/Images/Logo?maxWidth=720&tag=l$id" else "",
+            )
+        }
+
+        fun episode(id: String, seriesId: String, name: String, banner: String): Entry =
+            Entry(
+                id = id,
+                name = name,
+                art = banner,
+                banner = banner,
+                itemType = "Episode",
+                seriesId = seriesId,
+            )
+
+        // 1. Curates up to 5 deduplicated Hero items prioritizing Resume + Backdrop + ClearLogo,
+        //    merging Episode with its parent Series and never duplicating the same movie.
+        val m1 = movie("m1", "水行侠", hasBackdrop = true, hasLogo = true)
+        val m2 = movie("m2", "头号玩家", hasBackdrop = true, hasLogo = true)
+        val m3 = movie("m3", "沙丘 2", hasBackdrop = true, hasLogo = false)
+        val m4 = movie("m4", "盗梦空间", hasBackdrop = true, hasLogo = false)
+        val s1 = series("ser1", "进击的巨人", hasBackdrop = true, hasLogo = true)
+        val s2 = series("ser2", "三体", hasBackdrop = true, hasLogo = false)
+        val epOfS1 =
+            episode(
+                id = "ep11",
+                seriesId = "ser1",
+                name = "进击的巨人 · S03E01",
+                banner = "http://emby.local/Items/ser1/Images/Backdrop/0?maxWidth=1280&tag=bser1",
+            )
+
+        val curated =
+            selectHomeHeroEntries(
+                resume = listOf(m1, epOfS1),
+                latestMovies = listOf(m1, m3, m2, m4),
+                allLatest = listOf(m1, m3, m2, m4, s1, s2),
+                maxCount = 5,
+            )
+        assertEquals(5, curated.size)
+        assertEquals("m1", curated[0].id)
+        // Episode ep11 and Series ser1 share dedup key "series:ser1" -> only 1 entry for ser1
+        assertEquals(
+            1,
+            curated.count { heroDedupKey(it) == "series:ser1" },
+        )
+        assertEquals(5, curated.map { heroDedupKey(it) }.toSet().size)
+        // Movie with ClearLogo (m2) outranks movie without ClearLogo (m3)
+        assertTrue(curated.indexOfFirst { it.id == "m2" } < curated.indexOfFirst { it.id == "m3" })
+
+        // 2. Empty Resume still reliably curates 3-5 featured movies & series
+        val noResume =
+            selectHomeHeroEntries(
+                resume = emptyList(),
+                latestMovies = listOf(m3, m2, m4),
+                allLatest = listOf(m3, m2, m4, s1, s2),
+                maxCount = 5,
+            )
+        assertEquals(5, noResume.size)
+        assertEquals("m2", noResume[0].id)
+        assertEquals("ser1", noResume[1].id)
+
+        // 3. Single-item library returns size 1 (indicator hidden when <= 1)
+        val single =
+            selectHomeHeroEntries(
+                resume = emptyList(),
+                latestMovies = listOf(m1),
+                allLatest = listOf(m1),
+                maxCount = 5,
+            )
+        assertEquals(1, single.size)
+        assertFalse(
+            shouldAutoAdvanceHeroCarousel(
+                heroCount = single.size,
+                isDetail = false,
+                isPlayerActive = false,
+                hasOverlay = false,
+                isHeroHovered = false,
+                scrollFrac = 0f,
+            )
+        )
+
+        // 4. Portrait-only fallback library (no Backdrop at all) still returns entries & triggers portrait layout
+        val portraitMovie = movie("p1", "独立短片", hasBackdrop = false)
+        val portraitOnly =
+            selectHomeHeroEntries(
+                resume = emptyList(),
+                latestMovies = listOf(portraitMovie),
+                allLatest = listOf(portraitMovie),
+                maxCount = 5,
+            )
+        assertEquals(1, portraitOnly.size)
+        assertFalse(hasWideBackdropArt(portraitMovie))
+        assertTrue(shouldUsePortraitHeroLayout(portraitMovie))
+
+        // True widescreen Backdrop -> normal full-bleed Hero
+        assertTrue(hasWideBackdropArt(m1))
+        assertFalse(shouldUsePortraitHeroLayout(m1))
+        // Runtime bitmap dimensions override: portrait bitmap (1000x1500) forces portrait fallback even on custom URL
+        assertTrue(shouldUsePortraitHeroLayout(m1, bannerWidth = 1000, bannerHeight = 1500))
+        assertFalse(shouldUsePortraitHeroLayout(portraitMovie, bannerWidth = 1920, bannerHeight = 1080))
+        // Episode primary still (16:9) vs fallback to Series Primary portrait poster
+        val epStill =
+            episode("ep2", "ser2", "第 2 集", "http://emby.local/Items/ep2/Images/Primary?maxWidth=720&tag=t2")
+        val epSeriesPosterFallback =
+            episode("ep3", "ser2", "第 3 集", "http://emby.local/Items/ser2/Images/Primary?maxWidth=520&tag=sp2")
+        assertTrue(hasWideBackdropArt(epStill))
+        assertFalse(shouldUsePortraitHeroLayout(epStill))
+        assertFalse(hasWideBackdropArt(epSeriesPosterFallback))
+        assertTrue(shouldUsePortraitHeroLayout(epSeriesPosterFallback))
+
+        // 5. Carousel auto-advance pause guards & wrap-around index stepping
+        assertTrue(
+            shouldAutoAdvanceHeroCarousel(
+                heroCount = 4,
+                isDetail = false,
+                isPlayerActive = false,
+                hasOverlay = false,
+                isHeroHovered = false,
+                scrollFrac = 0.1f,
+            )
+        )
+        assertFalse(
+            shouldAutoAdvanceHeroCarousel(
+                heroCount = 4,
+                isDetail = false,
+                isPlayerActive = false,
+                hasOverlay = false,
+                isHeroHovered = true,
+                scrollFrac = 0f,
+            )
+        )
+        assertFalse(
+            shouldAutoAdvanceHeroCarousel(
+                heroCount = 4,
+                isDetail = false,
+                isPlayerActive = false,
+                hasOverlay = false,
+                isHeroHovered = false,
+                scrollFrac = 0.5f,
+            )
+        )
+        assertFalse(
+            shouldAutoAdvanceHeroCarousel(
+                heroCount = 4,
+                isDetail = false,
+                isPlayerActive = true,
+                hasOverlay = false,
+                isHeroHovered = false,
+                scrollFrac = 0f,
+            )
+        )
+        assertEquals(0, stepHeroCarouselIndex(4, +1, 5))
+        assertEquals(4, stepHeroCarouselIndex(0, -1, 5))
+        assertEquals(2, stepHeroCarouselIndex(1, +1, 5))
+    }
+
+    @Test
+    fun v1030TopNavLibraryOverflowAndRemainingWatchTime() {
+        val libs5 =
+            listOf(
+                NavigationNode("l1", "电影", "movies"),
+                NavigationNode("l2", "电视", "tvshows"),
+                NavigationNode("l3", "动画", "tvshows"),
+                NavigationNode("l4", "纪录片", "movies"),
+                NavigationNode("l5", "合集", "boxsets"),
+            )
+        // <= 5 libraries: zero visual change, no overflow button
+        val p5 = partitionNavLibraryNodes(libs5, activeNodeId = "l5")
+        assertFalse(p5.hasOverflow)
+        assertEquals(5, p5.visibleNodes.size)
+        assertTrue(p5.overflowNodes.isEmpty())
+        assertNull(p5.activeOverflowNode)
+
+        val p3 = partitionNavLibraryNodes(libs5.take(3), activeNodeId = "l1")
+        assertFalse(p3.hasOverflow)
+        assertEquals(3, p3.visibleNodes.size)
+
+        // > 5 libraries: keeps first 4 inline + remaining in overflow popover
+        val libs7 =
+            libs5 +
+                listOf(
+                    NavigationNode("l6", "4K 蓝光原盘", "movies"),
+                    NavigationNode("l7", "演唱会", "movies"),
+                )
+        val p7InlineSelected = partitionNavLibraryNodes(libs7, activeNodeId = "l2")
+        assertTrue(p7InlineSelected.hasOverflow)
+        assertEquals(listOf("l1", "l2", "l3", "l4"), p7InlineSelected.visibleNodes.map { it.id })
+        assertEquals(listOf("l5", "l6", "l7"), p7InlineSelected.overflowNodes.map { it.id })
+        assertNull(p7InlineSelected.activeOverflowNode)
+
+        // Selecting a hidden library surfaces its name as active overflow state
+        val p7OverflowSelected = partitionNavLibraryNodes(libs7, activeNodeId = "l6")
+        assertTrue(p7OverflowSelected.hasOverflow)
+        assertEquals("4K 蓝光原盘", p7OverflowSelected.activeOverflowNode?.name)
+
+        // Remaining watch time formatting for Continue Watching cards
+        assertEquals("", formatRemainingWatchTime(progressMs = 0L, durationMs = 7_200_000L))
+        assertEquals("", formatRemainingWatchTime(progressMs = 1_200_000L, durationMs = 0L))
+        assertEquals("剩余 42 分钟", formatRemainingWatchTime(progressMs = 1_080_000L, durationMs = 3_600_000L))
+        assertEquals("剩余 1 小时 15 分", formatRemainingWatchTime(progressMs = 900_000L, durationMs = 5_400_000L))
+        assertEquals("剩余 2 小时", formatRemainingWatchTime(progressMs = 600_000L, durationMs = 7_800_000L))
+        assertEquals("即将播完", formatRemainingWatchTime(progressMs = 3_560_000L, durationMs = 3_600_000L))
+        assertEquals("即将播完", formatRemainingWatchTime(progressMs = 3_700_000L, durationMs = 3_600_000L))
+    }
+
+    @Test
+    fun v1031EmbyStrmPlaybackInfoAndStreamPath() {
+        val base = "https://emby.example.com/"
+
+        // 1. Safe whitelisted single video containers append .{ext}
+        assertEquals(
+            "https://emby.example.com/Videos/101/stream.mkv",
+            buildEmbyStreamPath(base, "101", "ms_101", isIso = false, container = "mkv"),
+        )
+        assertEquals(
+            "https://emby.example.com/Videos/101/stream.mp4",
+            buildEmbyStreamPath(base, "101", "ms_101", isIso = false, container = "  MP4 "),
+        )
+        assertEquals(
+            "https://emby.example.com/Videos/101/stream.m2ts",
+            buildEmbyStreamPath(base, "101", "ms_101", isIso = false, container = "m2ts"),
+        )
+
+        // 2. strm, iso, blank, composite comma-separated, and invalid containers MUST NOT append suffix
+        for (unsafe in listOf(null, "", "   ", "strm", "STRM", "iso", "ISO", "mov,mp4,m4a,3gp", "mp4/evil", "../mkv", "flac")) {
+            assertNull("Expected unsafe container '$unsafe' to be rejected", normalizeEmbyStreamContainer(unsafe))
+            assertEquals(
+                "https://emby.example.com/Videos/101/stream",
+                buildEmbyStreamPath(base, "101", "ms_101", isIso = false, container = unsafe),
+            )
+        }
+
+        // 3. ISO path stays 100% untouched regardless of container value
+        assertEquals(
+            "https://emby.example.com/Items/71887/Download",
+            buildEmbyStreamPath(base, "71887", "mediasource_71887", isIso = true, container = "iso"),
+        )
+        assertEquals(
+            "https://emby.example.com/Items/71887/Download",
+            buildEmbyStreamPath(base, "71887", "mediasource_71887", isIso = true, container = "mkv"),
+        )
+
+        // 4. PlaybackInfo MediaSources take priority when matching preferredVersionId
+        val itemV1 = JSONObject().put("Id", "ms_v1").put("Container", "strm").put("Path", "/media/movie.strm")
+        val itemV2 = JSONObject().put("Id", "ms_v2").put("Container", "mkv").put("Path", "/media/movie_4k.mkv")
+        val pbV1 =
+            JSONObject()
+                .put("Id", "ms_v1")
+                .put("Container", "mkv")
+                .put("DirectStreamUrl", "/Videos/101/stream.mkv?Static=true&MediaSourceId=ms_v1")
+        val pbV2 =
+            JSONObject()
+                .put("Id", "ms_v2")
+                .put("Container", "mp4")
+                .put("DirectStreamUrl", "https://cdn.example.com/302-signed/v2.mp4")
+
+        val matchedFromPb =
+            selectPreferredEmbyMediaSource(
+                itemSources = listOf(itemV1, itemV2),
+                playbackInfoSources = listOf(pbV1, pbV2),
+                preferredVersionId = "ms_v1",
+            )
+        assertEquals("mkv", matchedFromPb?.optString("Container"))
+        assertEquals(
+            "/Videos/101/stream.mkv?Static=true&MediaSourceId=ms_v1",
+            matchedFromPb?.optString("DirectStreamUrl"),
+        )
+
+        // When preferred version is missing from PlaybackInfo, fall back to /Items/{id} matching version
+        val fallbackItemMatch =
+            selectPreferredEmbyMediaSource(
+                itemSources = listOf(itemV1, itemV2),
+                playbackInfoSources = listOf(pbV1),
+                preferredVersionId = "ms_v2",
+            )
+        assertEquals("ms_v2", fallbackItemMatch?.optString("Id"))
+        assertEquals("/media/movie_4k.mkv", fallbackItemMatch?.optString("Path"))
+
+        // When PlaybackInfo failed/empty, cleanly fall back to /Items/{id}
+        val fallbackOnError =
+            selectPreferredEmbyMediaSource(
+                itemSources = listOf(itemV1, itemV2),
+                playbackInfoSources = emptyList(),
+                preferredVersionId = "ms_v2",
+            )
+        assertEquals("ms_v2", fallbackOnError?.optString("Id"))
+
+        // When preferredVersionId is blank, prefer first PlaybackInfo source over item source
+        val blankPreferred =
+            selectPreferredEmbyMediaSource(
+                itemSources = listOf(itemV1),
+                playbackInfoSources = listOf(pbV1),
+                preferredVersionId = "",
+            )
+        assertEquals("mkv", blankPreferred?.optString("Container"))
+    }
+
+    @Test
+    fun offlineIndexAtomicPersistenceRoundTripsAllMetadata() {
+        val root = java.nio.file.Files.createTempDirectory("pv_offline_test").toFile()
+        try {
+            val taskId = offlineTaskId("src_emby", "item_42", "ms_dv")
+            val task =
+                OfflineTask(
+                    taskId = taskId,
+                    sourceId = "src_emby",
+                    sourceKind = Kind.EMBY.name,
+                    sourceName = "家庭 Emby",
+                    itemId = "item_42",
+                    versionId = "ms_dv",
+                    title = "阿凡达 · 3D 原盘",
+                    subtitle = "S01E02",
+                    note = "离线测试元数据",
+                    itemType = "Episode",
+                    seriesId = "series_9",
+                    seriesName = "测试剧集",
+                    seasonId = "season_1",
+                    seasonName = "第 1 季",
+                    seasonNumber = 1,
+                    episodeNumber = 2,
+                    durationMs = 5_400_000L,
+                    year = 2025,
+                    rating = "8.7",
+                    tags = listOf("4K", "DV", "BD ISO", "3D"),
+                    colorHint =
+                        VideoColorHint(
+                            sampleMimeType = MimeTypes.VIDEO_DOLBY_VISION,
+                            codecs = "dvhe.08.06",
+                            colorSpace = C.COLOR_SPACE_BT2020,
+                            colorTransfer = C.COLOR_TRANSFER_ST2084,
+                            colorRange = C.COLOR_RANGE_LIMITED,
+                            hdrFormatTag = "DV",
+                        ),
+                    isIso = true,
+                    mediaExt = "iso",
+                    mediaFileName = "media.iso",
+                    posterFileName = "poster.jpg",
+                    remoteUrl = "http://127.0.0.1:8096/Items/item_42/Download",
+                    localSubs =
+                        listOf(
+                            LocalSubtitleRecord(
+                                localRelativePath = "subs/sub_0.ass",
+                                label = "简中特效 (ASS)",
+                                language = "chi",
+                                mimeType = MimeTypes.TEXT_SSA,
+                                codec = "ass",
+                                isDefault = true,
+                            ),
+                            LocalSubtitleRecord(
+                                localRelativePath = "subs/sub_1.sup",
+                                label = "原盘图形 (PGS)",
+                                language = "chi",
+                                mimeType = MimeTypes.APPLICATION_PGS,
+                                codec = "pgssub",
+                            ),
+                        ),
+                    status = OfflineStatus.COMPLETED,
+                    downloadedBytes = 4_294_967_296L,
+                    totalBytes = 4_294_967_296L,
+                    createdAtMs = 1_700_000_000_000L,
+                    updatedAtMs = 1_700_000_120_000L,
+                    completedAtMs = 1_700_000_120_000L,
+                )
+
+            val taskDir = java.io.File(root, taskId)
+            OfflineIndexStore.saveTaskIndex(taskDir, task)
+            assertTrue("Atomic index.json must exist", java.io.File(taskDir, "index.json").isFile)
+            assertFalse("Temp file must be cleaned up after atomic rename", java.io.File(taskDir, "index.json.tmp").exists())
+
+            val loaded = OfflineIndexStore.loadAllTasks(root)
+            assertEquals(1, loaded.size)
+            val rt = loaded.single()
+            assertEquals(taskId, rt.taskId)
+            assertEquals(OfflineStatus.COMPLETED, rt.status)
+            assertTrue(rt.isIso)
+            assertEquals("media.iso", rt.mediaFileName)
+            assertEquals(1, rt.seasonNumber)
+            assertEquals(2, rt.episodeNumber)
+            assertEquals("DV", rt.colorHint?.hdrFormatTag)
+            assertEquals(C.COLOR_TRANSFER_ST2084, rt.colorHint?.colorTransfer)
+            assertEquals(2, rt.localSubs.size)
+            assertEquals("subs/sub_0.ass", rt.localSubs[0].localRelativePath)
+            assertEquals("subs/sub_1.sup", rt.localSubs[1].localRelativePath)
+            assertEquals(4_294_967_296L, rt.downloadedBytes)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun offlineStorageSpaceGateEnforcesTwoGiBSafetyMargin() {
+        val gib = 1024L * 1024L * 1024L
+        // Exact boundary: 3 GiB movie + 2 GiB safety = 5 GiB required -> 5 GiB available passes
+        val exactOk = checkOfflineStorageSpace(remainingDownloadBytes = 3L * gib, availableBytes = 5L * gib)
+        assertTrue(exactOk.allowed)
+        assertEquals(5L * gib, exactOk.requiredBytes)
+        assertEquals(0L, exactOk.deficitBytes)
+
+        // 1 byte below 5 GiB -> rejected with clear Chinese message
+        val shortByOne = checkOfflineStorageSpace(remainingDownloadBytes = 3L * gib, availableBytes = 5L * gib - 1L)
+        assertFalse(shortByOne.allowed)
+        assertEquals(1L, shortByOne.deficitBytes)
+        assertTrue("Message must explain insufficient space", shortByOne.message.contains("剩余空间不足"))
+
+        // Unknown total size (0 remaining) still requires 2 GiB safety headroom
+        val unknownTight = checkOfflineStorageSpace(remainingDownloadBytes = 0L, availableBytes = gib)
+        assertFalse(unknownTight.allowed)
+        assertEquals(gib, unknownTight.deficitBytes)
+    }
+
+    @Test
+    fun offlineHttpRange206And200AndExpiredLinkDecisions() {
+        // 1. Valid 206 Partial Content matching requested offset -> APPEND_PARTIAL
+        val d206 =
+            decideHttpRangeResponse(
+                statusCode = 206,
+                requestedOffset = 1_048_576L,
+                contentLength = 2_097_152L,
+                contentRangeHeader = "bytes 1048576-3145727/3145728",
+            )
+        assertEquals(HttpRangeAction.APPEND_PARTIAL, d206.action)
+        assertEquals(3_145_728L, d206.resolvedTotalBytes)
+
+        // 2. Server ignored Range and returned 200 OK -> RESTART_FROM_ZERO
+        val d200 =
+            decideHttpRangeResponse(
+                statusCode = 200,
+                requestedOffset = 1_048_576L,
+                contentLength = 3_145_728L,
+                contentRangeHeader = null,
+            )
+        assertEquals(HttpRangeAction.RESTART_FROM_ZERO, d200.action)
+        assertEquals(3_145_728L, d200.resolvedTotalBytes)
+
+        // 3. Expired 115/Emby 302 link (401/403/410) -> REFRESH_URL_AND_RETRY without restarting from 0
+        for (code in listOf(401, 403, 410)) {
+            val expired = decideHttpRangeResponse(code, requestedOffset = 5_000_000L, contentLength = -1L)
+            assertEquals("HTTP $code must trigger URL refresh", HttpRangeAction.REFRESH_URL_AND_RETRY, expired.action)
+        }
+
+        // 4. HTTP 416 when offset == total -> COMPLETE_ALREADY; when offset > total -> RESTART_FROM_ZERO
+        val d416Done = decideHttpRangeResponse(416, requestedOffset = 10_000L, contentLength = -1L, contentRangeHeader = "bytes */10000")
+        assertEquals(HttpRangeAction.COMPLETE_ALREADY, d416Done.action)
+        assertEquals(10_000L, d416Done.resolvedTotalBytes)
+
+        val d416Over = decideHttpRangeResponse(416, requestedOffset = 12_000L, contentLength = -1L, contentRangeHeader = "bytes */10000")
+        assertEquals(HttpRangeAction.RESTART_FROM_ZERO, d416Over.action)
+    }
+
+    @Test
+    fun offlineSpeedProgressNotificationFormattingAndThrottle() {
+        val calc = EmaSpeedCalculator(alpha = 0.5)
+        calc.reset(nowMs = 0L)
+        val first = calc.recordBytes(10L * 1024L * 1024L, nowMs = 1_000L) // 10 MB/s
+        assertEquals(10L * 1024L * 1024L, first)
+        val second = calc.recordBytes(20L * 1024L * 1024L, nowMs = 2_000L) // EMA(10, 20) = 15 MB/s
+        assertEquals(15L * 1024L * 1024L, second)
+
+        assertEquals("28.4 MB/s", formatOfflineSpeed((28.4 * 1024 * 1024).toLong()))
+        assertEquals("840 KB/s", formatOfflineSpeed(840L * 1024L))
+        assertEquals("", formatOfflineSpeed(0L))
+
+        assertEquals("正在下载 · 日落", formatNotificationTitle("日落", queuedCount = 0))
+        assertEquals("正在下载 · 日落 (+2 项排队)", formatNotificationTitle("日落", queuedCount = 2))
+        assertEquals("已暂停 · 日落", formatNotificationTitle("日落", queuedCount = 0, paused = true))
+
+        val body =
+            formatNotificationBody(
+                downloadedBytes = (1.42 * 1024 * 1024 * 1024).toLong(),
+                totalBytes = (3.38 * 1024 * 1024 * 1024).toLong(),
+                speedBps = (28.4 * 1024 * 1024).toLong(),
+                paused = false,
+            )
+        assertEquals("42% · 28.4 MB/s · 1.42 GB / 3.38 GB", body)
+
+        val pausedBody =
+            formatNotificationBody(
+                downloadedBytes = (1.42 * 1024 * 1024 * 1024).toLong(),
+                totalBytes = (3.38 * 1024 * 1024 * 1024).toLong(),
+                speedBps = (28.4 * 1024 * 1024).toLong(),
+                paused = true,
+            )
+        assertEquals("已暂停 · 42% · 1.42 GB / 3.38 GB", pausedBody)
+
+        // Throttle check: blocks rapid duplicate updates within < 850ms at same %, allows on >= 850ms or >= 1% delta
+        assertTrue(shouldDispatchProgressNotification(nowMs = 1_000L, lastSentMs = 0L, percent = 1, lastPercent = -1))
+        assertFalse(shouldDispatchProgressNotification(nowMs = 1_200L, lastSentMs = 1_000L, percent = 1, lastPercent = 1))
+        assertTrue(shouldDispatchProgressNotification(nowMs = 1_900L, lastSentMs = 1_000L, percent = 1, lastPercent = 1))
+        assertTrue(shouldDispatchProgressNotification(nowMs = 1_400L, lastSentMs = 1_000L, percent = 2, lastPercent = 1))
+    }
+
+    @Test
+    fun offlineLocalCachePriorityMatchAndNotificationDeepLink() {
+        val tCompletedV1 =
+            OfflineTask(
+                taskId = "t1",
+                sourceId = "emby1",
+                sourceKind = "EMBY",
+                sourceName = "Emby",
+                itemId = "m100",
+                versionId = "v1",
+                title = "Movie 4K",
+                status = OfflineStatus.COMPLETED,
+                completedAtMs = 1000L,
+            )
+        val tDownloadingV2 =
+            tCompletedV1.copy(taskId = "t2", versionId = "v2", status = OfflineStatus.DOWNLOADING)
+
+        val tasks = listOf(tCompletedV1, tDownloadingV2)
+        // Exact completed version hits local cache
+        assertEquals("t1", findCompletedOfflineMatch(tasks, "emby1", "m100", "v1")?.taskId)
+        // Still-downloading version does NOT hit local cache
+        assertNull(findCompletedOfflineMatch(tasks, "emby1", "m100", "v2"))
+        // Missing file on disk does NOT hit local cache
+        assertNull(findCompletedOfflineMatch(tasks, "emby1", "m100", "v1", fileExists = { false }))
+        // Different source does NOT cross-hit
+        assertNull(findCompletedOfflineMatch(tasks, "emby2", "m100", "v1"))
+        // Blank versionId matches most recent completed version
+        assertEquals("t1", findCompletedOfflineMatch(tasks, "emby1", "m100", "")?.taskId)
+
+        // Notification deep-link routing decision
+        assertNull(parseOfflineDeepLink(openFlag = false, taskId = "t1"))
+        val deep = parseOfflineDeepLink(openFlag = true, taskId = "  t1  ")
+        assertNotNull(deep)
+        assertTrue(deep!!.openOfflineDownloads)
+        assertEquals("t1", deep.taskId)
+
+        // Media & subtitle extension preservation (3D BD ISO always stays .iso)
+        assertEquals("iso", resolveOfflineMediaExt(isIso = true, pathOrUrl = "http://x/Items/1/Download", container = "mkv"))
+        assertEquals("mkv", resolveOfflineMediaExt(isIso = false, pathOrUrl = "http://x/Videos/1/stream.mkv?Static=true"))
+        assertEquals("ass", resolveOfflineSubExt("http://x/Subtitles/3/Stream.ass", codec = "ass"))
+        assertEquals("sup", resolveOfflineSubExt("http://x/Subtitles/4/Stream.sup", codec = "hdmv_pgs_subtitle"))
+    }
+
+    @Test
+    fun autoPauseOnDoffDefaultsAndLegacyGsonBackwardCompatibility() {
+        val gson = com.google.gson.Gson()
+
+        // 1. Fresh defaults must be true
+        assertTrue(Prefs().autoPauseOnDoff)
+        assertTrue(GlobalCinemaPrefs().autoPauseOnDoff)
+
+        // 2. Round-trip persistence through extractGlobalCinemaPrefs / applyGlobalCinemaPrefs / resolveOpenedVideoPrefs
+        val disabledGlobal = extractGlobalCinemaPrefs(Prefs(autoPauseOnDoff = false))
+        assertFalse(disabledGlobal.autoPauseOnDoff)
+        val appliedDisabled = applyGlobalCinemaPrefs(Prefs(), disabledGlobal)
+        assertFalse(appliedDisabled.autoPauseOnDoff)
+        val reopenedDisabled =
+            resolveOpenedVideoPrefs(
+                savedVideo = null,
+                global = disabledGlobal,
+                isBili = false,
+                defaultPos = 0L,
+                detectedStereo = detectStereoOnOpen(isMvc3d = false, name = "Demo.mkv"),
+            )
+        assertFalse(reopenedDisabled.autoPauseOnDoff)
+
+        val enabledGlobal = extractGlobalCinemaPrefs(Prefs(autoPauseOnDoff = true))
+        assertTrue(enabledGlobal.autoPauseOnDoff)
+        assertTrue(applyGlobalCinemaPrefs(Prefs(autoPauseOnDoff = false), enabledGlobal).autoPauseOnDoff)
+
+        // 3. Legacy v1.0.32 JSON without `autoPauseOnDoff` MUST deserialize as true (never zero-initialized to false!)
+        val legacyV1032Json = """{"size":30.0,"envDim":0.45,"envTint":true,"pureBlack":false,"autoPlayNext":true}"""
+        val directGson = gson.fromJson(legacyV1032Json, GlobalCinemaPrefs::class.java)
+        assertTrue(
+            "Direct Gson deserialization of legacy JSON without autoPauseOnDoff must default to true",
+            directGson.autoPauseOnDoff,
+        )
+        val parsedLegacy = parseGlobalCinemaPrefsJson(legacyV1032Json, gson)
+        assertNotNull(parsedLegacy)
+        assertTrue(
+            "Vault legacy JSON parser must default missing autoPauseOnDoff to true",
+            parsedLegacy!!.autoPauseOnDoff,
+        )
+
+        // 4. Explicit null in JSON must also safely default to true, while explicit false/true are respected
+        val nullFieldJson = """{"envDim":0.2,"autoPauseOnDoff":null}"""
+        assertTrue(parseGlobalCinemaPrefsJson(nullFieldJson, gson)!!.autoPauseOnDoff)
+
+        val explicitFalseJson = """{"envDim":0.2,"autoPauseOnDoff":false}"""
+        assertFalse(parseGlobalCinemaPrefsJson(explicitFalseJson, gson)!!.autoPauseOnDoff)
+
+        val explicitTrueJson = """{"envDim":0.2,"autoPauseOnDoff":true}"""
+        assertTrue(parseGlobalCinemaPrefsJson(explicitTrueJson, gson)!!.autoPauseOnDoff)
+    }
+
+    @Test
+    fun headsetPresenceDebounceAndMultiSignalStateMachine() {
+        // 1. Proximity classification helper
+        assertTrue(isProximitySensorNear(distanceCm = 0f, maxRangeCm = 5f))
+        assertTrue(isProximitySensorNear(distanceCm = 2.5f, maxRangeCm = 5f))
+        assertFalse(isProximitySensorNear(distanceCm = 5f, maxRangeCm = 5f))
+        assertTrue(isProximitySensorNear(distanceCm = 0f, maxRangeCm = 1f))
+        assertFalse(isProximitySensorNear(distanceCm = 1f, maxRangeCm = 1f))
+        assertTrue(isProximitySensorNear(distanceCm = 4.9f, maxRangeCm = 10f))
+        assertFalse(isProximitySensorNear(distanceCm = 5.0f, maxRangeCm = 10f))
+        assertTrue(isProximitySensorNear(distanceCm = Float.NaN, maxRangeCm = 5f))
+
+        // 2. Emulator / uncalibrated sensor safety: initial FAR without prior NEAR never false-triggers
+        val sm = HeadsetPresenceStateMachine(debounceMs = DEFAULT_HEADSET_DOFF_DEBOUNCE_MS)
+        assertFalse(sm.onProximityChanged(isNear = false, nowMs = 100L, enabled = true, isPlaying = true).shouldPause)
+        assertFalse(sm.evaluatePending(nowMs = 2_000L, enabled = true, isPlaying = true).shouldPause)
+
+        // 3. Brief headset adjustment (< 450 ms) MUST NOT trigger pause
+        assertFalse(sm.onProximityChanged(isNear = true, nowMs = 3_000L, enabled = true, isPlaying = true).shouldPause)
+        val jitterStart = sm.onProximityChanged(isNear = false, nowMs = 4_000L, enabled = true, isPlaying = true)
+        assertFalse(jitterStart.shouldPause)
+        assertEquals(450L, jitterStart.scheduleCheckInMs)
+        assertFalse(sm.evaluatePending(nowMs = 4_300L, enabled = true, isPlaying = true).shouldPause)
+        // Put headset back in place after 380 ms -> cancels debounce
+        assertFalse(sm.onProximityChanged(isNear = true, nowMs = 4_380L, enabled = true, isPlaying = true).shouldPause)
+        assertFalse(sm.evaluatePending(nowMs = 5_000L, enabled = true, isPlaying = true).shouldPause)
+
+        // 4. Sustained headset doff (>= 450 ms) while playing triggers STRICTLY ONCE
+        val doffStart = sm.onProximityChanged(isNear = false, nowMs = 10_000L, enabled = true, isPlaying = true)
+        assertFalse(doffStart.shouldPause)
+        assertEquals(450L, doffStart.scheduleCheckInMs)
+        val beforeThreshold = sm.evaluatePending(nowMs = 10_449L, enabled = true, isPlaying = true)
+        assertFalse(beforeThreshold.shouldPause)
+        assertEquals(1L, beforeThreshold.scheduleCheckInMs)
+
+        val atThreshold = sm.evaluatePending(nowMs = 10_450L, enabled = true, isPlaying = true)
+        assertTrue(atThreshold.shouldPause)
+        assertEquals(HeadsetDoffReason.PROXIMITY_FAR, atThreshold.reason)
+
+        // Subsequent evaluations or secondary SCREEN_OFF during the same doff MUST NOT re-trigger
+        assertFalse(sm.evaluatePending(nowMs = 11_000L, enabled = true, isPlaying = true).shouldPause)
+        assertFalse(sm.onScreenOff(nowMs = 11_200L, enabled = true, isPlaying = true).shouldPause)
+
+        // 5. Re-donning headset re-arms without auto-resuming; next doff works cleanly
+        sm.onScreenOn()
+        assertFalse(sm.onProximityChanged(isNear = true, nowMs = 20_000L, enabled = true, isPlaying = false).shouldPause)
+        sm.onUserPlaybackStateChanged(isPlaying = true)
+
+        // 6. Already paused (isPlaying == false): NEVER triggers on any signal
+        assertFalse(sm.onScreenOff(nowMs = 21_000L, enabled = true, isPlaying = false).shouldPause)
+        sm.onScreenOn()
+        assertFalse(sm.onProximityChanged(isNear = false, nowMs = 22_000L, enabled = true, isPlaying = false).shouldPause)
+        assertFalse(sm.evaluatePending(nowMs = 23_000L, enabled = true, isPlaying = false).shouldPause)
+        sm.onProximityChanged(isNear = true, nowMs = 23_500L, enabled = true, isPlaying = false)
+
+        // 7. Toggle disabled (enabled == false): NEVER triggers on any signal even while playing
+        assertFalse(sm.onScreenOff(nowMs = 25_000L, enabled = false, isPlaying = true).shouldPause)
+        sm.onScreenOn()
+        assertFalse(sm.onProximityChanged(isNear = false, nowMs = 26_000L, enabled = false, isPlaying = true).shouldPause)
+        assertFalse(sm.evaluatePending(nowMs = 27_000L, enabled = false, isPlaying = true).shouldPause)
+        sm.onProximityChanged(isNear = true, nowMs = 27_500L, enabled = false, isPlaying = true)
+
+        // 8. Immediate hard signal (SCREEN_OFF) when enabled && playing
+        val screenOff = sm.onScreenOff(nowMs = 30_000L, enabled = true, isPlaying = true)
+        assertTrue(screenOff.shouldPause)
+        assertEquals(HeadsetDoffReason.SCREEN_OFF, screenOff.reason)
+        sm.onScreenOn()
+
+        // 9. Only genuine hardware doff / sleep reasons exist (never ON_STOP / ON_UNSTAGED in passthrough multi-window)
+        assertEquals(
+            setOf(HeadsetDoffReason.SCREEN_OFF, HeadsetDoffReason.PROXIMITY_FAR),
+            HeadsetDoffReason.entries.toSet(),
+        )
+    }
+
+    @Test
+    fun playerCaptionBarVisibilityAndTransitionDelaySync() {
+        // 1. Normal playback: visible & active -> CaptionBar shown; idle or manually hidden -> hidden
+        assertTrue(
+            resolvePlayerCaptionBarVisible(
+                visible = true,
+                barIdle = false,
+                locked = false,
+                panel = "",
+                leftPanel = "",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 0,
+            )
+        )
+        assertFalse(
+            resolvePlayerCaptionBarVisible(
+                visible = true,
+                barIdle = true,
+                locked = false,
+                panel = "",
+                leftPanel = "",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 0,
+            )
+        )
+        assertFalse(
+            resolvePlayerCaptionBarVisible(
+                visible = false,
+                barIdle = false,
+                locked = false,
+                panel = "",
+                leftPanel = "",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 0,
+            )
+        )
+
+        // 2. Right drawer, left 选集 wing, bottom popover (volume/speed/scene), error, countdown, scrubbing ALWAYS keep CaptionBar visible
+        assertTrue(
+            resolvePlayerCaptionBarVisible(
+                visible = false,
+                barIdle = true,
+                locked = false,
+                panel = "银幕",
+                leftPanel = "",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 0,
+            )
+        )
+        assertTrue(
+            resolvePlayerCaptionBarVisible(
+                visible = false,
+                barIdle = true,
+                locked = false,
+                panel = "",
+                leftPanel = "选集",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 0,
+            )
+        )
+        // Bili passive danmaku stream wing does NOT force CaptionBar open when controls auto-fade
+        assertFalse(
+            resolvePlayerCaptionBarVisible(
+                visible = true,
+                barIdle = true,
+                locked = false,
+                panel = "",
+                leftPanel = "弹幕流",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 0,
+            )
+        )
+        assertTrue(
+            resolvePlayerCaptionBarVisible(
+                visible = true,
+                barIdle = true,
+                locked = false,
+                panel = "",
+                leftPanel = "",
+                hasBottomPopoverOpen = true,
+                hasError = false,
+                autoNextCountdownSec = 0,
+            )
+        )
+        assertTrue(
+            resolvePlayerCaptionBarVisible(
+                visible = false,
+                barIdle = true,
+                locked = false,
+                panel = "",
+                leftPanel = "",
+                hasBottomPopoverOpen = false,
+                hasError = true,
+                autoNextCountdownSec = 0,
+            )
+        )
+        assertTrue(
+            resolvePlayerCaptionBarVisible(
+                visible = false,
+                barIdle = true,
+                locked = false,
+                panel = "",
+                leftPanel = "",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 5,
+            )
+        )
+        assertTrue(
+            resolvePlayerCaptionBarVisible(
+                visible = true,
+                barIdle = true,
+                locked = false,
+                panel = "",
+                leftPanel = "",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 0,
+                isScrubbing = true,
+            )
+        )
+
+        // 3. Locked state follows unlock capsule visibility directly (ignores barIdle)
+        assertTrue(
+            resolvePlayerCaptionBarVisible(
+                visible = true,
+                barIdle = true,
+                locked = true,
+                panel = "",
+                leftPanel = "",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 0,
+            )
+        )
+        assertFalse(
+            resolvePlayerCaptionBarVisible(
+                visible = false,
+                barIdle = false,
+                locked = true,
+                panel = "",
+                leftPanel = "",
+                hasBottomPopoverOpen = false,
+                hasError = false,
+                autoNextCountdownSec = 0,
+            )
+        )
+
+        // 4. Transition delay: active tap hide is immediate (0ms), idle fade waits 2200ms to match gazeHoldControlVisibility
+        assertEquals(
+            0L,
+            resolvePlayerCaptionBarTransitionDelayMs(
+                targetVisible = false,
+                controlsVisible = false,
+                barIdle = false,
+                locked = false,
+            ),
+        )
+        assertEquals(
+            PLAYER_CAPTION_BAR_IDLE_HIDE_DELAY_MS,
+            resolvePlayerCaptionBarTransitionDelayMs(
+                targetVisible = false,
+                controlsVisible = true,
+                barIdle = true,
+                locked = false,
+            ),
+        )
+        assertEquals(
+            0L,
+            resolvePlayerCaptionBarTransitionDelayMs(
+                targetVisible = true,
+                controlsVisible = true,
+                barIdle = false,
+                locked = false,
+            ),
+        )
+        assertEquals(
+            0L,
+            resolvePlayerCaptionBarTransitionDelayMs(
+                targetVisible = false,
+                controlsVisible = false,
+                barIdle = true,
+                locked = true,
+            ),
+        )
+    }
+
+    @Test
+    fun windowResizeUnlockRelockPlanAndDriftRecoveryGuard() {
+        // 1. Entering player from Browse (already NonUniformResizable): resizes immediately without redundant unlock delay, then locks UniformResizable
+        val enterPlayer =
+            resolveWindowResizePlan(
+                isPlayer = true,
+                shouldApply = true,
+                forcePreset = false,
+                returningToBrowse = false,
+                actualWidthDp = 1280,
+                actualHeightDp = 760,
+                targetWidthDp = 1600,
+                targetHeightDp = 900,
+                currentLockMode = WindowResizeLockMode.NON_UNIFORM,
+            )
+        assertTrue(enterPlayer.shouldResize)
+        assertFalse(enterPlayer.unlockBeforeResize)
+        assertEquals(0L, enterPlayer.unlockSettleDelayMs)
+        assertEquals(WindowResizeLockMode.UNIFORM, enterPlayer.finalLockMode)
+
+        // 2. Switching 16:9 -> 2.39:1 while locked UniformResizable MUST unlock NonUniformResizable first + 35ms settle, then re-lock UniformResizable
+        val scopeShrink =
+            resolveWindowResizePlan(
+                isPlayer = true,
+                shouldApply = true,
+                forcePreset = false,
+                returningToBrowse = false,
+                actualWidthDp = 1600,
+                actualHeightDp = 900,
+                targetWidthDp = 1600,
+                targetHeightDp = 669,
+                currentLockMode = WindowResizeLockMode.UNIFORM,
+            )
+        assertTrue(scopeShrink.shouldResize)
+        assertTrue(scopeShrink.unlockBeforeResize)
+        assertEquals(WINDOW_RESIZE_UNLOCK_SETTLE_MS, scopeShrink.unlockSettleDelayMs)
+        assertEquals(WindowResizeLockMode.UNIFORM, scopeShrink.finalLockMode)
+
+        // 3. Entering player when window ALREADY matches target size: skips resize, STILL converges to UniformResizable
+        val alreadyMatched =
+            resolveWindowResizePlan(
+                isPlayer = true,
+                shouldApply = true,
+                forcePreset = false,
+                returningToBrowse = false,
+                actualWidthDp = 1600,
+                actualHeightDp = 900,
+                targetWidthDp = 1600,
+                targetHeightDp = 900,
+                currentLockMode = WindowResizeLockMode.NON_UNIFORM,
+            )
+        assertFalse(alreadyMatched.shouldResize)
+        assertFalse(alreadyMatched.unlockBeforeResize)
+        assertEquals(WindowResizeLockMode.UNIFORM, alreadyMatched.finalLockMode)
+
+        // 4. Returning from Player (UniformResizable) to Browse (1280x760): unlocks first + 35ms settle, stays NonUniformResizable
+        val backToBrowse =
+            resolveWindowResizePlan(
+                isPlayer = false,
+                shouldApply = true,
+                forcePreset = false,
+                returningToBrowse = true,
+                actualWidthDp = 1600,
+                actualHeightDp = 669,
+                targetWidthDp = 1280,
+                targetHeightDp = 760,
+                currentLockMode = WindowResizeLockMode.UNIFORM,
+            )
+        assertTrue(backToBrowse.shouldResize)
+        assertTrue(backToBrowse.unlockBeforeResize)
+        assertEquals(WINDOW_RESIZE_UNLOCK_SETTLE_MS, backToBrowse.unlockSettleDelayMs)
+        assertEquals(WindowResizeLockMode.NON_UNIFORM, backToBrowse.finalLockMode)
+
+        // 5. Convergence & one-shot post-resize drift recovery (never infinite-loops!)
+        assertTrue(hasWindowResizeConverged(1600, 675, 1600, 669))
+        assertFalse(hasWindowResizeConverged(1600, 900, 1600, 669))
+
+        val detached =
+            evaluatePlayerWindowAspectDrift(
+                actualWidthDp = 1600,
+                actualHeightDp = 900,
+                fittedWidthDp = 1600f,
+                fittedHeightDp = 669f,
+                targetWidthDp = 1600,
+                targetHeightDp = 669,
+                glowMarginDp = 0f,
+                previousRecoverySig = "",
+            )
+        assertTrue(detached.drifted)
+        assertTrue(detached.shouldRecover)
+        assertEquals(231, detached.excessHeightDp)
+
+        // Same stalled bounds on second pass MUST suppress recovery so no infinite loop can occur
+        val repeated =
+            evaluatePlayerWindowAspectDrift(
+                actualWidthDp = 1600,
+                actualHeightDp = 900,
+                fittedWidthDp = 1600f,
+                fittedHeightDp = 669f,
+                targetWidthDp = 1600,
+                targetHeightDp = 669,
+                glowMarginDp = 0f,
+                previousRecoverySig = detached.signature,
+            )
+        assertTrue(repeated.drifted)
+        assertFalse(repeated.shouldRecover)
+
+        // Snug converged 2.39:1 window has zero drift
+        val snug =
+            evaluatePlayerWindowAspectDrift(
+                actualWidthDp = 1600,
+                actualHeightDp = 669,
+                fittedWidthDp = 1600f,
+                fittedHeightDp = 669f,
+                targetWidthDp = 1600,
+                targetHeightDp = 669,
+                glowMarginDp = 0f,
+                previousRecoverySig = "",
+            )
+        assertFalse(snug.drifted)
+        assertFalse(snug.shouldRecover)
+
+        // Clamped ultra-wide video at minWidth/minHeight floor (640x320 with 200dp tall fitted rect) MUST NOT loop
+        val clampedFloor =
+            evaluatePlayerWindowAspectDrift(
+                actualWidthDp = 640,
+                actualHeightDp = 320,
+                fittedWidthDp = 640f,
+                fittedHeightDp = 200f,
+                targetWidthDp = 640,
+                targetHeightDp = 320,
+                glowMarginDp = 0f,
+                previousRecoverySig = "",
+            )
+        assertFalse(clampedFloor.drifted)
+        assertFalse(clampedFloor.shouldRecover)
+
+        // 6. Preserve mandatory invariants: bottomBarOffsetY == -vertInset + 14f & 2D HDR autoCrop default OFF
+        val fitted = computeFittedVideoRect(1600f, 669f, rawRatio = 2.39f)
+        val offsets = computePlayerAugmentOffsets(1600f, 669f, fitted)
+        val vertInset = (669f - fitted.height) * 0.5f
+        assertEquals(-vertInset + 14f, offsets.bottomBarOffsetY, 0.01f)
+        assertFalse(isAutoCropEnabledForMode(Prefs(), isMvc3d = false))
+    }
+
+    @Test
+    fun directionalSpatialCurtainWaveAxisOrientationAndMidFlightReversal() {
+        // 1. Endpoint boundary guarantees: sweep=0 -> exact baseAlpha everywhere, sweep=1 -> exact 1.0 everywhere
+        for (base in listOf(0f, 0.45f, 0.60f, 0.85f)) {
+            for (i in 0..20) {
+                val v = i / 20f
+                assertEquals(
+                    "sweep=0 at v=$v base=$base must equal exact baseAlpha",
+                    base,
+                    computeDirectionalCurtainAlphaAtV(v, sweepProgress = 0f, baseAlpha = base),
+                    1e-6f,
+                )
+                assertEquals(
+                    "sweep=1 at v=$v base=$base must equal exact 1.0f",
+                    1f,
+                    computeDirectionalCurtainAlphaAtV(v, sweepProgress = 1f, baseAlpha = base),
+                    1e-6f,
+                )
+            }
+        }
+
+        // 2. Intermediate sweep states: strictly front (v=0, -Z) > equator (v=0.5, z=0) > rear (v=1, +Z)
+        for (p in listOf(0.35f, 0.50f, 0.70f)) {
+            val aFront = computeDirectionalCurtainAlphaAtV(0f, p, baseAlpha = 0f)
+            val aSide = computeDirectionalCurtainAlphaAtV(0.5f, p, baseAlpha = 0f)
+            val aRear = computeDirectionalCurtainAlphaAtV(1f, p, baseAlpha = 0f)
+            assertTrue(
+                "At sweep=$p expected strict front > side > rear, got front=$aFront side=$aSide rear=$aRear",
+                aFront > aSide && aSide > aRear,
+            )
+            // Monotonically non-increasing across the full meridian v in [0..1]
+            var prevAlpha = 2f
+            for (i in 0..50) {
+                val v = i / 50f
+                val a = computeDirectionalCurtainAlphaAtV(v, p, baseAlpha = 0f)
+                assertTrue("Curtain alpha must never increase from front to rear at p=$p v=$v", a <= prevAlpha + 1e-6f)
+                prevAlpha = a
+            }
+        }
+
+        // 3. Reverse sweep (closing Pure Black: sweep 1 -> 0): rear (+Z) brightens first, front (-Z) last
+        val aRearEarlyExit = computeDirectionalCurtainAlphaAtV(1f, sweepProgress = 0.70f, baseAlpha = 0f)
+        val aFrontEarlyExit = computeDirectionalCurtainAlphaAtV(0f, sweepProgress = 0.70f, baseAlpha = 0f)
+        assertTrue("On exit at sweep=0.70, rear must already reveal environment (<0.3), got $aRearEarlyExit", aRearEarlyExit < 0.30f)
+        assertTrue("On exit at sweep=0.70, front must still stay dark (>0.99), got $aFrontEarlyExit", aFrontEarlyExit > 0.99f)
+
+        val aFrontLateExit = computeDirectionalCurtainAlphaAtV(0f, sweepProgress = 0.15f, baseAlpha = 0f)
+        val aRearLateExit = computeDirectionalCurtainAlphaAtV(1f, sweepProgress = 0.15f, baseAlpha = 0f)
+        assertTrue("Late exit at sweep=0.15 still has soft dark residue in front (>0.5), got $aFrontLateExit", aFrontLateExit > 0.50f)
+        assertEquals("Late exit at sweep=0.15 has fully clear rear", 0f, aRearLateExit, 1e-5f)
+
+        // 4. Dimmed (baseAlpha=0.60) -> Pure Black NEVER flashes brighter than 0.60 at any v or sweep
+        for (pi in 0..20) {
+            val p = pi / 20f
+            for (vi in 0..20) {
+                val v = vi / 20f
+                val a = computeDirectionalCurtainAlphaAtV(v, p, baseAlpha = 0.60f)
+                assertTrue("Dimmed->PureBlack must never dip below 0.60 (p=$p v=$v got $a)", a >= 0.60f - 1e-6f)
+                assertTrue("Alpha must not exceed 1.0 (p=$p v=$v got $a)", a <= 1.0f + 1e-6f)
+            }
+        }
+        val dimFront = computeDirectionalCurtainAlphaAtV(0f, 0.50f, baseAlpha = 0.60f)
+        val dimSide = computeDirectionalCurtainAlphaAtV(0.5f, 0.50f, baseAlpha = 0.60f)
+        val dimRear = computeDirectionalCurtainAlphaAtV(1f, 0.50f, baseAlpha = 0.60f)
+        assertTrue("Dimmed sweep=0.50 strict front > side > rear", dimFront > dimSide && dimSide > dimRear)
+
+        // 5. Pixel texture ramp verification (4x256 ARGB_8888): row 0 (v=0) darker than row 128 (v=0.5) darker than row 255 (v=1)
+        val pixels = generateDirectionalCurtainPixels(4, 256, sweepProgress = 0.50f, baseRgba = floatArrayOf(0.10f, 0.06f, 0.02f, 0.40f))
+        assertEquals(4 * 256, pixels.size)
+        val topAlpha = (pixels[0] ushr 24) and 0xFF
+        val midAlpha = (pixels[128 * 4] ushr 24) and 0xFF
+        val botAlpha = (pixels[255 * 4] ushr 24) and 0xFF
+        val topRed = (pixels[0] ushr 16) and 0xFF
+        val botRed = (pixels[255 * 4] ushr 16) and 0xFF
+        assertTrue("Top (front -Z) must be ~opaque black (alpha=$topAlpha, r=$topRed)", topAlpha >= 253 && topRed <= 1)
+        assertTrue("Mid (equator) alpha must sit between top and bottom ($topAlpha > $midAlpha > $botAlpha)", topAlpha > midAlpha && midAlpha > botAlpha)
+        assertTrue("Bottom (rear +Z) must preserve dimmed tint & base alpha (alpha=$botAlpha, r=$botRed)", botAlpha in 100..115 && botRed >= 20)
+
+        // OpenGL bottom-up texture flip (`flipV = PICO_BITMAP_TEXTURE_V_FLIPPED = true`): bottom row (y=255 -> GPU v=0 front -Z) is opaque black, top row (y=0 -> GPU v=1 rear +Z) is dimmed base
+        assertTrue(PICO_BITMAP_TEXTURE_V_FLIPPED)
+        val flippedPixels =
+            generateDirectionalCurtainPixels(
+                4,
+                256,
+                sweepProgress = 0.50f,
+                baseRgba = floatArrayOf(0.10f, 0.06f, 0.02f, 0.40f),
+                flipV = PICO_BITMAP_TEXTURE_V_FLIPPED,
+            )
+        val flippedTopAlpha = (flippedPixels[0] ushr 24) and 0xFF
+        val flippedBotAlpha = (flippedPixels[255 * 4] ushr 24) and 0xFF
+        assertTrue("With flipV=true, bottom row (GPU v=0 front -Z) must be ~opaque black ($flippedBotAlpha)", flippedBotAlpha >= 253)
+        assertTrue("With flipV=true, top row (GPU v=1 rear +Z) must be baseAlpha ($flippedTopAlpha)", flippedTopAlpha in 100..115)
+
+        // 6. Sphere UV axis orientation verification: BOTH standard Y-pole conventions (+Y=v0/-Y=v1 AND -Y=v0/+Y=v1)
+        // Build synthetic lat-lon sphere vertices with +Y at v=0, equator at v=0.5, -Y at v=1
+        fun buildLatLonSphere(northIsV0: Boolean): Pair<FloatArray, FloatArray> {
+            val rings = 16
+            val segs = 16
+            val pos = ArrayList<Float>()
+            val uv = ArrayList<Float>()
+            for (r in 0..rings) {
+                val frac = r.toFloat() / rings
+                val theta = frac * Math.PI // 0 = +Y north pole, pi = -Y south pole
+                val y = kotlin.math.cos(theta).toFloat() * 12f
+                val ringR = kotlin.math.sin(theta).toFloat() * 12f
+                val v = if (northIsV0) frac else (1f - frac)
+                for (s in 0..segs) {
+                    val phi = (s.toFloat() / segs) * 2.0 * Math.PI
+                    pos.add((kotlin.math.cos(phi) * ringR).toFloat())
+                    pos.add(y)
+                    pos.add((kotlin.math.sin(phi) * ringR).toFloat())
+                    uv.add(s.toFloat() / segs)
+                    uv.add(v)
+                }
+            }
+            return pos.toFloatArray() to uv.toFloatArray()
+        }
+
+        val (posA, uvA) = buildLatLonSphere(northIsV0 = true)
+        val orientA = resolveDirectionalSphereOrientation(posA, uvA)
+        assertEquals(-90f, orientA.pitchDeg, 1e-4f)
+        assertEquals(0f, orientA.yawDeg, 1e-4f)
+        assertEquals(-1f, orientA.worldV0[2], 1e-3f) // v=0 -> -Z (front)
+        assertEquals(1f, orientA.worldV1[2], 1e-3f) // v=1 -> +Z (rear)
+        assertTrue("Equator vertices must sit on z=0 plane, got ${orientA.equatorMaxAbsZ}", orientA.equatorMaxAbsZ < 0.05f)
+
+        val (posB, uvB) = buildLatLonSphere(northIsV0 = false)
+        val orientB = resolveDirectionalSphereOrientation(posB, uvB)
+        assertEquals(90f, orientB.pitchDeg, 1e-4f)
+        assertEquals(-1f, orientB.worldV0[2], 1e-3f) // v=0 -> -Z (front)
+        assertEquals(1f, orientB.worldV1[2], 1e-3f) // v=1 -> +Z (rear)
+        assertTrue("Equator vertices must sit on z=0 plane, got ${orientB.equatorMaxAbsZ}", orientB.equatorMaxAbsZ < 0.05f)
+
+        // Direct procedural -Z -> +Z directional sphere geometry verification
+        val procSphere = buildDirectionalCurtainSphereGeometry(radius = 12f, rings = 48, segments = 64)
+        val procOrient = resolveDirectionalSphereOrientation(procSphere.positions, procSphere.uv0)
+        assertEquals(49 * 65, procOrient.vertexCount)
+        assertEquals(0f, procOrient.pitchDeg, 1e-4f)
+        assertEquals(0f, procOrient.yawDeg, 1e-4f)
+        assertEquals(0f, procOrient.rollDeg, 1e-4f)
+        assertEquals(-1f, procOrient.worldV0[2], 1e-3f) // v=0 -> exact -Z (front)
+        assertEquals(1f, procOrient.worldV1[2], 1e-3f) // v=1 -> exact +Z (rear)
+        assertTrue("Procedural dome equator must lie on z=0 plane, got ${procOrient.equatorMaxAbsZ}", procOrient.equatorMaxAbsZ < 0.08f)
+
+        // Direct quaternion check: EulerAngles(-90, 0, 0) maps +Y -> -Z and -Y -> +Z
+        val rotNorth = rotateVectorByEulerDeg(floatArrayOf(0f, 1f, 0f), -90f, 0f, 0f)
+        assertEquals(0f, rotNorth[0], 1e-5f)
+        assertEquals(0f, rotNorth[1], 1e-5f)
+        assertEquals(-1f, rotNorth[2], 1e-5f)
+
+        // 7. Mid-flight reversal duration proportional scaling & opaque seal guard
+        val fullEnterMs = computeCurtainTransitionDurationMs(CinemaEnvMode.PASSTHROUGH, CinemaEnvMode.PURE_BLACK, 0f, 1f, currentSweep = 0f, targetSweep = 1f)
+        val halfExitMs = computeCurtainTransitionDurationMs(CinemaEnvMode.PURE_BLACK, CinemaEnvMode.PASSTHROUGH, 0.55f, 0f, currentSweep = 0.55f, targetSweep = 0f)
+        val fullExitMs = computeCurtainTransitionDurationMs(CinemaEnvMode.PURE_BLACK, CinemaEnvMode.PASSTHROUGH, 1f, 0f, currentSweep = 1f, targetSweep = 0f)
+        assertEquals(760L, fullEnterMs)
+        assertEquals(680L, fullExitMs)
+        assertEquals((680f * 0.55f).toLong(), halfExitMs)
+        assertTrue("Mid-flight reversal duration must scale proportionally ($halfExitMs < $fullExitMs)", halfExitMs in 300L until fullExitMs)
+
+        // Opaque seal MUST NOT latch while sweepProgress < 0.999f, and MUST latch at 1.0f
+        assertFalse(shouldSealPureBlackVoidDome(active = true, dim = 1f, pureBlackBlend = 1f, sweepProgress = 0.95f))
+        assertTrue(shouldSealPureBlackVoidDome(active = true, dim = 1f, pureBlackBlend = 1f, sweepProgress = 1f))
+        assertEquals(0f, computeDirectionalCurtainWaveAtV(0.5f, 0f), 1e-6f)
+        assertEquals(1f, computeDirectionalCurtainWaveAtV(0.5f, 1f), 1e-6f)
+    }
+
+    @Test
+    fun canonicalVideoResolutionBadgeAndDiagnosticsConsistency() {
+        // 1. Canonical dimensions prioritize container/track source over decoder output
+        assertEquals(3840 to 2160, resolveCanonicalVideoDimensions(3840, 2160, 2560, 1440))
+        assertEquals(3840 to 2160, resolveCanonicalVideoDimensions(3840, 2160, 0, 0))
+        assertEquals(1920 to 800, resolveCanonicalVideoDimensions(0, 0, 1920, 800))
+        assertEquals(0 to 0, resolveCanonicalVideoDimensions(0, 0, 0, 0))
+        assertEquals(0 to 0, resolveCanonicalVideoDimensions(-1, -1, 0, 0))
+
+        // 2. Cinema-standard resolution badge tiers (both 16:9 and cropped 2.39:1 / 2.40:1 widescreen)
+        assertEquals("8K", formatVideoResolutionBadge(7680, 4320))
+        assertEquals("8K", formatVideoResolutionBadge(7680, 3200))
+        assertEquals("4K", formatVideoResolutionBadge(3840, 2160))
+        assertEquals("4K", formatVideoResolutionBadge(3840, 1600))
+        assertEquals("4K", formatVideoResolutionBadge(3840, 1608))
+        assertEquals("4K", formatVideoResolutionBadge(4096, 1716))
+        assertEquals("2K", formatVideoResolutionBadge(2560, 1440))
+        assertEquals("2K", formatVideoResolutionBadge(2560, 1080))
+        assertEquals("1080P", formatVideoResolutionBadge(1920, 1080))
+        assertEquals("1080P", formatVideoResolutionBadge(1920, 800))
+        assertEquals("1080P", formatVideoResolutionBadge(1888, 800))
+        assertEquals("1080P", formatVideoResolutionBadge(1440, 1080))
+        assertEquals("720P", formatVideoResolutionBadge(1280, 720))
+        assertEquals("720P", formatVideoResolutionBadge(1280, 536))
+        assertEquals("720P", formatVideoResolutionBadge(960, 720))
+        assertEquals("480P", formatVideoResolutionBadge(854, 480))
+        assertEquals("480P", formatVideoResolutionBadge(720, 480))
+        assertEquals("360P", formatVideoResolutionBadge(640, 360))
+        assertNull(formatVideoResolutionBadge(0, 0))
+
+        // 3. Diagnostic source info keeps canonical source resolution & transparently annotates decoder scaling
+        assertEquals(
+            "3840 × 2160（解码输出 2560×1440）· 杜比视界 P8 · BT.2020 PQ",
+            formatVideoSourceInfo(3840, 2160, 2560, 1440, "杜比视界 P8 · BT.2020 PQ"),
+        )
+        assertEquals(
+            "3840 × 2160 · HDR10 · BT.2020 PQ",
+            formatVideoSourceInfo(3840, 2160, 3840, 2160, "HDR10 · BT.2020 PQ"),
+        )
+        assertEquals(
+            "3840 × 1600 · HDR10 · BT.2020 PQ",
+            formatVideoSourceInfo(3840, 1600, 0, 0, "HDR10 · BT.2020 PQ"),
+        )
+        // Minor macroblock padding (<= 16px) and 90-degree rotated swaps must NOT add noisy decoder note
+        assertEquals(
+            "1920 × 1080 · SDR · BT.709",
+            formatVideoSourceInfo(1920, 1080, 1920, 1088, "SDR · BT.709"),
+        )
+        assertEquals(
+            "1920 × 1080 · SDR · BT.709",
+            formatVideoSourceInfo(1920, 1080, 1080, 1920, "SDR · BT.709"),
+        )
+        // Container missing dims falls back cleanly to decoded dims without redundant note
+        assertEquals(
+            "1280 × 536 · SDR · BT.709",
+            formatVideoSourceInfo(0, 0, 1280, 536, "SDR · BT.709"),
+        )
+        assertEquals("未确认", formatVideoSourceInfo(0, 0, 0, 0, "未确认"))
+
+        // 4. VideoResolutionTracker end-to-end lifecycle: 4K DV downscale -> episode switch reset (no residue)
+        val tracker = VideoResolutionTracker()
+        assertNull(tracker.resolutionBadge())
+        assertEquals("未确认", tracker.sourceInfo("未确认"))
+
+        // Track format arrives BEFORE onVideoSizeChanged -> immediate 4K badge & source info
+        tracker.updateSourceDimensions(3840, 2160)
+        assertEquals("4K", tracker.resolutionBadge())
+        assertEquals(
+            "3840 × 2160 · 杜比视界 P8 · BT.2020 PQ",
+            tracker.sourceInfo("杜比视界 P8 · BT.2020 PQ"),
+        )
+
+        // B3110 c2.dolby.decoder.hevc emits 2560x1440 -> badge MUST stay 4K (never regress to 1080P/2K)
+        tracker.updateDecodedDimensions(2560, 1440)
+        assertEquals(3840 to 2160, tracker.canonicalDimensions())
+        assertEquals("4K", tracker.resolutionBadge())
+        assertEquals(
+            "3840 × 2160（解码输出 2560×1440）· 杜比视界 P8 · BT.2020 PQ",
+            tracker.sourceInfo("杜比视界 P8 · BT.2020 PQ"),
+        )
+
+        // Episode switch / player rebuild clears previous 4K DV dims completely (zero stale residue)
+        tracker.reset()
+        assertEquals(0 to 0, tracker.canonicalDimensions())
+        assertNull(tracker.resolutionBadge())
+        assertEquals("未确认", tracker.sourceInfo("未确认"))
+
+        // Next episode is 720P 2.39:1 scope (1280x536)
+        tracker.updateSourceDimensions(1280, 536)
+        tracker.updateDecodedDimensions(1280, 536)
+        assertEquals("720P", tracker.resolutionBadge())
+        assertEquals("1280 × 536 · SDR · BT.709", tracker.sourceInfo("SDR · BT.709"))
+
+        // 3D MVC Blu-ray (1920x1080 single-eye) -> bottom badge 1080P & matching right diagnostics
+        tracker.reset()
+        tracker.updateSourceDimensions(1920, 1080)
+        tracker.updateDecodedDimensions(1920, 1080)
+        assertEquals("1080P", tracker.resolutionBadge())
+        assertEquals(
+            "1920 × 1080 · BD 3D MVC (SSIF) · FSBS 3840×1080",
+            tracker.sourceInfo("BD 3D MVC (SSIF) · FSBS 3840×1080"),
+        )
+
+        // Bilibili quality switch: seeded 4K -> switch to 720P clears old 4K & stays self-consistent
+        tracker.reset(seedSourceW = 3840, seedSourceH = 2160)
+        assertEquals("4K", tracker.resolutionBadge(biliShortLabel = "4K"))
+        assertEquals("3840 × 2160 · SDR · BT.709", tracker.sourceInfo("SDR · BT.709"))
+        tracker.reset(seedSourceW = 1280, seedSourceH = 720)
+        assertEquals("720P", tracker.resolutionBadge(biliShortLabel = "720P"))
+        assertEquals("1280 × 720 · SDR · BT.709", tracker.sourceInfo("SDR · BT.709"))
+    }
+}
