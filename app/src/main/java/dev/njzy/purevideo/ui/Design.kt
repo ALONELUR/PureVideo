@@ -103,26 +103,26 @@ object PVColors {
     val danmakuWingGradient =
         Brush.verticalGradient(listOf(Color(0x94030305), Color(0xA4020204)))
 
-    // Modal forms & sheets: true translucent spatial crystal glass so PICO frosted depth shines through
+    // Modal forms & sheets: deep neutral smoked obsidian glass (never milky white) with crisp top specular rim
     val obsidianSheetGradient =
         Brush.verticalGradient(
-            0.0f to Color(0x88141822),
-            0.35f to Color(0x9A0B0D14),
-            1.0f to Color(0xAE06070B),
+            0.0f to Color(0xC2090B10),
+            0.40f to Color(0xCE050609),
+            1.0f to Color(0xD8030406),
         )
 
     val obsidianSheetTopSheen =
         Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = 0.14f),
-            0.22f to Color.White.copy(alpha = 0.03f),
+            0.0f to Color.White.copy(alpha = 0.055f),
+            0.18f to Color.White.copy(alpha = 0.012f),
             1.0f to Color.Transparent,
         )
 
     val obsidianSheetRim =
         Brush.verticalGradient(
-            0.0f to Color.White.copy(alpha = 0.48f),
-            0.35f to Color.White.copy(alpha = 0.20f),
-            1.0f to Color.White.copy(alpha = 0.09f),
+            0.0f to Color.White.copy(alpha = 0.34f),
+            0.35f to Color.White.copy(alpha = 0.14f),
+            1.0f to Color.White.copy(alpha = 0.06f),
         )
 
     // Buffering & skip HUD over raw video or browse surface (no double backgroundMaterial)
@@ -253,36 +253,13 @@ fun ObsidianBufferingCapsule(
     modifier: Modifier = Modifier,
     frosted: Boolean = false,
 ) {
-    if (label.isNotBlank()) {
-        Row(
-            modifier =
-                modifier
-                    .let {
-                        if (frosted) it.frostedGlassIsland(CircleShape, PVColors.navIslandGradient)
-                        else it.obsidianGlass(CircleShape, PVColors.hudCapsuleGradient)
-                    }
-                    .padding(horizontal = 18.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            CometSpinner(size = 18.dp, strokeWidth = 2.1.dp)
-            PVText(
-                text = label,
-                style =
-                    PicoTheme.typography.labelLarge.copy(
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        fontFeatureSettings = "tnum",
-                    ),
-                color = Color.White.copy(alpha = 0.94f),
-                maxLines = 1,
-                textAlign = TextAlign.Center,
-            )
-        }
-    } else {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Box(
-            modifier
-                .size(56.dp)
+            Modifier.size(56.dp)
                 .let {
                     if (frosted) it.frostedGlassIsland(CircleShape, PVColors.navIslandGradient)
                     else it.obsidianGlass(CircleShape, PVColors.hudCapsuleGradient)
@@ -290,6 +267,29 @@ fun ObsidianBufferingCapsule(
             contentAlignment = Alignment.Center,
         ) {
             CometSpinner(size = 26.dp, strokeWidth = 2.4.dp)
+        }
+        if (label.isNotBlank()) {
+            Box(
+                Modifier.let {
+                        if (frosted) it.frostedGlassIsland(CircleShape, PVColors.navIslandGradient)
+                        else it.obsidianGlass(CircleShape, PVColors.hudCapsuleGradient)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                PVText(
+                    text = label,
+                    style =
+                        PicoTheme.typography.labelMedium.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    color = Color.White.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }
@@ -524,15 +524,15 @@ fun ObsidianSheet(
                     }
                 }
                 .clip(sheetShape)
-                .backgroundMaterial(enable = true, style = Material.Thick, highlight = MaterialHighlight.Automatic)
+                .backgroundMaterial(enable = true, style = Material.Regular, highlight = MaterialHighlight.Automatic)
                 .background(PVColors.obsidianSheetGradient)
                 .background(PVColors.obsidianSheetTopSheen)
-                .border(BorderStroke(1.1.dp, PVColors.obsidianSheetRim), sheetShape)
+                .border(BorderStroke(0.85.dp, PVColors.obsidianSheetRim), sheetShape)
         ) {
             Column(
                 Modifier.fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 22.dp)
-                    .zOffset { 8.dp.toPx() },
+                    .zOffset { 8.dp.toPx() }
+                    .padding(horizontal = 24.dp, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Row(

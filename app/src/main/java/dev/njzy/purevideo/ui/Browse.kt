@@ -48,6 +48,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -1475,14 +1477,28 @@ fun Hero(
                         val favGroup = remember { SpatialHoverEffectGroup.obtain() }
                         var localFav by remember(e.id, e.fav) { mutableStateOf(e.fav) }
                         var favBurstSeq by remember(e.id) { mutableIntStateOf(0) }
+                        var favCenterInWindow by remember(e.id) { mutableStateOf<Offset?>(null) }
+                        val favCtx = LocalContext.current
                         val favLabel = if (localFav) "已收藏" else "收藏"
                         Box(
                             Modifier.height(38.dp)
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInWindow()
+                                    favCenterInWindow =
+                                        Offset(
+                                            pos.x + coords.size.width * 0.5f,
+                                            pos.y + coords.size.height * 0.5f,
+                                        )
+                                }
                                 .spatialHoverEffectGroup(favGroup)
                                 .silentClick(favLabel) {
                                     val nextFav = !localFav
                                     localFav = nextFav
-                                    if (nextFav) favBurstSeq++
+                                    if (nextFav) {
+                                        favBurstSeq++
+                                    } else {
+                                        SpatialSoundEngine.play(favCtx, SpatialSoundKind.UNDO_SOFT)
+                                    }
                                     l.task({ Emby(src).favorite(e) }) { l.load() }
                                 },
                             contentAlignment = Alignment.Center,
@@ -1491,9 +1507,7 @@ fun Hero(
                                 Modifier.matchParentSize()
                                     .obsidianGlass(CircleShape)
                                     .let {
-                                        if (localFav)
-                                            it.background(Color(0x38FF5E7E), CircleShape)
-                                                .border(0.85.dp, Color(0x88FF7A96), CircleShape)
+                                        if (localFav) it.background(Color.White.copy(alpha = 0.14f), CircleShape)
                                         else it
                                     }
                             )
@@ -1514,7 +1528,7 @@ fun Hero(
                             ) {
                                 SpatialActionIcon(
                                     icon = if (localFav) icons.Favorite else icons.FavoriteBorder,
-                                    color = if (localFav) Color(0xFFFF6E8F) else Color.White.copy(alpha = 0.92f),
+                                    color = if (localFav) Color(0xFFFF4D6D) else Color.White.copy(alpha = 0.92f),
                                     size = 16.dp,
                                     kind = SpatialActionKind.FAVORITE_HEART,
                                     triggerSeq = favBurstSeq,
@@ -1526,12 +1540,13 @@ fun Hero(
                                             fontSize = 13.5.sp,
                                             fontWeight = if (localFav) FontWeight.SemiBold else FontWeight.Medium,
                                         ),
-                                    color = if (localFav) Color(0xFFFFD6DF) else PVColors.textPrimary,
                                 )
                             }
                             SpatialActionBurstLayer(
                                 kind = SpatialActionKind.FAVORITE_HEART,
                                 triggerSeq = favBurstSeq,
+                                heroIcon = icons.Favorite,
+                                anchorWindowCenterPx = favCenterInWindow,
                             )
                         }
                     }
@@ -4075,8 +4090,8 @@ fun WindowContainerScope.HomePage() {
                         )
                     }.first { it }
                 }
-                var settledW = latestActualW
-                var settledH = latestActualH
+                var settledW = actualWindowW
+                var settledH = actualWindowH
                 if (!hasWindowResizeConverged(settledW, settledH, targetSize.widthDp, targetSize.heightDp)) {
                     android.util.Log.i(
                         "PureVideoWindow",
@@ -4096,8 +4111,8 @@ fun WindowContainerScope.HomePage() {
                             )
                         }.first { it }
                     }
-                    settledW = latestActualW
-                    settledH = latestActualH
+                    settledW = actualWindowW
+                    settledH = actualWindowH
                 }
                 android.util.Log.i(
                     "PureVideoWindow",

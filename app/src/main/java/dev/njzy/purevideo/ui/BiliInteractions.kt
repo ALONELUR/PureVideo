@@ -14,8 +14,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -410,21 +414,36 @@ fun BiliInteractionPill(
     spatialTriggerSeq: Int = 0,
     spatialCoinCount: Int = 1,
     spatialDelayMs: Long = 0L,
+    spatialPlaySound: Boolean = true,
+    useUnclippedAugment: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val group = remember { SpatialHoverEffectGroup.obtain() }
-    val activeAccent =
+    var centerInWindow by remember { mutableStateOf<Offset?>(null) }
+    val activeIconTint =
         when (spatialKind) {
             SpatialActionKind.FAVORITE_HEART,
             SpatialActionKind.LIKE_THUMB,
-            SpatialActionKind.TRIPLE_COMBO -> Color(0xFFFF6E9B)
+            SpatialActionKind.TRIPLE_COMBO -> Color(0xFFFF5C8A)
             SpatialActionKind.COIN_GOLD,
-            SpatialActionKind.STAR_COLLECT -> Color(0xFFFFCA45)
+            SpatialActionKind.STAR_COLLECT -> Color(0xFFFFC13B)
             null -> PVColors.accent
         }
     Box(
         Modifier.height(height)
+            .let { m ->
+                if (!useUnclippedAugment || spatialKind == null) m
+                else
+                    m.onGloballyPositioned { coords ->
+                        val pos = coords.positionInWindow()
+                        centerInWindow =
+                            Offset(
+                                pos.x + coords.size.width * 0.5f,
+                                pos.y + coords.size.height * 0.5f,
+                            )
+                    }
+            }
             .alpha(if (enabled) 1f else 0.56f)
             .spatialHoverEffectGroup(group)
             .let { base ->
@@ -438,13 +457,14 @@ fun BiliInteractionPill(
             },
         contentAlignment = Alignment.Center,
     ) {
+        // Restrained VisionOS neutral smoked glass capsule (no loud neon pill fill — only the icon carries jewel color)
         Box(
             Modifier.matchParentSize()
                 .clip(CircleShape)
-                .background(if (active) activeAccent.copy(alpha = 0.20f) else PVColors.pillDefault)
+                .background(if (active) Color.White.copy(alpha = 0.15f) else PVColors.pillDefault)
                 .border(
                     if (active) 0.85.dp else 0.6.dp,
-                    if (active) activeAccent.copy(alpha = 0.56f) else PVColors.borderHairline,
+                    if (active) Color.White.copy(alpha = 0.30f) else PVColors.borderHairline,
                     CircleShape,
                 )
         )
@@ -467,7 +487,7 @@ fun BiliInteractionPill(
             if (spatialKind != null) {
                 SpatialActionIcon(
                     icon = icon,
-                    color = if (active) activeAccent else Color.White.copy(alpha = 0.90f),
+                    color = if (active) activeIconTint else Color.White.copy(alpha = 0.90f),
                     size = 16.dp,
                     kind = spatialKind,
                     triggerSeq = spatialTriggerSeq,
@@ -476,7 +496,7 @@ fun BiliInteractionPill(
             } else {
                 Glyph(
                     icon,
-                    color = if (active) activeAccent else Color.White.copy(alpha = 0.90f),
+                    color = if (active) activeIconTint else Color.White.copy(alpha = 0.90f),
                     size = 16.dp,
                 )
             }
@@ -488,15 +508,18 @@ fun BiliInteractionPill(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         fontFeatureSettings = "tnum",
                     ),
-                color = if (active) activeAccent else PVColors.textPrimary,
+                color = if (active) Color.White else PVColors.textPrimary,
             )
         }
         if (spatialKind != null) {
             SpatialActionBurstLayer(
                 kind = spatialKind,
                 triggerSeq = spatialTriggerSeq,
+                heroIcon = icon,
                 coinCount = spatialCoinCount,
                 delayMs = spatialDelayMs,
+                playSound = spatialPlaySound,
+                anchorWindowCenterPx = if (useUnclippedAugment) centerInWindow else null,
             )
         }
     }
@@ -573,6 +596,7 @@ fun BiliDetailInteractionPills(
         enabled = !busy,
         spatialKind = SpatialActionKind.LIKE_THUMB,
         spatialTriggerSeq = likeSeq,
+        spatialPlaySound = !cascadeActive,
         onLongClick = {
             armUserAction()
             onTripleClick()
@@ -591,6 +615,7 @@ fun BiliDetailInteractionPills(
         spatialTriggerSeq = coinSeq,
         spatialCoinCount = lastCoinDelta,
         spatialDelayMs = if (cascadeActive) 75L else 0L,
+        spatialPlaySound = !cascadeActive,
         onClick = {
             armUserAction()
             onCoinClick()
@@ -604,6 +629,7 @@ fun BiliDetailInteractionPills(
         spatialKind = SpatialActionKind.STAR_COLLECT,
         spatialTriggerSeq = favSeq,
         spatialDelayMs = if (cascadeActive) 150L else 0L,
+        spatialPlaySound = !cascadeActive,
         onClick = {
             armUserAction()
             onFavClick()
@@ -616,6 +642,7 @@ fun BiliDetailInteractionPills(
         enabled = !busy,
         spatialKind = SpatialActionKind.TRIPLE_COMBO,
         spatialTriggerSeq = tripleSeq,
+        spatialPlaySound = true,
         onClick = {
             armUserAction()
             onTripleClick()
@@ -709,6 +736,7 @@ fun BiliPgcFollowButton(
     initialFollowed: Boolean,
 ) {
     val cleanSid = seasonId.removePrefix("ss:").trim()
+    val sfxCtx = LocalContext.current
     var followed by remember(cleanSid, initialFollowed) { mutableStateOf(initialFollowed) }
     var followBurstSeq by remember(cleanSid) { mutableIntStateOf(0) }
     var busy by remember(cleanSid) { mutableStateOf(false) }
@@ -742,7 +770,7 @@ fun BiliPgcFollowButton(
             val prev = followed
             val next = !prev
             followed = next
-            if (next) followBurstSeq++
+            if (next) followBurstSeq++ else SpatialSoundEngine.play(sfxCtx, SpatialSoundKind.UNDO_SOFT)
             busy = true
             l.scope.launch {
                 val res =
@@ -851,6 +879,7 @@ fun BiliWingInteractionBar(
             enabled = !a.biliInteractionBusy,
             spatialKind = SpatialActionKind.LIKE_THUMB,
             spatialTriggerSeq = likeSeq,
+            spatialPlaySound = !cascadeActive,
             modifier = Modifier.weight(1f),
             onLongClick = {
                 armUserAction()
@@ -870,6 +899,7 @@ fun BiliWingInteractionBar(
             spatialTriggerSeq = coinSeq,
             spatialCoinCount = lastCoinDelta,
             spatialDelayMs = if (cascadeActive) 75L else 0L,
+            spatialPlaySound = !cascadeActive,
             modifier = Modifier.weight(1f),
             onClick = {
                 armUserAction()
@@ -884,6 +914,7 @@ fun BiliWingInteractionBar(
             spatialKind = SpatialActionKind.STAR_COLLECT,
             spatialTriggerSeq = favSeq,
             spatialDelayMs = if (cascadeActive) 150L else 0L,
+            spatialPlaySound = !cascadeActive,
             modifier = Modifier.weight(1f),
             onClick = {
                 armUserAction()
@@ -897,6 +928,7 @@ fun BiliWingInteractionBar(
             enabled = !a.biliInteractionBusy,
             spatialKind = SpatialActionKind.TRIPLE_COMBO,
             spatialTriggerSeq = tripleSeq,
+            spatialPlaySound = true,
             modifier = Modifier.weight(1f),
             onClick = {
                 armUserAction()
@@ -916,19 +948,20 @@ private fun WingInteractionButton(
     spatialTriggerSeq: Int,
     spatialCoinCount: Int = 1,
     spatialDelayMs: Long = 0L,
+    spatialPlaySound: Boolean = true,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val group = remember { SpatialHoverEffectGroup.obtain() }
     val shape = RoundedCornerShape(12.dp)
-    val activeAccent =
+    val activeIconTint =
         when (spatialKind) {
             SpatialActionKind.FAVORITE_HEART,
             SpatialActionKind.LIKE_THUMB,
-            SpatialActionKind.TRIPLE_COMBO -> Color(0xFFFF6E9B)
+            SpatialActionKind.TRIPLE_COMBO -> Color(0xFFFF5C8A)
             SpatialActionKind.COIN_GOLD,
-            SpatialActionKind.STAR_COLLECT -> Color(0xFFFFCA45)
+            SpatialActionKind.STAR_COLLECT -> Color(0xFFFFC13B)
         }
     Box(
         modifier
@@ -945,12 +978,12 @@ private fun WingInteractionButton(
             Modifier.matchParentSize()
                 .clip(shape)
                 .background(
-                    if (active) activeAccent.copy(alpha = 0.20f)
+                    if (active) Color.White.copy(alpha = 0.14f)
                     else Color.White.copy(alpha = 0.065f)
                 )
                 .border(
-                    if (active) 0.9.dp else 0.6.dp,
-                    if (active) activeAccent.copy(alpha = 0.54f) else Color.White.copy(alpha = 0.13f),
+                    if (active) 0.85.dp else 0.6.dp,
+                    if (active) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.13f),
                     shape,
                 )
         )
@@ -971,7 +1004,7 @@ private fun WingInteractionButton(
         ) {
             SpatialActionIcon(
                 icon = icon,
-                color = if (active) activeAccent else Color.White.copy(alpha = 0.88f),
+                color = if (active) activeIconTint else Color.White.copy(alpha = 0.88f),
                 size = 14.dp,
                 kind = spatialKind,
                 triggerSeq = spatialTriggerSeq,
@@ -985,15 +1018,18 @@ private fun WingInteractionButton(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         fontFeatureSettings = "tnum",
                     ),
-                color = if (active) activeAccent else PVColors.textPrimary,
+                color = if (active) Color.White else PVColors.textPrimary,
             )
         }
         SpatialActionBurstLayer(
             kind = spatialKind,
             triggerSeq = spatialTriggerSeq,
+            heroIcon = icon,
             coinCount = spatialCoinCount,
             delayMs = spatialDelayMs,
             compact = true,
+            playSound = spatialPlaySound,
+            anchorWindowCenterPx = null,
         )
     }
 }
@@ -1017,7 +1053,7 @@ fun BiliReplyLikeButton(
         if (!prevLiked && liked) burstSeq++
         prevLiked = liked
     }
-    val likeTint = Color(0xFFFF6E9B)
+    val likeTint = Color(0xFFFF5C8A)
     Box(
         Modifier.heightIn(min = if (compact) 28.dp else 32.dp)
             .spatialHoverEffectGroup(group)
@@ -1028,12 +1064,12 @@ fun BiliReplyLikeButton(
             Modifier.matchParentSize()
                 .clip(shape)
                 .background(
-                    if (liked) likeTint.copy(alpha = 0.18f)
+                    if (liked) Color.White.copy(alpha = 0.13f)
                     else Color.White.copy(alpha = 0.04f)
                 )
                 .border(
                     if (liked) 0.75.dp else 0.5.dp,
-                    if (liked) likeTint.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.10f),
+                    if (liked) Color.White.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.10f),
                     shape,
                 )
         )
@@ -1069,14 +1105,16 @@ fun BiliReplyLikeButton(
                             fontWeight = if (liked) FontWeight.SemiBold else FontWeight.Normal,
                             fontFeatureSettings = "tnum",
                         ),
-                    color = if (liked) likeTint else PVColors.textTertiary,
+                    color = if (liked) Color.White else PVColors.textTertiary,
                 )
             }
         }
         SpatialActionBurstLayer(
             kind = SpatialActionKind.LIKE_THUMB,
             triggerSeq = burstSeq,
+            heroIcon = PVIcons.ThumbUpSmall,
             compact = true,
+            anchorWindowCenterPx = null,
         )
     }
 }

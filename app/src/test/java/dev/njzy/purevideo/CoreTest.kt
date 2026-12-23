@@ -8856,16 +8856,24 @@ class CoreTest {
         assertTrue(dev.njzy.purevideo.ui.computeSpatialIconScale(0.30f, 1.32f) >= 1.30f)
         assertEquals(1f, dev.njzy.purevideo.ui.computeSpatialIconScale(1f, 1.32f), 0.001f)
 
-        val midCoin = dev.njzy.purevideo.ui.computeSpatialCoinArc(0.5f, peakYDp = 44f, peakZDp = 42f)
-        assertTrue(midCoin.offsetYDp < -40f)
-        assertTrue(midCoin.zDp > 40f)
-        assertTrue(midCoin.rotationYDeg in 350f..450f)
+        val midCoin = dev.njzy.purevideo.ui.computeSpatialCoinArc(0.5f, peakYDp = 76f, peakZDp = 62f)
+        assertTrue(midCoin.offsetYDp < -70f)
+        assertTrue(midCoin.zDp > 60f)
+        assertTrue(midCoin.rotationYDeg in 500f..580f)
         assertEquals(1f, midCoin.alpha, 0.01f)
         assertEquals(0f, dev.njzy.purevideo.ui.computeSpatialCoinArc(1f).alpha, 0.001f)
 
-        val p0 = dev.njzy.purevideo.ui.computeSpatialParticlePose(0.5f, 0, 8, 60f)
-        val p4 = dev.njzy.purevideo.ui.computeSpatialParticlePose(0.5f, 4, 8, 60f)
-        assertTrue(p0.alpha > 0.8f && p4.alpha > 0.8f)
-        assertTrue(kotlin.math.abs(p0.offsetYPx - p4.offsetYPx) > 40f)
+        val p0 = dev.njzy.purevideo.ui.computeSpatialParticlePose(0.5f, 0, 14, 100f)
+        val p7 = dev.njzy.purevideo.ui.computeSpatialParticlePose(0.5f, 7, 14, 100f)
+        assertTrue(p0.alpha > 0.8f && p7.alpha > 0.8f)
+        assertTrue(kotlin.math.abs(p0.offsetYPx - p7.offsetYPx) > 80f)
+
+        for (sfx in dev.njzy.purevideo.ui.SpatialSoundKind.entries) {
+            val pcm = dev.njzy.purevideo.ui.generateSpatialSoundPcm(sfx)
+            assertTrue("$sfx PCM must be non-empty", pcm.size >= 4000)
+            val peak = pcm.maxOf { kotlin.math.abs(it.toInt()) }
+            assertTrue("$sfx peak must be audible ($peak)", peak > 2500)
+            assertTrue("$sfx peak must avoid digital clipping ($peak)", peak <= 31000)
+        }
     }
 }

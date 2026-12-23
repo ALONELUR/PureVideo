@@ -14,13 +14,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.pico.spatial.ui.foundation.geometry.DpOffset3D
+import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
 import com.pico.spatial.ui.foundation.layout.zOffset
+import com.pico.spatial.ui.foundation.window.Augment
+import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -68,7 +75,7 @@ fun computeSpatialZPopDp(progress: Float, peakDp: Float): Float {
 }
 
 /** Pure JVM spring scale curve with subtle tactile overshoot (`1.0 -> peakScale -> 0.96 -> 1.0`). */
-fun computeSpatialIconScale(progress: Float, peakScale: Float = 1.32f): Float {
+fun computeSpatialIconScale(progress: Float, peakScale: Float = 1.38f): Float {
     val t = progress.coerceIn(0f, 1f)
     if (t <= 0f || t >= 1f) return 1f
     val amp = (peakScale - 1f).coerceAtLeast(0.04f)
@@ -79,7 +86,7 @@ fun computeSpatialIconScale(progress: Float, peakScale: Float = 1.32f): Float {
         }
         t < 0.68f -> {
             val u = (t - 0.30f) / 0.38f
-            val v = cos(u * PI).toFloat() // 1 -> -1
+            val v = cos(u * PI).toFloat()
             1f + amp * (0.5f + 0.5f * v) - 0.045f * sin(u * PI).toFloat()
         }
         else -> {
@@ -89,27 +96,27 @@ fun computeSpatialIconScale(progress: Float, peakScale: Float = 1.32f): Float {
     }
 }
 
-/** Pure JVM 3D parabolic golden coin toss trajectory (`-Y` arc, `+Z` stereo pop, `540°` Y-spin). */
+/** Pure JVM 3D parabolic golden coin toss trajectory (`-Y` high arc, `+Z` stereo pop, `720°` Y-spin). */
 fun computeSpatialCoinArc(
     progress: Float,
-    peakYDp: Float = 44f,
-    peakZDp: Float = 42f,
+    peakYDp: Float = 76f,
+    peakZDp: Float = 62f,
 ): SpatialCoinPose {
     val t = progress.coerceIn(0f, 1f)
     if (t <= 0f || t >= 1f) return SpatialCoinPose(0f, 0f, 0f, 0f, 0f)
     val arc = sin(t * PI).toFloat()
     val offsetY = -peakYDp * arc
-    val z = peakZDp * (0.35f + 0.65f * arc)
-    val rotY = 540f * (1f - (1f - t) * (1f - t))
+    val z = peakZDp * (0.30f + 0.70f * arc)
+    val rotY = 720f * (1f - (1f - t) * (1f - t))
     val scale =
         when {
-            t < 0.16f -> 0.45f + 0.65f * (t / 0.16f)
-            t > 0.78f -> (1.10f * (1f - (t - 0.78f) / 0.22f)).coerceAtLeast(0f)
-            else -> 1.10f - 0.08f * ((t - 0.16f) / 0.62f)
+            t < 0.16f -> 0.42f + 0.78f * (t / 0.16f)
+            t > 0.78f -> (1.18f * (1f - (t - 0.78f) / 0.22f)).coerceAtLeast(0f)
+            else -> 1.20f - 0.08f * ((t - 0.16f) / 0.62f)
         }
     val alpha =
         when {
-            t < 0.10f -> t / 0.10f
+            t < 0.08f -> t / 0.08f
             t > 0.76f -> ((1f - t) / 0.24f).coerceIn(0f, 1f)
             else -> 1f
         }
@@ -134,25 +141,40 @@ fun computeSpatialParticlePose(
         return SpatialParticlePose(0f, 0f, 0f, 0f, 0f, false)
     }
     val eased = 1f - (1f - t) * (1f - t) * (1f - t)
-    val angleRad = (index.toDouble() / count.toDouble()) * 2.0 * PI - PI / 2.0 +
-        if (index % 2 == 0) 0.0 else 0.16
-    val distScale = if (index % 2 == 0) 1.0f else 0.76f
-    val dist = maxRadiusPx * distScale * (0.22f + 0.78f * eased)
-    val liftY = -maxRadiusPx * 0.12f * t
+    val angleRad =
+        (index.toDouble() / count.toDouble()) * 2.0 * PI - PI / 2.0 +
+            when (index % 3) {
+                0 -> 0.0
+                1 -> 0.14
+                else -> -0.11
+            }
+    val distScale =
+        when (index % 3) {
+            0 -> 1.04f
+            1 -> 0.80f
+            else -> 0.62f
+        }
+    val dist = maxRadiusPx * distScale * (0.18f + 0.82f * eased)
+    val liftY = -maxRadiusPx * 0.14f * sin(t * PI * 0.85).toFloat()
     val alpha =
         when {
-            t < 0.14f -> t / 0.14f
-            t > 0.56f -> ((1f - t) / 0.44f).coerceIn(0f, 1f)
+            t < 0.12f -> t / 0.12f
+            t > 0.58f -> ((1f - t) / 0.42f).coerceIn(0f, 1f)
             else -> 1f
         }
-    val baseRadius = if (index % 2 == 0) 3.4f else 2.3f
-    val radius = baseRadius * (1.15f - 0.55f * t)
+    val baseRadius =
+        when (index % 3) {
+            0 -> 5.2f
+            1 -> 3.8f
+            else -> 2.8f
+        }
+    val radius = baseRadius * (1.20f - 0.52f * t)
     return SpatialParticlePose(
         offsetXPx = (cos(angleRad) * dist).toFloat(),
         offsetYPx = (sin(angleRad) * dist).toFloat() + liftY,
-        radiusPx = radius.coerceAtLeast(0.5f),
+        radiusPx = radius.coerceAtLeast(0.6f),
         alpha = alpha,
-        rotationDeg = (index * 37f) + 95f * eased,
+        rotationDeg = (index * 33f) + 125f * eased,
         isStar = index % 2 == 0,
     )
 }
@@ -169,43 +191,43 @@ internal fun paletteForSpatialAction(kind: SpatialActionKind): SpatialActionPale
     when (kind) {
         SpatialActionKind.FAVORITE_HEART ->
             SpatialActionPalette(
-                primary = Color(0xFFFF6384),
-                secondary = Color(0xFFFFB27A),
-                glow = Color(0xFFFF7A96),
-                peakZDp = 28f,
-                durationMs = 540,
+                primary = Color(0xFFFF4D73),
+                secondary = Color(0xFFFFC18A),
+                glow = Color(0xFFFF6688),
+                peakZDp = 36f,
+                durationMs = 740,
             )
         SpatialActionKind.LIKE_THUMB ->
             SpatialActionPalette(
-                primary = Color(0xFFFF6E9B),
-                secondary = Color(0xFF72CEFF),
-                glow = Color(0xFFFF88AD),
-                peakZDp = 26f,
-                durationMs = 480,
+                primary = Color(0xFFFF5C8D),
+                secondary = Color(0xFF7AD6FF),
+                glow = Color(0xFFFF7AA2),
+                peakZDp = 34f,
+                durationMs = 660,
             )
         SpatialActionKind.COIN_GOLD ->
             SpatialActionPalette(
-                primary = Color(0xFFFFCA45),
-                secondary = Color(0xFFFFF0A8),
-                glow = Color(0xFFFFB72B),
-                peakZDp = 32f,
-                durationMs = 680,
+                primary = Color(0xFFFFCA3A),
+                secondary = Color(0xFFFFF3B8),
+                glow = Color(0xFFFFB21A),
+                peakZDp = 40f,
+                durationMs = 860,
             )
         SpatialActionKind.STAR_COLLECT ->
             SpatialActionPalette(
-                primary = Color(0xFFFFC847),
-                secondary = Color(0xFF8BE2FF),
-                glow = Color(0xFFFFDA75),
-                peakZDp = 30f,
-                durationMs = 580,
+                primary = Color(0xFFFFC83D),
+                secondary = Color(0xFF90E4FF),
+                glow = Color(0xFFFFDC73),
+                peakZDp = 38f,
+                durationMs = 760,
             )
         SpatialActionKind.TRIPLE_COMBO ->
             SpatialActionPalette(
-                primary = Color(0xFFFF6B9D),
-                secondary = Color(0xFFFFCE4E),
-                glow = Color(0xFFFFA566),
-                peakZDp = 36f,
-                durationMs = 740,
+                primary = Color(0xFFFF5E92),
+                secondary = Color(0xFFFFCE42),
+                glow = Color(0xFFFF9C5E),
+                peakZDp = 44f,
+                durationMs = 920,
             )
     }
 
@@ -241,27 +263,32 @@ fun SpatialActionIcon(
 
     val p = if (animating) anim.value else 0f
     val zDp = if (animating) computeSpatialZPopDp(p, palette.peakZDp) else 0f
-    val scale = if (animating) computeSpatialIconScale(p, peakScale = if (kind == SpatialActionKind.TRIPLE_COMBO) 1.40f else 1.32f) else 1f
+    val scale =
+        if (animating)
+            computeSpatialIconScale(
+                p,
+                peakScale = if (kind == SpatialActionKind.TRIPLE_COMBO) 1.52f else 1.42f,
+            )
+        else 1f
     val rotZ =
         when {
             !animating -> 0f
-            kind == SpatialActionKind.LIKE_THUMB -> (-18f * sin(p * PI * 1.5).toFloat() * (1f - p))
-            kind == SpatialActionKind.FAVORITE_HEART -> (-10f * sin(p * PI * 2.0).toFloat() * (1f - p))
+            kind == SpatialActionKind.LIKE_THUMB -> (-22f * sin(p * PI * 1.5).toFloat() * (1f - p))
+            kind == SpatialActionKind.FAVORITE_HEART -> (-12f * sin(p * PI * 2.0).toFloat() * (1f - p))
             kind == SpatialActionKind.STAR_COLLECT -> 360f * (1f - (1f - p) * (1f - p) * (1f - p))
             else -> 0f
         }
     val rotY =
         when {
             !animating -> 0f
-            kind == SpatialActionKind.COIN_GOLD -> 360f * (1f - (1f - p) * (1f - p))
+            kind == SpatialActionKind.COIN_GOLD -> 540f * (1f - (1f - p) * (1f - p))
             kind == SpatialActionKind.TRIPLE_COMBO -> 360f * (1f - (1f - p) * (1f - p) * (1f - p))
             else -> 0f
         }
 
-    // Reserve non-clipping 12dp inner halo only while zOffset is active; keep layout size strictly `size`.
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         Box(
-            Modifier.requiredSize(size + 22.dp)
+            Modifier.requiredSize(size + 28.dp)
                 .let { base ->
                     if (zDp > 0.25f) base.zOffset { zDp.dp.toPx() } else base
                 }
@@ -270,7 +297,7 @@ fun SpatialActionIcon(
                     scaleY = scale
                     rotationZ = rotZ
                     rotationY = rotY
-                    cameraDistance = 14f * density
+                    cameraDistance = 12f * density
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -280,25 +307,38 @@ fun SpatialActionIcon(
 }
 
 /**
- * Unclipped, non-interactive stereoscopic burst layer (`+18 dp` expanding optical ring + specular
- * sweep, `+34 dp` floating stardust/sparks, and optional `+42 dp` 3D Y-spinning golden coin toss).
- * Renders ZERO nodes when idle (`triggerSeq == 0` or animation completed).
+ * Theatrical, unclipped stereoscopic 3D spatial burst + procedural acoustic feedback.
+ *
+ * When `anchorWindowCenterPx != null` (buttons hosted inside the main `WindowContainer`, e.g.
+ * Emby top-right favorite button or Bilibili detail page), mounts a temporary **non-touchable**
+ * floating `Augment` (`MakeAugmentNonTouchable`) at the exact button coordinates in 3D space so
+ * the `280 × 240 dp` burst breaks completely past the window borders with ZERO clipping!
+ * When inside an existing `Augment` (e.g. player right wing), renders in-place (`useAugment = false`).
  */
 @Composable
 fun SpatialActionBurstLayer(
     kind: SpatialActionKind,
     triggerSeq: Int,
+    heroIcon: ImageVector? = null,
     coinCount: Int = 1,
     delayMs: Long = 0L,
     compact: Boolean = false,
+    playSound: Boolean = true,
+    anchorWindowCenterPx: Offset? = null,
 ) {
     if (triggerSeq <= 0) return
+    val ctx = LocalContext.current
+    val density = LocalDensity.current
     val palette = remember(kind) { paletteForSpatialAction(kind) }
     val anim = remember { Animatable(0f) }
     var active by remember { mutableStateOf(false) }
 
     LaunchedEffect(triggerSeq) {
+        if (triggerSeq <= 0) return@LaunchedEffect
         if (delayMs > 0L) delay(delayMs)
+        if (playSound) {
+            SpatialSoundEngine.playForAction(ctx, kind, coinCount)
+        }
         active = true
         anim.snapTo(0f)
         anim.animateTo(
@@ -310,168 +350,300 @@ fun SpatialActionBurstLayer(
 
     if (!active) return
     val p = anim.value
-    val canvasW = if (compact) 118.dp else 152.dp
-    val canvasH = if (compact) 98.dp else 132.dp
+    val canvasW = if (compact) 186.dp else 280.dp
+    val canvasH = if (compact) 156.dp else 240.dp
+
+    if (anchorWindowCenterPx != null && anchorWindowCenterPx.x > 0f && anchorWindowCenterPx.y > 0f) {
+        val cxDp = with(density) { anchorWindowCenterPx.x.toDp() }
+        val cyDp = with(density) { anchorWindowCenterPx.y.toDp() }
+        Augment(
+            anchor = NormalizedPoint3D(0f, 0f, 0f),
+            alignment = AugmentContentAlignment.Center,
+            offset = DpOffset3D(cxDp, cyDp, 44.dp),
+            cornerRadius = 0.dp,
+            enableMaterialBackground = false,
+        ) {
+            MakeAugmentNonTouchable("SpatialBurst")
+            SpatialBurstVisualStage(
+                kind = kind,
+                palette = palette,
+                progress = p,
+                canvasW = canvasW,
+                canvasH = canvasH,
+                heroIcon = heroIcon,
+                coinCount = coinCount,
+                compact = compact,
+                insideFloatingAugment = true,
+            )
+        }
+    } else {
+        SpatialBurstVisualStage(
+            kind = kind,
+            palette = palette,
+            progress = p,
+            canvasW = canvasW,
+            canvasH = canvasH,
+            heroIcon = heroIcon,
+            coinCount = coinCount,
+            compact = compact,
+            insideFloatingAugment = false,
+        )
+    }
+}
+
+@Composable
+private fun SpatialBurstVisualStage(
+    kind: SpatialActionKind,
+    palette: SpatialActionPalette,
+    progress: Float,
+    canvasW: Dp,
+    canvasH: Dp,
+    heroIcon: ImageVector?,
+    coinCount: Int,
+    compact: Boolean,
+    insideFloatingAugment: Boolean,
+) {
+    val p = progress
+    val zBaseOffset = if (insideFloatingAugment) 0f else 18f
     val particleCount =
         when (kind) {
-            SpatialActionKind.TRIPLE_COMBO -> 10
+            SpatialActionKind.TRIPLE_COMBO -> 22
             SpatialActionKind.FAVORITE_HEART,
-            SpatialActionKind.STAR_COLLECT -> 8
-            else -> 7
+            SpatialActionKind.STAR_COLLECT -> 16
+            else -> 14
         }
 
-    // Depth plane 1 (+18 dp): Expanding luminous optical halo ring & radial soft bloom
-    Box(
-        Modifier.requiredSize(canvasW, canvasH)
-            .zOffset { 18.dp.toPx() },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.requiredSize(canvasW, canvasH)) {
-            val c = Offset(size.width * 0.5f, size.height * 0.5f)
-            val maxR = size.minDimension * 0.44f
-            val ringEase = 1f - (1f - p) * (1f - p) * (1f - p)
-            val ringR = maxR * (0.24f + 0.76f * ringEase)
-            val ringAlpha = ((1f - p) * 0.85f).coerceIn(0f, 1f)
-            if (ringAlpha > 0.01f) {
-                drawCircle(
-                    brush =
-                        Brush.radialGradient(
-                            colors =
-                                listOf(
-                                    palette.glow.copy(alpha = ringAlpha * 0.34f),
-                                    palette.primary.copy(alpha = ringAlpha * 0.10f),
-                                    Color.Transparent,
-                                ),
-                            center = c,
-                            radius = ringR * 1.25f,
-                        ),
-                    radius = ringR * 1.25f,
-                    center = c,
-                )
-                drawCircle(
-                    color = palette.primary.copy(alpha = ringAlpha),
-                    radius = ringR,
-                    center = c,
-                    style = Stroke(width = (2.6.dp.toPx() * (1f - 0.65f * p)).coerceAtLeast(0.7f)),
-                )
-                if (kind == SpatialActionKind.TRIPLE_COMBO || kind == SpatialActionKind.STAR_COLLECT) {
-                    val outerR = maxR * (0.18f + 0.94f * ringEase)
+    Box(Modifier.requiredSize(canvasW, canvasH), contentAlignment = Alignment.Center) {
+        // Layer 1: Wide luminous shockwaves, volumetric glow & radial speed rays
+        Box(
+            Modifier.requiredSize(canvasW, canvasH)
+                .let { if (zBaseOffset > 0f) it.zOffset { zBaseOffset.dp.toPx() } else it },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.requiredSize(canvasW, canvasH)) {
+                val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                val maxR = size.minDimension * 0.45f
+                val ringEase = 1f - (1f - p) * (1f - p) * (1f - p)
+                val ringR = maxR * (0.16f + 0.84f * ringEase)
+                val ringAlpha = ((1f - p) * 0.92f).coerceIn(0f, 1f)
+                if (ringAlpha > 0.01f) {
+                    // Rich volumetric radial bloom
                     drawCircle(
-                        color = palette.secondary.copy(alpha = ringAlpha * 0.72f),
-                        radius = outerR,
+                        brush =
+                            Brush.radialGradient(
+                                colors =
+                                    listOf(
+                                        palette.glow.copy(alpha = ringAlpha * 0.46f),
+                                        palette.primary.copy(alpha = ringAlpha * 0.18f),
+                                        Color.Transparent,
+                                    ),
+                                center = c,
+                                radius = ringR * 1.32f,
+                            ),
+                        radius = ringR * 1.32f,
                         center = c,
-                        style = Stroke(width = (1.5.dp.toPx() * (1f - 0.5f * p)).coerceAtLeast(0.5f)),
                     )
-                }
-            }
-        }
-    }
-
-    // Depth plane 2 (+34 dp): Foreground stereoscopic star & ember sparks floating in front of button
-    Box(
-        Modifier.requiredSize(canvasW, canvasH)
-            .zOffset { 34.dp.toPx() },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.requiredSize(canvasW, canvasH)) {
-            val c = Offset(size.width * 0.5f, size.height * 0.5f)
-            val maxR = size.minDimension * 0.45f
-            for (idx in 0 until particleCount) {
-                val pose = computeSpatialParticlePose(p, idx, particleCount, maxR)
-                if (pose.alpha <= 0.02f) continue
-                val pos = Offset(c.x + pose.offsetXPx, c.y + pose.offsetYPx)
-                val col = if (idx % 2 == 0) palette.primary else palette.secondary
-                val radPx = pose.radiusPx * density
-                if (pose.isStar) {
-                    rotate(degrees = pose.rotationDeg, pivot = pos) {
-                        val path =
-                            Path().apply {
-                                val rOut = radPx * 1.35f
-                                val rIn = radPx * 0.38f
-                                for (k in 0 until 8) {
-                                    val r = if (k % 2 == 0) rOut else rIn
-                                    val a = k * (PI / 4.0)
-                                    val px = pos.x + (cos(a) * r).toFloat()
-                                    val py = pos.y + (sin(a) * r).toFloat()
-                                    if (k == 0) moveTo(px, py) else lineTo(px, py)
-                                }
-                                close()
-                            }
-                        drawPath(path, color = col.copy(alpha = pose.alpha))
-                    }
-                } else {
+                    // Primary expanding shockwave ring
                     drawCircle(
-                        color = col.copy(alpha = pose.alpha * 0.92f),
-                        radius = radPx,
-                        center = pos,
+                        color = palette.primary.copy(alpha = ringAlpha),
+                        radius = ringR,
+                        center = c,
+                        style = Stroke(width = (3.6.dp.toPx() * (1f - 0.65f * p)).coerceAtLeast(0.8f)),
                     )
+                    // Secondary delayed outer echo ring
+                    val p2 = ((p - 0.10f) / 0.90f).coerceIn(0f, 1f)
+                    if (p2 > 0f) {
+                        val r2 = maxR * (0.20f + 0.92f * (1f - (1f - p2) * (1f - p2)))
+                        val a2 = ((1f - p2) * 0.74f).coerceIn(0f, 1f)
+                        drawCircle(
+                            color = palette.secondary.copy(alpha = a2),
+                            radius = r2,
+                            center = c,
+                            style = Stroke(width = (2.1.dp.toPx() * (1f - 0.55f * p2)).coerceAtLeast(0.6f)),
+                        )
+                    }
+                    // Radial luminous speed rays for dramatic spatial punch
+                    val rayCount = if (kind == SpatialActionKind.TRIPLE_COMBO) 16 else 12
+                    val rayAlpha = ((1f - p * 1.25f) * 0.85f).coerceIn(0f, 1f)
+                    if (rayAlpha > 0.02f) {
+                        val innerRayR = maxR * (0.22f + 0.55f * ringEase)
+                        val outerRayR = maxR * (0.42f + 0.62f * ringEase)
+                        for (k in 0 until rayCount) {
+                            val ang = (k.toDouble() / rayCount) * 2.0 * PI
+                            val pStart = Offset(c.x + (cos(ang) * innerRayR).toFloat(), c.y + (sin(ang) * innerRayR).toFloat())
+                            val pEnd = Offset(c.x + (cos(ang) * outerRayR).toFloat(), c.y + (sin(ang) * outerRayR).toFloat())
+                            drawLine(
+                                color = (if (k % 2 == 0) palette.primary else palette.secondary).copy(alpha = rayAlpha),
+                                start = pStart,
+                                end = pEnd,
+                                strokeWidth = (2.2.dp.toPx() * (1f - 0.5f * p)).coerceAtLeast(0.8f),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    }
                 }
             }
         }
-    }
 
-    // Depth plane 3 (Dynamic +Z up to +42 dp): 3D Y-spinning golden coin toss for Coin / Triple Combo
-    if (kind == SpatialActionKind.COIN_GOLD || kind == SpatialActionKind.TRIPLE_COMBO) {
-        val coins = if (kind == SpatialActionKind.COIN_GOLD) coinCount.coerceIn(1, 2) else 2
-        for (cIdx in 0 until coins) {
-            val subStart = cIdx * 0.14f
-            val subP = ((p - subStart) / (1f - subStart)).coerceIn(0f, 1f)
-            if (subP <= 0.001f || subP >= 0.999f) continue
-            val coinPose =
-                computeSpatialCoinArc(
-                    progress = subP,
-                    peakYDp = if (compact) 34f else 46f,
-                    peakZDp = if (compact) 34f else 44f,
-                )
-            val spreadXDp =
-                if (coins == 1) 0f
-                else (if (cIdx == 0) -14f else 14f) * sin(subP * PI * 0.85).toFloat()
+        // Layer 2 (+20 dp further forward): Wide stereoscopic stars, diamonds & glowing bokeh orbs
+        Box(
+            Modifier.requiredSize(canvasW, canvasH)
+                .zOffset { (zBaseOffset + 20f).dp.toPx() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.requiredSize(canvasW, canvasH)) {
+                val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                val maxR = size.minDimension * 0.47f
+                for (idx in 0 until particleCount) {
+                    val pose = computeSpatialParticlePose(p, idx, particleCount, maxR)
+                    if (pose.alpha <= 0.02f) continue
+                    val pos = Offset(c.x + pose.offsetXPx, c.y + pose.offsetYPx)
+                    val col =
+                        when (idx % 3) {
+                            0 -> palette.primary
+                            1 -> palette.secondary
+                            else -> Color.White
+                        }
+                    val radPx = pose.radiusPx * density
+                    if (pose.isStar) {
+                        rotate(degrees = pose.rotationDeg, pivot = pos) {
+                            val path =
+                                Path().apply {
+                                    val rOut = radPx * 1.45f
+                                    val rIn = radPx * 0.36f
+                                    for (k in 0 until 8) {
+                                        val r = if (k % 2 == 0) rOut else rIn
+                                        val a = k * (PI / 4.0)
+                                        val px = pos.x + (cos(a) * r).toFloat()
+                                        val py = pos.y + (sin(a) * r).toFloat()
+                                        if (k == 0) moveTo(px, py) else lineTo(px, py)
+                                    }
+                                    close()
+                                }
+                            drawPath(path, color = col.copy(alpha = pose.alpha))
+                        }
+                    } else {
+                        drawCircle(
+                            color = col.copy(alpha = pose.alpha * 0.94f),
+                            radius = radPx,
+                            center = pos,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Layer 3 (+28..42 dp forward): Hero floating 3D symbol launching out of the glass toward the viewer!
+        if (heroIcon != null && kind != SpatialActionKind.COIN_GOLD) {
+            val heroEase = sin(p.coerceIn(0f, 1f) * PI).toFloat()
+            val heroLiftY = -(if (compact) 34f else 54f) * (1f - (1f - p) * (1f - p))
+            val heroZ = (if (compact) 24f else 32f) * heroEase
+            val heroScale =
+                when {
+                    p < 0.22f -> 0.55f + 1.05f * (p / 0.22f)
+                    else -> (1.60f - 0.55f * ((p - 0.22f) / 0.78f)).coerceAtLeast(0.8f)
+                }
+            val heroAlpha =
+                when {
+                    p < 0.10f -> p / 0.10f
+                    p > 0.62f -> ((1f - p) / 0.38f).coerceIn(0f, 1f)
+                    else -> 1f
+                }
+            val heroRotY =
+                when (kind) {
+                    SpatialActionKind.STAR_COLLECT,
+                    SpatialActionKind.TRIPLE_COMBO -> 360f * (1f - (1f - p) * (1f - p))
+                    else -> 0f
+                }
+            val heroRotZ =
+                when (kind) {
+                    SpatialActionKind.LIKE_THUMB -> -16f * sin(p * PI * 1.4).toFloat() * (1f - p)
+                    SpatialActionKind.FAVORITE_HEART -> 10f * sin(p * PI * 2.0).toFloat() * (1f - p)
+                    else -> 0f
+                }
+            val iconSize = if (compact) 28.dp else 38.dp
             Box(
-                Modifier.requiredSize(36.dp)
-                    .zOffset { coinPose.zDp.dp.toPx() }
+                Modifier.requiredSize(iconSize + 24.dp)
+                    .zOffset { (zBaseOffset + 22f + heroZ).dp.toPx() }
                     .graphicsLayer {
-                        translationX = spreadXDp.dp.toPx()
-                        translationY = coinPose.offsetYDp.dp.toPx()
-                        rotationY = coinPose.rotationYDeg
-                        scaleX = coinPose.scale
-                        scaleY = coinPose.scale
-                        alpha = coinPose.alpha
+                        translationY = heroLiftY.dp.toPx()
+                        scaleX = heroScale
+                        scaleY = heroScale
+                        rotationY = heroRotY
+                        rotationZ = heroRotZ
+                        alpha = heroAlpha
                         cameraDistance = 12f * density
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(Modifier.requiredSize(22.dp)) {
-                    val r = size.minDimension * 0.46f
-                    val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                    drawCircle(
-                        brush =
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFFFFF3B0), Color(0xFFFFC338), Color(0xFFD98A00)),
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, size.height),
-                            ),
-                        radius = r,
-                        center = center,
+                Glyph(heroIcon, null, palette.primary, iconSize)
+            }
+        }
+
+        // Layer 4: Large gleaming 3D 720° Y-spinning golden coin toss for Coin / Triple Combo
+        if (kind == SpatialActionKind.COIN_GOLD || kind == SpatialActionKind.TRIPLE_COMBO) {
+            val coins = if (kind == SpatialActionKind.COIN_GOLD) coinCount.coerceIn(1, 2) else 2
+            val coinDp = if (compact) 28.dp else 38.dp
+            for (cIdx in 0 until coins) {
+                val subStart = cIdx * 0.14f
+                val subP = ((p - subStart) / (1f - subStart)).coerceIn(0f, 1f)
+                if (subP <= 0.001f || subP >= 0.999f) continue
+                val coinPose =
+                    computeSpatialCoinArc(
+                        progress = subP,
+                        peakYDp = if (compact) 52f else 78f,
+                        peakZDp = if (compact) 36f else 48f,
                     )
-                    drawCircle(
-                        color = Color(0xFFFFFAE0).copy(alpha = 0.88f),
-                        radius = r,
-                        center = center,
-                        style = Stroke(width = 1.6.dp.toPx()),
-                    )
-                    // Inner Bilibili coin emblem ring & center bar
-                    drawCircle(
-                        color = Color(0xFF9E5A00).copy(alpha = 0.55f),
-                        radius = r * 0.62f,
-                        center = center,
-                        style = Stroke(width = 1.1.dp.toPx()),
-                    )
-                    drawLine(
-                        color = Color(0xFFFFF7D1),
-                        start = Offset(center.x, center.y - r * 0.34f),
-                        end = Offset(center.x, center.y + r * 0.34f),
-                        strokeWidth = 1.8.dp.toPx(),
-                    )
+                val spreadXDp =
+                    if (coins == 1) 0f
+                    else (if (cIdx == 0) -24f else 24f) * sin(subP * PI * 0.85).toFloat()
+                Box(
+                    Modifier.requiredSize(coinDp + 16.dp)
+                        .zOffset { (zBaseOffset + 18f + coinPose.zDp).dp.toPx() }
+                        .graphicsLayer {
+                            translationX = spreadXDp.dp.toPx()
+                            translationY = coinPose.offsetYDp.dp.toPx()
+                            rotationY = coinPose.rotationYDeg
+                            scaleX = coinPose.scale
+                            scaleY = coinPose.scale
+                            alpha = coinPose.alpha
+                            cameraDistance = 12f * density
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(Modifier.requiredSize(coinDp)) {
+                        val r = size.minDimension * 0.46f
+                        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                        drawCircle(
+                            brush =
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFFFFF8CC), Color(0xFFFFCA3A), Color(0xFFD68600)),
+                                    start = Offset(0f, 0f),
+                                    end = Offset(size.width, size.height),
+                                ),
+                            radius = r,
+                            center = center,
+                        )
+                        drawCircle(
+                            color = Color(0xFFFFFCE6).copy(alpha = 0.92f),
+                            radius = r,
+                            center = center,
+                            style = Stroke(width = 2.2.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = Color(0xFF9C5800).copy(alpha = 0.55f),
+                            radius = r * 0.64f,
+                            center = center,
+                            style = Stroke(width = 1.5.dp.toPx()),
+                        )
+                        drawLine(
+                            color = Color(0xFFFFFAD6),
+                            start = Offset(center.x, center.y - r * 0.36f),
+                            end = Offset(center.x, center.y + r * 0.36f),
+                            strokeWidth = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
                 }
             }
         }
