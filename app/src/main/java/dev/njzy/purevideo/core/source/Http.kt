@@ -10,7 +10,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.*
 
-class Failure(val label: String) : IOException()
+open class Failure(val label: String) : IOException()
 
 fun safe(s: String) = s.toHttpUrl().also { require(it.username.isEmpty() && it.password.isEmpty()) }
 
@@ -138,14 +138,14 @@ fun request(
 fun json(url: String, h: Map<String, String>, body: JSONObject? = null) =
     request(
             url,
-            h + mapOf("Content-Type" to "application/json"),
+            if (body == null) h else h + mapOf("Content-Type" to "application/json"),
             if (body == null) "GET" else "POST",
-            body.toString(),
+            body?.toString().orEmpty(),
         )
         .use { JSONObject(it.body!!.string()) }
 
 fun jsonArray(url: String, h: Map<String, String>) =
-    request(url, h + mapOf("Content-Type" to "application/json"), "GET").use {
+    request(url, h, "GET").use {
         val text = it.body!!.string().trim()
         if (text.startsWith("[")) JSONArray(text)
         else JSONObject(text).optJSONArray("Items") ?: JSONArray()

@@ -70,6 +70,10 @@ import dev.njzy.puremvc.MvcEngineStats
 import dev.njzy.puremvc.MvcStreamLayout
 import dev.njzy.purevideo.core.model.*
 import dev.njzy.purevideo.core.source.*
+import dev.njzy.purevideo.core.source.bili.biliColorHintForOption
+import dev.njzy.purevideo.core.source.bili.isAudioDecodePlaybackError
+import dev.njzy.purevideo.core.source.bili.isDecoderOrFormatPlaybackError
+import dev.njzy.purevideo.core.source.bili.selectNextDecodeFallback
 import dev.njzy.purevideo.player.*
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
@@ -208,6 +212,8 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     private var lastBiliReportMs = 0L
     private var replyJob: Job? = null
     private var metaJob: Job? = null
+    private val triedFallbackVideoUrls = mutableSetOf<String>()
+    private val triedFallbackAudioIds = mutableSetOf<Int>()
     var info by mutableStateOf("未确认")
     private val resolutionTracker =
         VideoResolutionTracker(
@@ -698,7 +704,9 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     fun selectPlayerSeason(seasonId: String) {
         if (seasonId.isBlank() || seasonId == activeSeasonId) return
         val seriesId = t.item.seriesId
-        if (!t.source.isMediaServer || seriesId.isBlank()) return
+        val canSwitchEmby = t.source.isMediaServer && seriesId.isNotBlank()
+        val canSwitchBiliPgc = t.source.kind == Kind.BILI && seasonId.startsWith("ss:")
+        if (!canSwitchEmby && !canSwitchBiliPgc) return
         activeSeasonId = seasonId
         seasonEpisodesLoading = true
         seasonFetchJob?.cancel()
@@ -706,10 +714,16 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
             l.scope.launch {
                 val eps =
                     withContext(Dispatchers.IO) {
-                        Emby(t.source).episodesForSeason(seriesId, seasonId)
+                        if (canSwitchEmby) Emby(t.source).episodesForSeason(seriesId, seasonId)
+                        else activeBili().fetchPgcSeasonEpisodes(seasonId)
                     }
                 if (activeSeasonId == seasonId) {
-                    if (eps.isNotEmpty()) seasonEpisodes = eps
+                    if (eps.isNotEmpty()) {
+                        seasonEpisodes = eps
+                        if (canSwitchBiliPgc) {
+                            biliSeasonEpisodes = eps
+                        }
+                    }
                     seasonEpisodesLoading = false
                 }
             }
@@ -771,12 +785,14 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                 exo?.currentPosition?.takeIf { it > 0L } ?: 0L,
             )
         cancelRetry()
+        triedFallbackVideoUrls.clear()
         l.vault.set("bili_pref_qn", "${option.qn}")
         time = resumeAt
         retryController.setSeekPosition(resumeAt)
         error = ""
         loading = true
-        t = t.withBiliStreams(option, t.activeAudioOption)
+        val updatedItem = t.item.copy(colorHint = biliColorHintForOption(option))
+        t = t.withBiliStreams(option, t.activeAudioOption, itemOverride = updatedItem)
         resetVideoStreamMetrics(option.width, option.height)
         speedMeter.reset()
         retry++
@@ -792,6 +808,7 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                 exo?.currentPosition?.takeIf { it > 0L } ?: 0L,
             )
         cancelRetry()
+        triedFallbackAudioIds.clear()
         l.vault.set("bili_pref_audio", "${option.id}")
         time = resumeAt
         retryController.setSeekPosition(resumeAt)
@@ -896,6 +913,18 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
 
     fun ensureBiliMetaLoaded() {
         if (t.source.kind != Kind.BILI || biliMetaLoaded || biliMetaLoading) return
+        // PGC episodes already carry full season episodeQueue in PlaybackTarget
+        if (
+            (t.item.itemType == "bili_pgc_ep" || t.item.id.startsWith("ep:")) &&
+                t.episodeQueue.isNotEmpty()
+        ) {
+            biliParts = emptyList()
+            biliSeasonTitle = "正片选集"
+            biliSeasonEpisodes = t.episodeQueue
+            biliRelated = emptyList()
+            biliMetaLoaded = true
+            return
+        }
         biliMetaLoading = true
         val item = t.item
         metaJob?.cancel()
@@ -933,7 +962,7 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
         if (t.source.kind != Kind.BILI) return
         reportBiliHistory(force = true)
         save()
-        l.play(entry, at = 0L)
+        l.play(entry, at = 0L, episodeQueue = t.episodeQueue)
     }
 
     fun reportBiliHistory(force: Boolean = false) {
@@ -941,10 +970,11 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
         val now = elapsedRealtime()
         if (!force && now - lastBiliReportMs < 30_000L) return
         lastBiliReportMs = now
-        val src = t.source
+        val biliInstance = activeBili()
         val item = t.item
-        val posSec = (if (ended) duration else time).coerceAtLeast(0L) / 1000L
-        reports.launch { runCatching { Bili(src).reportProgress(item, posSec) } }
+        val isEnded = ended
+        val posSec = (if (isEnded) duration else time).coerceAtLeast(0L) / 1000L
+        reports.launch { runCatching { biliInstance.reportProgress(item, posSec, finished = isEnded) } }
     }
 
     fun setPlayingState(play: Boolean) {
@@ -1538,6 +1568,42 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                 }
 
                 override fun onPlayerError(e: PlaybackException) {
+                    // Automatic codec / audio / quality degradation on decoder/format failure
+                    if (
+                        isDecoderOrFormatPlaybackError(e.errorCode) &&
+                            (t.source.kind == Kind.BILI || t.videoOptions.isNotEmpty())
+                    ) {
+                        val isAudioErr = isAudioDecodePlaybackError(e.errorCode)
+                        val fallback =
+                            selectNextDecodeFallback(
+                                current = t,
+                                triedVideoUrls = triedFallbackVideoUrls,
+                                triedAudioIds = triedFallbackAudioIds,
+                                isAudioError = isAudioErr,
+                            )
+                        if (fallback != null) {
+                            fallback.triedVideoUrl?.let { triedFallbackVideoUrls += it }
+                            fallback.triedAudioId?.let { triedFallbackAudioIds += it }
+                            val resumeAt =
+                                maxOf(
+                                    time,
+                                    player.currentPosition.takeIf { it > 0L } ?: 0L,
+                                )
+                            cancelRetry()
+                            time = resumeAt
+                            retryController.setSeekPosition(resumeAt)
+                            error = ""
+                            loading = true
+                            t = fallback.target
+                            fallback.target.activeVideoOption?.let { opt ->
+                                resetVideoStreamMetrics(opt.width, opt.height)
+                            }
+                            speedMeter.reset()
+                            flashShortcutHud(fallback.toastMessage)
+                            retry++
+                            return
+                        }
+                    }
                     val causeTag = e.cause?.javaClass?.simpleName?.takeIf { it.isNotBlank() }
                     val msg =
                         if (causeTag != null) "播放中断 · ${e.errorCodeName} · $causeTag"
@@ -1806,6 +1872,11 @@ fun Cinema(l: Library, t: PlaybackTarget) {
         }
     }
     SideEffect { a.shiftUs = (p.delay * 1000000).toLong() }
+    LaunchedEffect(a.t.key) {
+        if (a.t.isPreview && a.t.previewNotice.isNotBlank()) {
+            a.flashShortcutHud(a.t.previewNotice)
+        }
+    }
     LaunchedEffect(a.exo, p.playSpeed, a.isMvc3d) {
         if (!a.isMvc3d) {
             a.exo?.setPlaybackParameters(PlaybackParameters(sanitizePlaybackSpeed(p.playSpeed)))

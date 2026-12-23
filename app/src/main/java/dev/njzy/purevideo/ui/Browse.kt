@@ -1665,8 +1665,10 @@ fun Hero(
 
                     Spacer(Modifier.height(2.dp))
 
+                    val isSeriesLike =
+                        cur.itemType == "Series" || cur.itemType == "bili_pgc_season"
                     val seriesTargetEp =
-                        if (cur.itemType == "Series") {
+                        if (isSeriesLike) {
                             val eps = l.frame.page.sections.firstOrNull()?.entries.orEmpty()
                             val focusId = l.frame.page.focusEpisodeId
                             eps.firstOrNull { focusId.isNotBlank() && it.id == focusId }
@@ -1675,7 +1677,7 @@ fun Hero(
                         } else null
                     val primaryPlayLabel =
                         when {
-                            cur.itemType == "Series" -> {
+                            isSeriesLike -> {
                                 when {
                                     seriesTargetEp != null && seriesTargetEp.progress > 0 ->
                                         "继续观看 · ${seriesTargetEp.subtitle.ifBlank { seriesTargetEp.name }}  ${clock(seriesTargetEp.progress)}"
@@ -1705,7 +1707,7 @@ fun Hero(
                             Pill("查看详情", icons.Info) { l.open(cur, "detail") }
                         } else if (seriesTargetEp != null && seriesTargetEp.progress > 0) {
                             Pill("从头播放", icons.Refresh) { l.play(seriesTargetEp, 0) }
-                        } else if (cur.progress > 0 && cur.itemType != "Series" && cur.itemType != "BoxSet") {
+                        } else if (cur.progress > 0 && !isSeriesLike && cur.itemType != "BoxSet") {
                             Pill("从头播放", icons.Refresh) { l.play(cur, 0) }
                         }
                     }

@@ -10,6 +10,32 @@ import dev.njzy.puremvc.MvcTrackInfo
 import dev.njzy.purevideo.core.model.*
 import dev.njzy.purevideo.core.offline.*
 import dev.njzy.purevideo.core.source.*
+import dev.njzy.purevideo.core.source.bili.BiliCredentials
+import dev.njzy.purevideo.core.source.bili.BiliWbiKeyCache
+import dev.njzy.purevideo.core.source.bili.buildPgcDetailPage
+import dev.njzy.purevideo.core.source.bili.extractCookieValueRaw
+import dev.njzy.purevideo.core.source.bili.extractRedirectEpId
+import dev.njzy.purevideo.core.source.bili.generateBiliLsid
+import dev.njzy.purevideo.core.source.bili.generateBiliUuid
+import dev.njzy.purevideo.core.source.bili.generateCorrespondPath
+import dev.njzy.purevideo.core.source.bili.generateFallbackBuvid3
+import dev.njzy.purevideo.core.source.bili.mergeCookies
+import dev.njzy.purevideo.core.source.bili.mergeCookiesWithSetCookie
+import dev.njzy.purevideo.core.source.bili.parseBiliDirectRef
+import dev.njzy.purevideo.core.source.bili.parseBiliFeedCard
+import dev.njzy.purevideo.core.source.bili.parseCookieMap
+import dev.njzy.purevideo.core.source.bili.parsePgcSeasonDetail
+import dev.njzy.purevideo.core.source.bili.parseRefreshCsrfFromHtml
+import dev.njzy.purevideo.core.source.bili.rankCdnUrls
+import dev.njzy.purevideo.core.source.bili.scoreCdnUrl
+import dev.njzy.purevideo.core.source.bili.selectNextDecodeFallback
+import dev.njzy.purevideo.core.source.bili.signWbi
+import dev.njzy.purevideo.core.source.bili.translateBiliError
+import dev.njzy.purevideo.player.ChunkHttpStatusException
+import dev.njzy.purevideo.player.ChunkOpenResult
+import dev.njzy.purevideo.player.ChunkStreamUpstream
+import dev.njzy.purevideo.player.ResilientChunkedStreamEngine
+import dev.njzy.purevideo.player.isChunkFailoverEligible
 import dev.njzy.purevideo.player.AssDialogueConverter
 import dev.njzy.purevideo.player.AudioSyncAction
 import dev.njzy.purevideo.player.AuthReaderMvcBlockSource
@@ -6851,5 +6877,814 @@ class CoreTest {
         assertEquals(SliderDragDecision.UNDECIDED, tapArbiter.onMove(104f, 203f))
         assertTrue(tapArbiter.shouldCommitTapOnRelease(wasConsumed = false))
         assertFalse(tapArbiter.shouldCommitTapOnRelease(wasConsumed = true))
+    }
+
+    // ==================== Bilibili Phase 1 Upgrade Tests ====================
+
+    @Test
+    fun biliCdnSelectorRanksDomesticUposAboveOverseasAndDemotesAllPcdnIncludingLiteralIps() {
+        val ipv4Pcdn = "https://114.80.12.34:4483/upgcxcode/video.m4s"
+        val ipv6Pcdn = "https://[240e:3b1:1234::1]:4483/upgcxcode/video.m4s"
+        val mcdn = "https://xy123x.mcdn.bilivideo.cn:4483/v.m4s"
+        val szbdyd = "https://node.szbdyd.com/v.m4s"
+        val bcache = "https://pcdn-bcache.example.com/v.m4s"
+        val akamai = "https://upos-hz-mirrorakam.akamaized.net/v.m4s"
+        val aliOv = "https://upos-sz-mirroraliov.bilivideo.com/v.m4s"
+        val bilivideo = "https://cn-sh-ct-01-01.bilivideo.com/v.m4s"
+        val otherUpos = "https://upos-sz-mirrorbd.bilivideo.com/v.m4s"
+        val tier1Cos = "https://upos-sz-mirrorcos.bilivideo.com/v.m4s"
+
+        assertEquals(100, scoreCdnUrl(tier1Cos))
+        assertEquals(70, scoreCdnUrl(otherUpos))
+        assertEquals(40, scoreCdnUrl(bilivideo))
+        assertEquals(10, scoreCdnUrl(akamai))
+        assertEquals(10, scoreCdnUrl(aliOv))
+        assertEquals(-100, scoreCdnUrl(mcdn))
+        assertEquals(-100, scoreCdnUrl(szbdyd))
+        assertEquals(-100, scoreCdnUrl(bcache))
+        assertEquals(-100, scoreCdnUrl(ipv4Pcdn))
+        assertEquals(-100, scoreCdnUrl(ipv6Pcdn))
+
+        val ranked =
+            rankCdnUrls(
+                baseUrl = ipv4Pcdn,
+                backupUrls =
+                    listOf(akamai, mcdn, bilivideo, tier1Cos, otherUpos, ipv6Pcdn, tier1Cos),
+            )
+        // Deduplicated and ordered strictly from Tier 1 -> Tier 2 -> Tier 3 -> Tier 4 -> Tier 5 (never dropped!)
+        assertEquals(7, ranked.size)
+        assertEquals(tier1Cos, ranked[0])
+        assertEquals(otherUpos, ranked[1])
+        assertEquals(bilivideo, ranked[2])
+        assertEquals(akamai, ranked[3])
+        assertTrue(ranked.takeLast(3).containsAll(listOf(ipv4Pcdn, mcdn, ipv6Pcdn)))
+    }
+
+    @Test
+    fun resilientChunkedEngineHandlesHttp200ContentLengthWithoutPremature2MiBEof() {
+        val totalSize = 5_000
+        val payload = ByteArray(totalSize) { (it * 31 and 0xFF).toByte() }
+        val chunkSize = 1_500L
+        var openCalls = 0
+
+        val upstream =
+            object : ChunkStreamUpstream {
+                private var pos = 0
+                private var end = 0
+
+                override fun open(url: String, position: Long, length: Long): ChunkOpenResult {
+                    openCalls++
+                    pos = position.toInt()
+                    val avail = (totalSize - pos).coerceAtLeast(0)
+                    val chunkLen = minOf(length.toInt(), avail)
+                    end = pos + chunkLen
+                    // Simulate HTTP 200: ONLY Content-Length (remaining bytes), NO Content-Range header!
+                    return ChunkOpenResult(
+                        bytesReturned = chunkLen.toLong(),
+                        responseHeaders = mapOf("Content-Length" to listOf(avail.toString())),
+                    )
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (pos >= end) return C.RESULT_END_OF_INPUT
+                    val n = minOf(length, end - pos)
+                    System.arraycopy(payload, pos, buffer, offset, n)
+                    pos += n
+                    return n
+                }
+
+                override fun close() {}
+            }
+
+        val engine =
+            ResilientChunkedStreamEngine(
+                upstream = upstream,
+                candidateUrls = listOf("https://cdn-http200.example/v.mp4"),
+                chunkSizeBytes = chunkSize,
+            )
+        val reportedLen = engine.open("https://cdn-http200.example/v.mp4", 0L, C.LENGTH_UNSET.toLong())
+        assertEquals(totalSize.toLong(), reportedLen)
+
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(512)
+        while (true) {
+            val n = engine.read(buf, 0, buf.size)
+            if (n == C.RESULT_END_OF_INPUT) break
+            out.write(buf, 0, n)
+        }
+        engine.close()
+
+        assertArrayEquals(payload, out.toByteArray())
+        assertTrue("Expected multi-chunk reads without premature EOF", openCalls >= 4)
+    }
+
+    @Test
+    fun resilientChunkedEngineHotFailsOverOn403And503AndMidStreamIoAtExactOffset() {
+        val totalSize = 4_096
+        val payload = ByteArray(totalSize) { ((it xor 0x5A) and 0xFF).toByte() }
+        val chunkSize = 1_024L
+        val node0 = "https://bad-403.example/v.m4s"
+        val node1 = "https://flaky-mid.example/v.m4s"
+        val node2 = "https://healthy-upos.example/v.m4s"
+        val activeHolder = java.util.concurrent.atomic.AtomicInteger(0)
+        val openedUrls = mutableListOf<Pair<String, Long>>()
+
+        val upstream =
+            object : ChunkStreamUpstream {
+                private var activeNode = ""
+                private var pos = 0
+                private var end = 0
+                private var bytesReadThisChunk = 0
+
+                override fun open(url: String, position: Long, length: Long): ChunkOpenResult {
+                    openedUrls += url to position
+                    if (url == node0) throw ChunkHttpStatusException(403, "Forbidden")
+                    if (url == node1 && position >= 2_048L) {
+                        throw ChunkHttpStatusException(503, "Service Unavailable")
+                    }
+                    activeNode = url
+                    pos = position.toInt()
+                    val chunkLen = minOf(length.toInt(), (totalSize - pos).coerceAtLeast(0))
+                    end = pos + chunkLen
+                    bytesReadThisChunk = 0
+                    val rangeEnd = (end - 1).coerceAtLeast(pos)
+                    return ChunkOpenResult(
+                        bytesReturned = chunkLen.toLong(),
+                        responseHeaders =
+                            mapOf(
+                                "Content-Range" to listOf("bytes $pos-$rangeEnd/$totalSize"),
+                                "Content-Length" to listOf(chunkLen.toString()),
+                            ),
+                    )
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (pos >= end) return C.RESULT_END_OF_INPUT
+                    // Simulate mid-chunk socket timeout on node1 halfway through chunk 1 (position 1024..2047)
+                    if (activeNode == node1 && pos >= 1_536 && bytesReadThisChunk > 0) {
+                        throw java.net.SocketTimeoutException("Read timed out")
+                    }
+                    val n = minOf(length, end - pos, 256)
+                    System.arraycopy(payload, pos, buffer, offset, n)
+                    pos += n
+                    bytesReadThisChunk += n
+                    return n
+                }
+
+                override fun close() {}
+            }
+
+        val engine =
+            ResilientChunkedStreamEngine(
+                upstream = upstream,
+                candidateUrls = listOf(node0, node1, node2),
+                chunkSizeBytes = chunkSize,
+                activeIndexHolder = activeHolder,
+            )
+        assertEquals(totalSize.toLong(), engine.open(node0, 0L, C.LENGTH_UNSET.toLong()))
+
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(256)
+        while (true) {
+            val n = engine.read(buf, 0, buf.size)
+            if (n == C.RESULT_END_OF_INPUT) break
+            out.write(buf, 0, n)
+        }
+        engine.close()
+
+        // Byte-exact continuous payload across 403 -> node1 -> mid-chunk timeout -> node2
+        assertArrayEquals(payload, out.toByteArray())
+        // Active holder remembered healthy node2 (index 2)
+        assertEquals(2, activeHolder.get())
+        assertEquals(node2, engine.currentActiveUrl)
+        // Verify node2 resumed right at exact offset 1536 where node1 timed out
+        assertTrue(openedUrls.any { it.first == node2 && it.second == 1_536L })
+
+        // Subsequent open (seek) starts directly on sticky healthy node2 without hitting bad node0!
+        openedUrls.clear()
+        engine.open(node0, 2_048L, 512L)
+        assertEquals(node2, openedUrls.first().first)
+        assertEquals(2_048L, openedUrls.first().second)
+        engine.close()
+    }
+
+    @Test
+    fun biliPgcRedirectUrlExtractionAndDirectRefParsing() {
+        assertEquals(
+            "789012",
+            extractRedirectEpId("https://www.bilibili.com/bangumi/play/ep789012?from_spmid=123"),
+        )
+        assertNull(extractRedirectEpId("https://www.bilibili.com/video/BV1xx411c7mD"))
+        assertNull(extractRedirectEpId(""))
+
+        // Direct IDs & canonical URLs
+        assertEquals("BV1YmUKzLEyc", parseBiliDirectRef("BV1YmUKzLEyc")?.id)
+        val av = parseBiliDirectRef("av170001")
+        assertEquals("av170001", av?.id)
+        assertEquals("170001", av?.aid)
+
+        val ep = parseBiliDirectRef("https://www.bilibili.com/bangumi/play/ep812345?theme=movie")
+        assertEquals("ep:812345", ep?.id)
+        assertEquals("bili_pgc_ep", ep?.itemType)
+
+        val ss = parseBiliDirectRef("https://m.bilibili.com/bangumi/play/ss45678")
+        assertEquals("ss:45678", ss?.id)
+        assertEquals("45678", ss?.seriesId)
+        assertEquals("bili_pgc_season", ss?.itemType)
+
+        val avUrl = parseBiliDirectRef("分享给你 https://www.bilibili.com/video/av12345/?p=3")
+        assertEquals("av12345", avUrl?.id)
+        assertEquals("3", avUrl?.version)
+
+        assertNull(parseBiliDirectRef("https://evil.bilibili.com.invalid/bangumi/play/ep123"))
+    }
+
+    @Test
+    fun biliPgcSeasonDetailParsingMultiSeasonEpisodesBonusAndResumeProgress() {
+        val resultJson =
+            JSONObject(
+                """{
+                    "season_id": 42001,
+                    "type": 1,
+                    "title": "凡人修仙传",
+                    "cover": "http://i0.hdslb.com/pgc.jpg",
+                    "evaluate": "少年韩立修仙之路",
+                    "new_ep": {"desc": "更新至第102话"},
+                    "rating": {"score": 9.7},
+                    "areas": [{"name": "中国大陆"}],
+                    "styles": ["奇幻", "武侠"],
+                    "seasons": [
+                        {"season_id": 42001, "season_title": "第一季"},
+                        {"season_id": 42002, "season_title": "第二季"}
+                    ],
+                    "episodes": [
+                        {"id": 9001, "aid": 1001, "cid": 2001, "title": "1", "long_title": "初入江湖", "cover": "//i0.hdslb.com/ep1.jpg", "duration": 1440000, "badge": ""},
+                        {"id": 9002, "aid": 1002, "cid": 2002, "title": "2", "long_title": "七玄门试炼", "cover": "http://i0.hdslb.com/ep2.jpg", "duration": 1500, "badge": "会员"}
+                    ],
+                    "section": [
+                        {
+                            "title": "预告花絮",
+                            "episodes": [
+                                {"id": 9901, "aid": 1901, "cid": 2901, "title": "PV1", "long_title": "先导预告", "cover": "http://i0.hdslb.com/pv.jpg", "duration": 90000}
+                            ]
+                        }
+                    ],
+                    "user_status": {
+                        "follow": 1,
+                        "progress": {"last_ep_id": 9002, "last_time": 345}
+                    }
+                }"""
+            )
+
+        val detail = parsePgcSeasonDetail(resultJson)
+        assertEquals("42001", detail.seasonId)
+        assertEquals("9.7", detail.rating)
+        assertTrue(detail.followed)
+        assertEquals("ep:9002", detail.focusEpisodeId)
+        assertEquals(2, detail.seasons.size)
+        assertEquals(listOf("ss:42001", "ss:42002"), detail.seasons.map { it.id })
+        assertEquals(2, detail.episodes.size)
+        assertEquals("第1话 · 初入江湖", detail.episodes[0].name)
+        assertEquals(1_440_000L, detail.episodes[0].duration)
+        assertEquals(1_500_000L, detail.episodes[1].duration)
+        assertEquals(345_000L, detail.episodes[1].progress)
+        assertEquals("bili_pgc_ep", detail.episodes[1].itemType)
+        assertEquals(1, detail.bonusSections.size)
+        assertEquals("预告花絮", detail.bonusSections[0].name)
+
+        val page = buildPgcDetailPage(detail)
+        assertEquals("bili_pgc_season", page.hero?.itemType)
+        assertEquals("ss:42001", page.selectedSeasonId)
+        assertEquals("ep:9002", page.focusEpisodeId)
+        assertEquals(2, page.sections.size)
+    }
+
+    @Test
+    fun biliPgcV2PlayUrlParsingAndOpEdClipChaptersIntegration() {
+        val v2Response =
+            JSONObject(
+                """{
+                    "code": 0,
+                    "result": {
+                        "video_info": {
+                            "quality": 120,
+                            "is_preview": 1,
+                            "clip_info_list": [
+                                {"clipType": "CLIP_TYPE_OP", "start": 10, "end": 100},
+                                {"clipType": "CLIP_TYPE_ED", "start": 1260, "end": 1350}
+                            ],
+                            "dash": {
+                                "video": [
+                                    {"id": 120, "codecid": 12, "codecs": "hev1.1.6.L150", "width": 3840, "height": 2160, "bandwidth": 8000000, "baseUrl": "https://xy1.mcdn.bilivideo.cn/4k.m4s", "backupUrl": ["https://upos-sz-mirrorcos.bilivideo.com/4k.m4s"]}
+                                ],
+                                "audio": [
+                                    {"id": 30280, "codecs": "mp4a.40.2", "bandwidth": 192000, "baseUrl": "https://upos-sz-mirrorhw.bilivideo.com/a.m4s"}
+                                ]
+                            }
+                        }
+                    }
+                }"""
+            )
+
+        val sel = selectBiliStreams(v2Response)
+        assertEquals(120, sel.selectedQn)
+        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/4k.m4s", sel.videoUrl)
+        assertEquals(2, sel.videoUrls.size)
+        assertTrue(sel.isPreview)
+        assertTrue(sel.previewNotice.isNotBlank())
+        assertEquals(3, sel.chapters.size)
+        assertEquals("IntroStart", sel.chapters[0].markerType)
+        assertEquals(10_000L, sel.chapters[0].at)
+        assertEquals("IntroEnd", sel.chapters[1].markerType)
+        assertEquals(100_000L, sel.chapters[1].at)
+        assertEquals("CreditsStart", sel.chapters[2].markerType)
+        assertEquals(1_260_000L, sel.chapters[2].at)
+
+        // End-to-end verification with PureVideo's generic skip-intro/skip-credits detector
+        val opSkip = detectActiveSkipSegment(positionMs = 25_000L, durationMs = 1_400_000L, chapters = sel.chapters)
+        assertNotNull(opSkip)
+        assertEquals("跳过片头", opSkip?.label)
+        assertEquals(100_000L, opSkip?.targetMs)
+
+        val edSkip = detectActiveSkipSegment(positionMs = 1_280_000L, durationMs = 1_400_000L, chapters = sel.chapters)
+        assertNotNull(edSkip)
+        assertEquals("跳过片尾", edSkip?.label)
+    }
+
+    @Test
+    fun biliSilentVideoWithoutAudioTracksSucceedsAndMultiSegmentDurlPreserved() {
+        // 1. Silent video: dash.audio is empty array -> MUST succeed without throwing!
+        val silentJson =
+            JSONObject(
+                """{
+                    "quality": 80,
+                    "dash": {
+                        "video": [
+                            {"id": 80, "codecid": 12, "codecs": "hev1", "width": 1920, "height": 1080, "bandwidth": 3000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/silent.m4s"}
+                        ],
+                        "audio": []
+                    }
+                }"""
+            )
+        val silentSel = selectBiliStreams(silentJson, JSONObject())
+        assertEquals(80, silentSel.selectedQn)
+        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/silent.m4s", silentSel.videoUrl)
+        assertEquals("", silentSel.audioUrl)
+        assertTrue(silentSel.audioUrls.isEmpty())
+        assertEquals(0, silentSel.selectedAudioId)
+
+        // 2. Multi-segment durl (size = 3) -> MUST preserve all 3 segments instead of singleOrNull() dropping them
+        val multiDurl =
+            JSONObject(
+                """{
+                    "quality": 64,
+                    "durl": [
+                        {"url": "https://114.80.1.2/seg1.flv", "backup_url": ["https://upos-sz-mirrorcos.bilivideo.com/seg1.flv"]},
+                        {"url": "https://upos-sz-mirrorhw.bilivideo.com/seg2.flv"},
+                        {"url": "https://upos-sz-mirrorali.bilivideo.com/seg3.flv"}
+                    ]
+                }"""
+            )
+        val multiSel = selectBiliStreams(JSONObject(), multiDurl)
+        assertEquals(64, multiSel.selectedQn)
+        assertEquals(3, multiSel.videoSegments.size)
+        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/seg1.flv", multiSel.videoSegments[0].first())
+        assertEquals("https://upos-sz-mirrorhw.bilivideo.com/seg2.flv", multiSel.videoSegments[1].first())
+        assertEquals("https://upos-sz-mirrorali.bilivideo.com/seg3.flv", multiSel.videoSegments[2].first())
+    }
+
+    @Test
+    fun biliColorHintInjectedForHdr10AndDolbyVisionStreams() {
+        val dvJson =
+            JSONObject(
+                """{
+                    "dash": {
+                        "video": [
+                            {"id": 126, "codecid": 12, "codecs": "dvh1.05.06", "width": 3840, "height": 2160, "bandwidth": 12000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/dv.m4s"},
+                            {"id": 125, "codecid": 12, "codecs": "hev1.2.4.L153", "width": 3840, "height": 2160, "bandwidth": 10000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/hdr.m4s"},
+                            {"id": 120, "codecid": 12, "codecs": "hev1.1.6.L150", "width": 3840, "height": 2160, "bandwidth": 8000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/4k.m4s"}
+                        ],
+                        "audio": [{"id": 30280, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/a.m4s"}]
+                    }
+                }"""
+            )
+        val dvSel = selectBiliStreams(dvJson, preferredQn = 126)
+        assertEquals("Dolby Vision", dvSel.colorHint?.hdrFormatTag)
+        assertEquals(C.COLOR_SPACE_BT2020, dvSel.colorHint?.colorSpace)
+        assertEquals(C.COLOR_TRANSFER_ST2084, dvSel.colorHint?.colorTransfer)
+
+        val hdrSel = selectBiliStreams(dvJson, preferredQn = 125)
+        assertEquals("HDR10", hdrSel.colorHint?.hdrFormatTag)
+        assertEquals(C.COLOR_SPACE_BT2020, hdrSel.colorHint?.colorSpace)
+        assertEquals(C.COLOR_TRANSFER_ST2084, hdrSel.colorHint?.colorTransfer)
+
+        val sdrSel = selectBiliStreams(dvJson, preferredQn = 120)
+        assertNull(sdrSel.colorHint)
+    }
+
+    @Test
+    fun biliWbiSigningWithDmAntiBotParamsAndTtlCrossMidnightCache() {
+        val signedWithDm =
+            signWbi(
+                params = mapOf("bvid" to "BV1xx411c7mD", "cid" to 12345),
+                key = "ea1db124af3c7062474693fa704f4ff8",
+                timeSec = 1702204169L,
+                includeDmParams = true,
+            )
+        assertTrue("dm_img_list=" in signedWithDm)
+        assertTrue("dm_img_str=" in signedWithDm)
+        assertTrue("dm_cover_img_str=" in signedWithDm)
+        assertTrue("dm_img_inter=" in signedWithDm)
+        assertTrue("wts=1702204169" in signedWithDm)
+        assertEquals(32, signedWithDm.substringAfter("w_rid=").length)
+
+        // Cache TTL (6h) + Asia/Shanghai midnight rotation + explicit invalidate()
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        // 2026-12-23 23:30:00 +08:00
+        var nowMs =
+            java.time.ZonedDateTime.of(2026, 12, 23, 23, 30, 0, 0, zone).toInstant().toEpochMilli()
+        var fetchCount = 0
+        val cache = BiliWbiKeyCache(ttlMs = 6L * 3600L * 1000L, zoneId = zone, clockMs = { nowMs })
+
+        assertEquals("key-1", cache.getOrFetch { fetchCount++; "key-$fetchCount" })
+        // 15 minutes later (23:45 same day): still valid
+        nowMs += 15L * 60L * 1000L
+        assertEquals("key-1", cache.getOrFetch { fetchCount++; "key-$fetchCount" })
+        assertEquals(1, fetchCount)
+
+        // 20 minutes later (00:05 next calendar day in Asia/Shanghai): MUST invalidate even though < 6h!
+        nowMs += 20L * 60L * 1000L
+        assertFalse(cache.isValid(nowMs))
+        assertEquals("key-2", cache.getOrFetch { fetchCount++; "key-$fetchCount" })
+        assertEquals(2, fetchCount)
+
+        // 6 hours + 1 ms later on same day: MUST invalidate via TTL
+        nowMs += 6L * 3600L * 1000L + 1L
+        assertFalse(cache.isValid(nowMs))
+        assertEquals("key-3", cache.getOrFetch { fetchCount++; "key-$fetchCount" })
+        assertEquals(3, fetchCount)
+
+        // Explicit invalidate (e.g. -352 self-heal)
+        cache.invalidate()
+        assertEquals("key-4", cache.getOrFetch { fetchCount++; "key-$fetchCount" })
+        assertEquals(4, fetchCount)
+    }
+
+    @Test
+    fun biliAuthRsaOaepCorrespondPathAndRefreshCsrfHtmlExtraction() {
+        val ts = 1735000000123L
+        val path1 = generateCorrespondPath(ts)
+        val path2 = generateCorrespondPath(ts)
+        // Bilibili's RSA-1024 public key emits 128-byte ciphertext = 256 lowercase hex chars
+        assertEquals(256, path1.length)
+        assertTrue(path1.matches(Regex("^[0-9a-f]{256}$")))
+        // OAEP uses random salt per call so ciphertexts differ for same plaintext
+        assertNotEquals(path1, path2)
+
+        val html = """<html><body><div id="1-name">a1b2c3d4e5f60718293a4b5c</div></body></html>"""
+        assertEquals("a1b2c3d4e5f60718293a4b5c", parseRefreshCsrfFromHtml(html))
+        assertEquals("", parseRefreshCsrfFromHtml("<html><body>no token</body></html>"))
+    }
+
+    @Test
+    fun biliAuthCookieDeduplicationSetCookieMergeAndCredentialsRoundTrip() {
+        // Deduplicate keys, later value wins
+        val merged =
+            mergeCookies(
+                "buvid3=old_b3; SESSDATA=old_sess; b_nut=100",
+                "buvid3=new_b3; bili_jct=csrf_123; buvid4=b4_val",
+            )
+        val map = parseCookieMap(merged)
+        assertEquals("new_b3", map["buvid3"])
+        assertEquals("old_sess", map["SESSDATA"])
+        assertEquals("csrf_123", map["bili_jct"])
+        assertEquals("b4_val", map["buvid4"])
+        assertEquals(1, merged.split(';').count { it.trim().startsWith("buvid3=") })
+
+        // Set-Cookie merge ignores Path/HttpOnly/Expires attributes
+        val afterSetCookie =
+            mergeCookiesWithSetCookie(
+                existing = "SESSDATA=old; bili_jct=old_jct; DedeUserID=42",
+                setCookieHeaders =
+                    listOf(
+                        "SESSDATA=fresh_sess; Domain=.bilibili.com; Path=/; HttpOnly",
+                        "bili_jct=fresh_jct; Path=/; Max-Age=15552000",
+                    ),
+            )
+        assertEquals("fresh_sess", extractCookieValueRaw(afterSetCookie, "SESSDATA"))
+        assertEquals("fresh_jct", extractCookieValueRaw(afterSetCookie, "bili_jct"))
+        assertEquals("42", extractCookieValueRaw(afterSetCookie, "DedeUserID"))
+
+        // Structured BiliCredentials encode/decode + backward compat with legacy plain cookie string
+        val creds =
+            BiliCredentials(
+                cookie = afterSetCookie,
+                refreshToken = "ac_time_999",
+                buvid3 = "B3-XYZ",
+                buvid4 = "B4-ABC",
+                bNut = "1735000000",
+                bLsid = "AABBCCDD_19400000000",
+                lastCookieCheckMs = 1735000000000L,
+            )
+        val encoded = creds.encodeSecret()
+        assertTrue(encoded.startsWith("{"))
+        val decoded = BiliCredentials.decodeSecret(encoded)
+        assertEquals(creds, decoded)
+        assertEquals("fresh_jct", extractCookieValue(encoded, "bili_jct"))
+
+        val legacyDecoded = BiliCredentials.decodeSecret("SESSDATA=leg; bili_jct=leg_jct")
+        assertEquals("SESSDATA=leg; bili_jct=leg_jct", legacyDecoded.cookie)
+        assertEquals("", legacyDecoded.refreshToken)
+        assertEquals("leg_jct", extractCookieValue("SESSDATA=leg; bili_jct=leg_jct", "bili_jct"))
+    }
+
+    @Test
+    fun biliAuthFingerprintGeneratorsFormatValidLsidUuidAndBuvid() {
+        val lsid = generateBiliLsid(nowMs = 0x19400001234L, randomHex8 = "deadbeef")
+        assertEquals("DEADBEEF_19400001234", lsid)
+
+        val randomLsid = generateBiliLsid()
+        assertTrue(randomLsid.matches(Regex("^[0-9A-F]{8}_[0-9A-F]+$")))
+
+        val uuid = generateBiliUuid(nowMs = 12345L)
+        assertTrue(uuid.endsWith("12345infoc"))
+        assertTrue(generateFallbackBuvid3().endsWith("infoc"))
+    }
+
+    @Test
+    fun biliErrorTranslatorMapsAllCriticalBusinessErrorCodes() {
+        assertTrue("大会员" in translateBiliError(-10403, "大会员专享", isLoggedIn = true))
+        assertTrue("地区" in translateBiliError(-10403, "非常抱歉，根据版权方要求您所在的地区无法观看"))
+        assertTrue("付费" in translateBiliError(-10403, "付费影片需购买单片"))
+        assertTrue("失效" in translateBiliError(-404, "啥都木有"))
+        assertTrue("失效" in translateBiliError(62002, "稿件不可见"))
+        assertTrue("失效" in translateBiliError(62004, "稿件审核中"))
+        assertTrue("充电" in translateBiliError(-403, "", isUpowerExclusive = true))
+        assertTrue("登录已失效" in translateBiliError(-101, "账号未登录"))
+        assertTrue("频率校验" in translateBiliError(-352, "风控校验失败"))
+        assertTrue("频率校验" in translateBiliError(-412, "请求被拦截"))
+        assertTrue("播放模式" in translateBiliError(87007, "unsupported"))
+    }
+
+    @Test
+    fun biliVideoOptionPreservesSameQnFallbackVariantsAndDecodeFallbackStateMachine() {
+        val dashJson =
+            JSONObject(
+                """{
+                    "dash": {
+                        "video": [
+                            {"id": 120, "codecid": 13, "codecs": "av01.0.12M.10", "width": 3840, "height": 2160, "bandwidth": 9000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/4k_av1.m4s"},
+                            {"id": 120, "codecid": 12, "codecs": "hev1.1.6.L150", "width": 3840, "height": 2160, "bandwidth": 8500000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/4k_hevc.m4s"},
+                            {"id": 120, "codecid": 7,  "codecs": "avc1.640033",   "width": 3840, "height": 2160, "bandwidth": 8000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/4k_avc.m4s"},
+                            {"id": 80,  "codecid": 7,  "codecs": "avc1.640028",   "width": 1920, "height": 1080, "bandwidth": 3000000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/1080_avc.m4s"}
+                        ],
+                        "audio": [
+                            {"id": 30280, "codecs": "mp4a.40.2", "bandwidth": 192000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/aac.m4s"}
+                        ],
+                        "flac": {
+                            "audio": {"id": 30251, "codecs": "fLaC", "bandwidth": 2500000, "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/flac.m4s"}
+                        }
+                    }
+                }"""
+            )
+
+        val sel = selectBiliStreams(dashJson)
+        val opt4k = sel.videoOptions.first { it.qn == 120 }
+        assertEquals("HEVC", opt4k.codecLabel)
+        assertEquals(listOf("AVC", "AV1"), opt4k.fallbackVariants.map { it.codecLabel })
+
+        val src = SourceInstance(Kind.BILI, "B 站", id = "public")
+        var target =
+            PlaybackTarget(
+                source = src,
+                item = Entry("BV1test12345", "Test"),
+                url = sel.videoUrl,
+                audio = sel.audioUrl,
+                videoOptions = sel.videoOptions,
+                audioOptions = sel.audioOptions,
+                selectedVideoQn = sel.selectedQn,
+                selectedAudioId = sel.selectedAudioId,
+                videoUrls = sel.videoUrls,
+                audioUrls = sel.audioUrls,
+                chunkedRange = true,
+            )
+        val triedVideos = mutableSetOf<String>()
+        val triedAudios = mutableSetOf<Int>()
+
+        // 1. Audio track init error on FLAC -> immediately downgrades audio to AAC 30280 without dropping 4K video
+        val stepAudio = selectNextDecodeFallback(target, triedVideos, triedAudios, isAudioError = true)
+        assertNotNull(stepAudio)
+        assertEquals(30280, stepAudio!!.target.selectedAudioId)
+        assertEquals(120, stepAudio.target.selectedVideoQn)
+        stepAudio.triedAudioId?.let { triedAudios += it }
+        target = stepAudio.target
+
+        // 2. Video decode error on 4K HEVC -> switches to same-qn 4K AVC
+        val stepAvc = selectNextDecodeFallback(target, triedVideos, triedAudios, isAudioError = false)
+        assertNotNull(stepAvc)
+        assertEquals(120, stepAvc!!.target.selectedVideoQn)
+        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/4k_avc.m4s", stepAvc.target.url)
+        stepAvc.triedVideoUrl?.let { triedVideos += it }
+        target = stepAvc.target
+
+        // 3. Video decode error on 4K AVC -> tries same-qn 4K AV1
+        val stepAv1 = selectNextDecodeFallback(target, triedVideos, triedAudios, isAudioError = false)
+        assertNotNull(stepAv1)
+        assertEquals(120, stepAv1!!.target.selectedVideoQn)
+        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/4k_av1.m4s", stepAv1.target.url)
+        stepAv1.triedVideoUrl?.let { triedVideos += it }
+        target = stepAv1.target
+
+        // 4. All 4K variants exhausted -> steps down quality to 1080P (80)
+        val step1080 = selectNextDecodeFallback(target, triedVideos, triedAudios, isAudioError = false)
+        assertNotNull(step1080)
+        assertEquals(80, step1080!!.target.selectedVideoQn)
+        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/1080_avc.m4s", step1080.target.url)
+        step1080.triedVideoUrl?.let { triedVideos += it }
+        target = step1080.target
+
+        // 5. All options exhausted -> returns null
+        assertNull(selectNextDecodeFallback(target, triedVideos, triedAudios, isAudioError = false))
+    }
+
+    @Test
+    fun biliDanmakuProtobufParserToleratesEmptyJsonHtmlAndCorruptPayloads() {
+        assertTrue(danmaku(ByteArray(0)).isEmpty())
+        assertTrue(danmaku("""{"code":-352,"message":"风控"}""".toByteArray()).isEmpty())
+        assertTrue(danmaku("<html><body>412 Precondition Failed</body></html>".toByteArray()).isEmpty())
+        // Invalid protobuf wire type 7 & truncated length-delimited field
+        assertTrue(danmaku(byteArrayOf(0x0F, 0x01, 0x02)).isEmpty())
+        assertTrue(danmaku(byteArrayOf(0x0A, 0x7F, 0x01)).isEmpty())
+        // Valid protobuf still parses cleanly
+        val valid = danmaku(byteArrayOf(10, 9, 16, 123, 24, 1, 32, 25, 58, 1, 65))
+        assertEquals(1, valid.size)
+        assertEquals("A", valid[0].text)
+    }
+
+    @Test
+    fun biliFeedsAdmitPgcEntriesAcrossRecommendDynamicHistoryAndFavorites() {
+        // 1. Recommend card with goto="ogv"
+        val recPgc =
+            parseBiliFeedCard(
+                JSONObject(
+                    """{
+                        "goto": "ogv",
+                        "title": "葬送的芙莉莲",
+                        "pic": "http://i0.hdslb.com/frieren.jpg",
+                        "uri": "https://www.bilibili.com/bangumi/play/ep777888",
+                        "ogv_info": {"season_id": 45678},
+                        "rcmd_reason": {"content": "热播番剧"}
+                    }"""
+                )
+            )
+        assertNotNull(recPgc)
+        assertEquals("ep:777888", recPgc?.id)
+        assertEquals("45678", recPgc?.seriesId)
+        assertEquals("bili_pgc_ep", recPgc?.itemType)
+
+        // 2. Dynamic feed with major.pgc
+        val (dynItems, _) =
+            parseBiliDynamicFeed(
+                JSONObject(
+                    """{
+                        "has_more": false,
+                        "items": [{
+                            "modules": {
+                                "module_author": {"name": "哔哩哔哩番剧", "pub_time": "1小时前"},
+                                "module_dynamic": {
+                                    "major": {
+                                        "pgc": {
+                                            "epid": 555666,
+                                            "season_id": 44455,
+                                            "title": "第12话 最终章",
+                                            "cover": "http://i0.hdslb.com/d_pgc.jpg",
+                                            "badge": {"text": "番剧"},
+                                            "stat": {"play": "120万"}
+                                        }
+                                    }
+                                }
+                            }
+                        }]
+                    }"""
+                )
+            )
+        assertEquals(1, dynItems.size)
+        assertEquals("ep:555666", dynItems[0].id)
+        assertEquals("bili_pgc_ep", dynItems[0].itemType)
+
+        // 3. History feed with business="pgc"
+        val (histItems, _) =
+            parseBiliHistoryFeed(
+                JSONObject(
+                    """{
+                        "cursor": {"max": 100, "view_at": 1790000000, "business": "pgc"},
+                        "list": [{
+                            "title": "沙丘2",
+                            "show_title": "正片",
+                            "cover": "http://i0.hdslb.com/dune.jpg",
+                            "badge": "电影",
+                            "progress": 612,
+                            "duration": 9960,
+                            "history": {"business": "pgc", "oid": 88899, "epid": 999111, "cid": 777666}
+                        }]
+                    }"""
+                )
+            )
+        assertEquals(1, histItems.size)
+        assertEquals("ep:999111", histItems[0].id)
+        assertEquals("88899", histItems[0].seriesId)
+        assertEquals("777666", histItems[0].version)
+        assertEquals(612_000L, histItems[0].progress)
+        assertEquals("bili_pgc_ep", histItems[0].itemType)
+
+        // 4. Favorites with OGV entry (type=24)
+        val (favItems, _) =
+            parseBiliFavResources(
+                JSONObject(
+                    """{
+                        "has_more": false,
+                        "medias": [{
+                            "id": 123456,
+                            "type": 24,
+                            "attr": 0,
+                            "bvid": "",
+                            "title": "流浪地球2",
+                            "cover": "http://i0.hdslb.com/wandering.jpg",
+                            "duration": 10380,
+                            "link": "https://www.bilibili.com/bangumi/play/ss44123",
+                            "ogv": {"season_id": 44123, "type_name": "电影"}
+                        }]
+                    }"""
+                )
+            )
+        assertEquals(1, favItems.size)
+        assertEquals("ss:44123", favItems[0].id)
+        assertEquals("bili_pgc_season", favItems[0].itemType)
+    }
+
+    @Test
+    fun httpGetJsonDoesNotAttachContentTypeApplicationJsonHeader() {
+        val capturedHeaders = java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>()
+        val server = ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!server.isClosed) runCatching {
+                server.accept().use { sock ->
+                    val reader = sock.getInputStream().bufferedReader()
+                    reader.readLine() // request line
+                    val hdrs = mutableMapOf<String, String>()
+                    var contentLen = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            val k = line.substring(0, colon).trim().lowercase()
+                            val v = line.substring(colon + 1).trim()
+                            hdrs[k] = v
+                            if (k == "content-length") contentLen = v.toIntOrNull() ?: 0
+                        }
+                    }
+                    if (contentLen > 0) {
+                        val bodyBuf = CharArray(contentLen)
+                        reader.read(bodyBuf, 0, contentLen)
+                    }
+                    capturedHeaders += hdrs
+                    val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"ok\":123}"
+                    sock.getOutputStream().write(resp.toByteArray())
+                }
+            }
+        }
+        try {
+            val baseUrl = "http://127.0.0.1:${server.localPort}/test"
+            val getRes = json(baseUrl, mapOf("User-Agent" to "PureVideoTest"))
+            assertEquals(123, getRes.getInt("ok"))
+            val postRes = json(baseUrl, mapOf("User-Agent" to "PureVideoTest"), JSONObject().put("a", 1))
+            assertEquals(123, postRes.getInt("ok"))
+
+            assertEquals(2, capturedHeaders.size)
+            assertFalse(
+                "GET request MUST NOT carry Content-Type: application/json",
+                capturedHeaders[0].containsKey("content-type"),
+            )
+            assertTrue(
+                "POST JSON request MUST carry Content-Type: application/json",
+                capturedHeaders[1]["content-type"].orEmpty().startsWith("application/json"),
+            )
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun chunkFailoverEligibilityClassifiesTransientCdnErrorsVsNonRetriable() {
+        assertTrue(isChunkFailoverEligible(ChunkHttpStatusException(403)))
+        assertTrue(isChunkFailoverEligible(ChunkHttpStatusException(410)))
+        assertTrue(isChunkFailoverEligible(ChunkHttpStatusException(503)))
+        assertTrue(isChunkFailoverEligible(ChunkHttpStatusException(567)))
+        assertTrue(isChunkFailoverEligible(java.net.SocketTimeoutException("timeout")))
+        assertTrue(isChunkFailoverEligible(java.io.EOFException("early eof")))
+        assertTrue(isChunkFailoverEligible(java.io.IOException("wrapped", java.net.ConnectException("refused"))))
+        assertFalse(isChunkFailoverEligible(ChunkHttpStatusException(400)))
+        assertFalse(isChunkFailoverEligible(IllegalArgumentException("bad arg")))
     }
 }

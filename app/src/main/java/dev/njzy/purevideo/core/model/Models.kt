@@ -151,6 +151,20 @@ data class Page(
     val heroes: List<Entry> = emptyList(),
 )
 
+data class BiliCodecVariant(
+    val codecs: String,
+    val codecLabel: String,
+    val codecId: Int,
+    val bandwidth: Long,
+    val urls: List<String>,
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: String = "",
+) {
+    val url: String
+        get() = urls.firstOrNull().orEmpty()
+}
+
 data class BiliVideoOption(
     val qn: Int,
     val label: String,
@@ -162,6 +176,8 @@ data class BiliVideoOption(
     val codecLabel: String,
     val bandwidth: Long,
     val url: String,
+    val urls: List<String> = listOf(url).filter { it.isNotBlank() },
+    val fallbackVariants: List<BiliCodecVariant> = emptyList(),
 )
 
 data class BiliAudioOption(
@@ -171,6 +187,7 @@ data class BiliAudioOption(
     val codecs: String,
     val bandwidth: Long,
     val url: String,
+    val urls: List<String> = listOf(url).filter { it.isNotBlank() },
 )
 
 data class BiliReply(
@@ -260,6 +277,12 @@ class PlaybackTarget(
     val prewarmToken: String = "",
     val seriesSeasons: List<NavigationNode> = emptyList(),
     val selectedSeasonId: String = "",
+    val videoUrls: List<String> = emptyList(),
+    val audioUrls: List<String> = emptyList(),
+    val videoSegments: List<List<String>> = emptyList(),
+    val chunkedRange: Boolean = false,
+    val isPreview: Boolean = false,
+    val previewNotice: String = "",
 ) {
     val key
         get() =
@@ -285,10 +308,14 @@ class PlaybackTarget(
             return if (idx in 0 until episodeQueue.lastIndex) episodeQueue[idx + 1] else null
         }
 
-    fun withBiliStreams(video: BiliVideoOption?, audioOpt: BiliAudioOption?): PlaybackTarget =
+    fun withBiliStreams(
+        video: BiliVideoOption?,
+        audioOpt: BiliAudioOption?,
+        itemOverride: Entry = item,
+    ): PlaybackTarget =
         PlaybackTarget(
             source = source,
-            item = item,
+            item = itemOverride,
             url = video?.url ?: url,
             headers = headers,
             audio = audioOpt?.url ?: audio,
@@ -302,6 +329,18 @@ class PlaybackTarget(
             episodeQueue = episodeQueue,
             seriesSeasons = seriesSeasons,
             selectedSeasonId = selectedSeasonId,
+            videoUrls =
+                video?.urls?.takeIf { it.isNotEmpty() }
+                    ?: video?.url?.takeIf { it.isNotBlank() }?.let(::listOf)
+                    ?: videoUrls,
+            audioUrls =
+                audioOpt?.urls?.takeIf { it.isNotEmpty() }
+                    ?: audioOpt?.url?.takeIf { it.isNotBlank() }?.let(::listOf)
+                    ?: audioUrls,
+            videoSegments = if (video != null) emptyList() else videoSegments,
+            chunkedRange = chunkedRange,
+            isPreview = isPreview,
+            previewNotice = previewNotice,
         )
 }
 

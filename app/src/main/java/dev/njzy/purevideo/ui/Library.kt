@@ -106,7 +106,10 @@ class Frame(val node: NavigationNode, val detail: Entry? = null) {
     val horizontal = mutableMapOf<Int, LazyListState>()
 }
 
-class Shelf(val source: SourceInstance) {
+class Shelf(
+    val source: SourceInstance,
+    onCredentialsUpdated: ((String) -> Unit)? = null,
+) {
     val frames =
         mutableStateListOf(
             Frame(
@@ -123,7 +126,7 @@ class Shelf(val source: SourceInstance) {
         )
     var nodes by mutableStateOf(listOf<NavigationNode>())
     var sort by mutableIntStateOf(0)
-    val bili by lazy { Bili(source) }
+    val bili by lazy { Bili(source, onCredentialsUpdated) }
 }
 
 class Library(val ctx: Context, val scope: CoroutineScope) {
@@ -135,8 +138,14 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         mutableStateListOf(guest, offlineSource).apply {
             addAll(vault.sources().filterNot { it.kind == Kind.OFFLINE })
         }
+    private fun createShelf(src: SourceInstance): Shelf =
+        Shelf(
+            source = src,
+            onCredentialsUpdated = { newSecret -> updateSourceSecret(src.id, newSecret) },
+        )
+
     private val shelves = mutableMapOf<String, Shelf>()
-    var shelf by mutableStateOf(Shelf(sources.find { it.id == vault.get("last") } ?: guest))
+    var shelf by mutableStateOf(createShelf(sources.find { it.id == vault.get("last") } ?: guest))
     var focusedOfflineTaskId by mutableStateOf("")
     var seasonDownloadSheetOpen by mutableStateOf(false)
     var requestNotificationPermission: (() -> Unit)? = null
@@ -486,12 +495,75 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
     fun choose(source: SourceInstance) {
         cancel()
         shelves[s.id] = shelf
-        shelf = shelves.getOrPut(source.id) { Shelf(source) }
+        shelf = shelves.getOrPut(source.id) { createShelf(source) }
         vault.set("last", s.id)
         if (source.kind != Kind.OFFLINE && frame.page.sections.isEmpty()) load()
     }
 
+    /**
+     * Protocol-agnostic credential persistence callback (invoked by background token/cookie auto-refresh):
+     * Atomically writes updated credentials back to Vault without creating duplicate sources or disrupting browse.
+     */
+    fun updateSourceSecret(sourceId: String, newSecret: String) {
+        if (sourceId.isBlank() || newSecret.isBlank()) return
+        scope.launch(Dispatchers.Main) {
+            val idx = sources.indexOfFirst { it.id == sourceId }
+            if (idx < 0) return@launch
+            val existing = sources[idx]
+            if (existing.secret == newSecret) return@launch
+            val updated =
+                SourceInstance(
+                    kind = existing.kind,
+                    name = existing.name,
+                    root = existing.root,
+                    user = existing.user,
+                    secret = newSecret,
+                    accountScope = existing.accountScope,
+                    id = existing.id,
+                )
+            vault.save(updated)
+            sources[idx] = updated
+        }
+    }
+
     fun add(source: SourceInstance) {
+        // In-place credential refresh when re-scanning an existing logged-in account (prevents duplicate sources)
+        val existingIdx =
+            if (
+                source.kind == Kind.BILI &&
+                    source.accountScope.isNotBlank() &&
+                    source.accountScope != "guest"
+            ) {
+                sources.indexOfFirst {
+                    it.kind == Kind.BILI &&
+                        it.id != guest.id &&
+                        it.accountScope == source.accountScope
+                }
+            } else -1
+
+        if (existingIdx >= 0) {
+            val existing = sources[existingIdx]
+            val updated =
+                SourceInstance(
+                    kind = existing.kind,
+                    name = source.name.ifBlank { existing.name },
+                    root = existing.root,
+                    user = source.user.ifBlank { existing.user },
+                    secret = source.secret,
+                    accountScope = existing.accountScope,
+                    id = existing.id,
+                )
+            vault.save(updated)
+            sources[existingIdx] = updated
+            val freshShelf = createShelf(updated)
+            shelves[updated.id] = freshShelf
+            cancel()
+            shelf = freshShelf
+            vault.set("last", updated.id)
+            load()
+            return
+        }
+
         vault.save(source)
         sources.add(source)
         choose(source)
@@ -591,7 +663,7 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                         withContext(Dispatchers.IO) {
                             when (src.kind) {
                                 Kind.BILI ->
-                                    f.detail?.let { sh.bili.detail(it) }
+                                    f.detail?.let { sh.bili.detail(it, f.seasonId) }
                                         ?: sh.bili.feed(
                                             id,
                                             1,
@@ -728,7 +800,7 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         task({
             when (src.kind) {
                 Kind.BILI ->
-                    f.detail?.let { sh.bili.detail(it) }
+                    f.detail?.let { sh.bili.detail(it, f.seasonId) }
                         ?: sh.bili.feed(
                             id,
                             1,
@@ -853,14 +925,19 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         episodeQueue: List<Entry> = emptyList(),
         carrySpeed: Float? = null,
     ) {
-        if (e.itemType == "Series" || e.itemType == "BoxSet") {
+        if (e.itemType == "Series" || e.itemType == "BoxSet" || e.itemType == "bili_pgc_season") {
             val childEntries = frame.page.sections.firstOrNull()?.entries.orEmpty()
             val focusId = frame.page.focusEpisodeId
             val playable =
                 childEntries.firstOrNull { focusId.isNotBlank() && it.id == focusId }
                     ?: childEntries.firstOrNull { it.progress > 0 }
                     ?: childEntries.firstOrNull()
-            if (playable != null && playable.itemType != "Series" && playable.itemType != "BoxSet") {
+            if (
+                playable != null &&
+                    playable.itemType != "Series" &&
+                    playable.itemType != "BoxSet" &&
+                    playable.itemType != "bili_pgc_season"
+            ) {
                 play(playable, at, parent, preferred, childEntries, carrySpeed)
             } else {
                 open(e, "detail")
@@ -955,11 +1032,21 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                         t.audio,
                         t.titles,
                         t.title,
+                        videoOptions = t.videoOptions,
+                        audioOptions = t.audioOptions,
+                        selectedVideoQn = t.selectedVideoQn,
+                        selectedAudioId = t.selectedAudioId,
                         externalSubs = t.externalSubs,
                         episodeQueue = t.episodeQueue,
                         prewarmToken = "",
                         seriesSeasons = t.seriesSeasons,
                         selectedSeasonId = t.selectedSeasonId,
+                        videoUrls = t.videoUrls,
+                        audioUrls = t.audioUrls,
+                        videoSegments = t.videoSegments,
+                        chunkedRange = t.chunkedRange,
+                        isPreview = t.isPreview,
+                        previewNotice = t.previewNotice,
                     )
         }
     }
