@@ -32,6 +32,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import com.pico.spatial.ui.foundation.layout.zOffset
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -102,9 +103,27 @@ object PVColors {
     val danmakuWingGradient =
         Brush.verticalGradient(listOf(Color(0x94030305), Color(0xA4020204)))
 
-    // Modal forms & sheets: crisp legibility while preserving soft warm glass translucency
+    // Modal forms & sheets: true translucent spatial crystal glass so PICO frosted depth shines through
     val obsidianSheetGradient =
-        Brush.verticalGradient(listOf(Color(0xC6030305), Color(0xD2020204)))
+        Brush.verticalGradient(
+            0.0f to Color(0x88141822),
+            0.35f to Color(0x9A0B0D14),
+            1.0f to Color(0xAE06070B),
+        )
+
+    val obsidianSheetTopSheen =
+        Brush.verticalGradient(
+            0.0f to Color.White.copy(alpha = 0.14f),
+            0.22f to Color.White.copy(alpha = 0.03f),
+            1.0f to Color.Transparent,
+        )
+
+    val obsidianSheetRim =
+        Brush.verticalGradient(
+            0.0f to Color.White.copy(alpha = 0.48f),
+            0.35f to Color.White.copy(alpha = 0.20f),
+            1.0f to Color.White.copy(alpha = 0.09f),
+        )
 
     // Buffering & skip HUD over raw video or browse surface (no double backgroundMaterial)
     val hudCapsuleGradient =
@@ -303,23 +322,38 @@ fun ObsidianSkipCapsule(
     }
 }
 
-/** Refined CustomHover text tab for player settings drawer (zero harsh white highlight block). */
+/** Refined CustomHover text tab for player settings drawer with generous >=44dp eye-gaze hit target. */
 @Composable
 fun ObsidianDrawerTab(
     label: String,
     selected: Boolean,
-    horizontalPad: Dp = 9.dp,
+    modifier: Modifier = Modifier,
+    horizontalPad: Dp = 8.dp,
     fontSizeSp: Float = 14f,
     onClick: () -> Unit,
 ) {
     val group = remember { SpatialHoverEffectGroup.obtain() }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(12.dp)
     Box(
-        Modifier.heightIn(min = 38.dp)
+        modifier
+            .heightIn(min = 44.dp)
             .spatialHoverEffectGroup(group)
-            .silentClick(label, onClick),
+            .silentClick(label, onClick)
+            .spatialHoverEffect {
+                animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                    scale(if (it.isActive) 1.04f else 1f)
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
+        if (selected) {
+            Box(
+                Modifier.matchParentSize()
+                    .clip(shape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.28f), shape)
+            )
+        }
         Box(
             Modifier.matchParentSize()
                 .spatialHoverEffect {
@@ -328,20 +362,20 @@ fun ObsidianDrawerTab(
                     }
                 }
                 .clip(shape)
-                .background(Color.White.copy(alpha = 0.16f))
-                .border(0.75.dp, Color.White.copy(alpha = 0.28f), shape)
+                .background(Color.White.copy(alpha = if (selected) 0.12f else 0.20f))
+                .border(0.9.dp, Color.White.copy(alpha = 0.36f), shape)
         )
         Column(
-            Modifier.padding(horizontal = horizontalPad, vertical = 6.dp),
+            Modifier.padding(horizontal = horizontalPad, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             PVText(
                 label,
                 modifier =
                     Modifier.spatialHoverEffect {
                         animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
-                            alpha(if (selected || it.isActive) 1f else 0.56f)
+                            alpha(if (selected || it.isActive) 1f else 0.68f)
                         }
                     },
                 style =
@@ -356,7 +390,7 @@ fun ObsidianDrawerTab(
                     .height(2.dp)
                     .clip(CircleShape)
                     .background(
-                        if (selected) Color.White.copy(alpha = 0.90f)
+                        if (selected) Color.White.copy(alpha = 0.92f)
                         else Color.Transparent
                     )
             )
@@ -463,7 +497,7 @@ fun Modifier.frostedGlassIsland(
         .background(brush)
         .border(BorderStroke(0.75.dp, PVColors.specularRim), shape)
 
-/** Unified Dark Obsidian Spatial Glass Modal Sheet built on PICO BasicSheet. */
+/** Unified Spatial Crystal Glass Modal Sheet built on PICO BasicSheet with 3D specular depth. */
 @Composable
 fun ObsidianSheet(
     title: String,
@@ -471,9 +505,10 @@ fun ObsidianSheet(
     width: Dp = 472.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val sheetShape = RoundedCornerShape(28.dp)
     BasicSheet(onDismissRequest = onDismissRequest, cornerRadius = 28.dp) {
         AttachKeyboardShortcutWindowBridge()
-        Column(
+        Box(
             Modifier.width(width)
                 .onPreviewKeyEvent { keyEvent ->
                     val native = keyEvent.nativeKeyEvent
@@ -488,35 +523,44 @@ fun ObsidianSheet(
                         false
                     }
                 }
-                .obsidianAugment(28.dp, PVColors.obsidianSheetGradient)
-                .padding(horizontal = 24.dp, vertical = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .clip(sheetShape)
+                .backgroundMaterial(enable = true, style = Material.Thick, highlight = MaterialHighlight.Automatic)
+                .background(PVColors.obsidianSheetGradient)
+                .background(PVColors.obsidianSheetTopSheen)
+                .border(BorderStroke(1.1.dp, PVColors.obsidianSheetRim), sheetShape)
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 22.dp)
+                    .zOffset { 8.dp.toPx() },
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                PVText(
-                    title,
-                    style =
-                        PicoTheme.typography.headlineMedium.copy(
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.2).sp,
-                        ),
-                )
-                GlassIconButton(
-                    icon = Icons.Rounded.Close,
-                    label = "关闭",
-                    size = 32.dp,
-                    iconSize = 16.dp,
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    onDismissRequest()
+                    PVText(
+                        title,
+                        style =
+                            PicoTheme.typography.headlineMedium.copy(
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.2).sp,
+                            ),
+                    )
+                    GlassIconButton(
+                        icon = Icons.Rounded.Close,
+                        label = "关闭",
+                        size = 34.dp,
+                        iconSize = 16.dp,
+                    ) {
+                        onDismissRequest()
+                    }
                 }
+                HairlineHorizontalDivider()
+                content()
             }
-            HairlineHorizontalDivider()
-            content()
         }
     }
 }

@@ -2729,8 +2729,9 @@ fun Cinema(l: Library, t: PlaybackTarget) {
             if (visibleSkipSeg != null) {
                 Box(
                     Modifier.align(Alignment.BottomEnd)
-                        .padding(end = 26.dp, bottom = 26.dp)
+                        .padding(end = 16.dp, bottom = 16.dp)
                         .zOffset { 16.dp.toPx() }
+                        .padding(10.dp)
                 ) {
                     Pill(
                         name = visibleSkipSeg.label,

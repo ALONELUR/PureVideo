@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,16 +45,23 @@ fun SeriesEpisodeLeftWing(a: Session, offsets: PlayerAugmentOffsets) {
     val episodes = a.seasonEpisodes
     val seasons = a.t.seriesSeasons
     if (episodes.size <= 1 && seasons.size <= 1) return
+    var reversed by remember(a.activeSeasonId) { mutableStateOf(false) }
+    val displayEpisodes = remember(episodes, reversed) {
+        if (reversed) episodes.asReversed() else episodes
+    }
     val currentId = a.t.item.id
-    val currentIndex = remember(episodes, currentId) { episodes.indexOfFirst { it.id == currentId } }
+    val currentIndex = remember(displayEpisodes, currentId) { displayEpisodes.indexOfFirst { it.id == currentId } }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(a.activeSeasonId, currentIndex, episodes.size) {
+    LaunchedEffect(a.activeSeasonId, episodes.size) {
         if (currentIndex >= 0) {
             listState.scrollToItem((currentIndex - 1).coerceAtLeast(0))
-        } else if (episodes.isNotEmpty()) {
+        } else if (displayEpisodes.isNotEmpty()) {
             listState.scrollToItem(0)
         }
+    }
+    LaunchedEffect(reversed) {
+        listState.scrollToItem(0)
     }
 
     Augment(
@@ -106,15 +114,30 @@ fun SeriesEpisodeLeftWing(a: Session, offsets: PlayerAugmentOffsets) {
                         )
                     }
                 }
-                GlassIconButton(
-                    icon = icons.Close,
-                    label = "关闭选集",
-                    size = 30.dp,
-                    iconSize = 16.dp,
-                    subtle = true,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    a.leftPanel = ""
-                    a.touch()
+                    if (episodes.size > 1) {
+                        Pill(
+                            name = if (reversed) "倒序" else "正序",
+                            icon = icons.SwapVert,
+                            compact = true,
+                        ) {
+                            reversed = !reversed
+                            a.touch()
+                        }
+                    }
+                    GlassIconButton(
+                        icon = icons.Close,
+                        label = "关闭选集",
+                        size = 30.dp,
+                        iconSize = 16.dp,
+                        subtle = true,
+                    ) {
+                        a.leftPanel = ""
+                        a.touch()
+                    }
                 }
             }
 
@@ -166,7 +189,7 @@ fun SeriesEpisodeLeftWing(a: Session, offsets: PlayerAugmentOffsets) {
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(episodes, key = { _, ep -> ep.id }) { _, ep ->
+                itemsIndexed(displayEpisodes, key = { _, ep -> ep.id }) { _, ep ->
                     val isCurrent = ep.id == currentId
                     val itemGroup = remember { SpatialHoverEffectGroup.obtain() }
                     val cardShape = RoundedCornerShape(13.dp)

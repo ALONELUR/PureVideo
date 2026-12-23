@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
@@ -1820,7 +1821,9 @@ private fun VersionSelectorStrip(
             color = Color.White.copy(alpha = 0.58f),
         )
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2607,19 +2610,24 @@ private fun BrowseSkeletonContent(l: Library, winW: Dp, winH: Dp) {
     }
 
     Column(
-        Modifier.fillMaxSize().padding(bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        Modifier.fillMaxSize()
+            .clipToBounds()
+            .verticalScroll(rememberScrollState(), enabled = false)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         when {
             isMediaHome -> {
-                val heroH = (winH * 0.46f).coerceIn(320.dp, 420.dp)
+                val heroH = (winH * 0.40f).coerceIn(220.dp, 330.dp)
+                val wideCols = if (winW >= 1100.dp) 4 else 3
+                val posterCols = if (winW >= 1100.dp) 6 else 5
                 Box(Modifier.fillMaxWidth().height(heroH)) {
                     Column(
                         Modifier.align(Alignment.BottomStart)
-                            .padding(start = 42.dp, end = 42.dp, bottom = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(start = 42.dp, end = 42.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(11.dp),
                     ) {
-                        SmokedBlock(Modifier.width(260.dp).height(34.dp), RoundedCornerShape(10.dp))
+                        SmokedBlock(Modifier.width(260.dp).height(32.dp), RoundedCornerShape(10.dp))
                         SmokedBlock(Modifier.width(190.dp).height(14.dp), CircleShape)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             SmokedBlock(Modifier.width(124.dp).height(42.dp), CircleShape)
@@ -2632,18 +2640,21 @@ private fun BrowseSkeletonContent(l: Library, winW: Dp, winH: Dp) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SmokedBlock(Modifier.width(96.dp).height(18.dp), CircleShape)
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        repeat(4) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        repeat(wideCols) {
                             Column(
-                                Modifier.width(292.dp),
-                                verticalArrangement = Arrangement.spacedBy(9.dp),
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 SmokedBlock(
                                     Modifier.fillMaxWidth().aspectRatio(16f / 9f),
                                     RoundedCornerShape(15.dp),
                                 )
                                 SmokedBlock(Modifier.fillMaxWidth(0.72f).height(14.dp), CircleShape)
-                                SmokedBlock(Modifier.fillMaxWidth(0.36f).height(11.dp), CircleShape)
+                                SmokedBlock(Modifier.fillMaxWidth(0.38f).height(11.dp), CircleShape)
                             }
                         }
                     }
@@ -2653,11 +2664,14 @@ private fun BrowseSkeletonContent(l: Library, winW: Dp, winH: Dp) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SmokedBlock(Modifier.width(136.dp).height(18.dp), CircleShape)
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        repeat(6) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        repeat(posterCols) {
                             Column(
-                                Modifier.width(184.dp),
-                                verticalArrangement = Arrangement.spacedBy(9.dp),
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 SmokedBlock(
                                     Modifier.fillMaxWidth().aspectRatio(2f / 3f),

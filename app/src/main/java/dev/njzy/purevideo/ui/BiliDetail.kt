@@ -611,31 +611,63 @@ fun BiliUgcDetailView(
                 }
             }
 
-            // 6. Hot Comments Preview Row (`评论 >` — 4 frosted-glass horizontal cards)
+            // 6. Hot Comments Preview Row (`评论 >` — interactive spatial hover capsule + 4 frosted-glass cards)
             item(key = "detail_comments_preview") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     val headerHover = remember { SpatialHoverEffectGroup.obtain() }
-                    Row(
+                    val headerShape = CircleShape
+                    Box(
                         Modifier.padding(horizontal = 42.dp)
+                            .heightIn(min = 42.dp)
                             .spatialHoverEffectGroup(headerHover)
                             .silentClick("查看全部评论") { commentsOverlayOpen = true }
-                            .clip(RoundedCornerShape(10.dp))
-                            .padding(vertical = 4.dp, horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .spatialHoverEffect {
+                                animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
+                                    scale(if (it.isActive) 1.035f else 1f)
+                                }
+                            },
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        PVText(
-                            "评论",
-                            style = PicoTheme.typography.headlineMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+                        Box(
+                            Modifier.matchParentSize()
+                                .clip(headerShape)
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(0.65.dp, Color.White.copy(alpha = 0.12f), headerShape)
                         )
-                        if (meta.totalReplies > 0) {
+                        Box(
+                            Modifier.matchParentSize()
+                                .spatialHoverEffect {
+                                    animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                                        alpha(if (it.isActive) 1f else 0f)
+                                    }
+                                }
+                                .clip(headerShape)
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .border(0.95.dp, Color.White.copy(alpha = 0.36f), headerShape)
+                        )
+                        Row(
+                            Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             PVText(
-                                formatBiliCompactCount(meta.totalReplies.toLong()),
-                                style = PicoTheme.typography.labelLarge.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"),
-                                color = PVColors.textTertiary,
+                                "评论",
+                                style = PicoTheme.typography.headlineMedium.copy(fontSize = 17.5.sp, fontWeight = FontWeight.SemiBold),
                             )
+                            if (meta.totalReplies > 0) {
+                                PVText(
+                                    formatBiliCompactCount(meta.totalReplies.toLong()),
+                                    style = PicoTheme.typography.labelLarge.copy(fontSize = 13.sp, fontFeatureSettings = "tnum"),
+                                    color = PVColors.textSecondary,
+                                )
+                            }
+                            PVText(
+                                "查看全部",
+                                style = PicoTheme.typography.labelMedium.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
+                                color = Color.White.copy(alpha = 0.68f),
+                            )
+                            Glyph(icons.KeyboardArrowRight, color = Color.White.copy(alpha = 0.85f), size = 18.dp)
                         }
-                        Glyph(icons.KeyboardArrowRight, color = PVColors.textSecondary, size = 20.dp)
                     }
 
                     if (meta.hotReplies.isNotEmpty()) {
@@ -650,19 +682,47 @@ fun BiliUgcDetailView(
                             }
                         }
                     } else {
+                        val emptyCommentHover = remember { SpatialHoverEffectGroup.obtain() }
+                        val emptyShape = RoundedCornerShape(14.dp)
                         Box(
                             Modifier.padding(horizontal = 42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.05f))
-                                .border(0.6.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(14.dp))
+                                .spatialHoverEffectGroup(emptyCommentHover)
                                 .silentClick("查看评论") { commentsOverlayOpen = true }
-                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                                .spatialHoverEffect {
+                                    animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
+                                        scale(if (it.isActive) 1.025f else 1f)
+                                    }
+                                }
                         ) {
-                            PVText(
-                                "轻触查看全部评论",
-                                style = PicoTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                                color = PVColors.textSecondary,
+                            Box(
+                                Modifier.matchParentSize()
+                                    .clip(emptyShape)
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .border(0.65.dp, Color.White.copy(alpha = 0.13f), emptyShape)
                             )
+                            Box(
+                                Modifier.matchParentSize()
+                                    .spatialHoverEffect {
+                                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                                            alpha(if (it.isActive) 1f else 0f)
+                                        }
+                                    }
+                                    .clip(emptyShape)
+                                    .background(Color.White.copy(alpha = 0.15f))
+                                    .border(0.95.dp, Color.White.copy(alpha = 0.34f), emptyShape)
+                            )
+                            Row(
+                                Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                PVText(
+                                    "轻触查看全部评论",
+                                    style = PicoTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                    color = Color.White.copy(alpha = 0.86f),
+                                )
+                                Glyph(icons.KeyboardArrowRight, color = PVColors.textSecondary, size = 18.dp)
+                            }
                         }
                     }
                 }

@@ -532,14 +532,45 @@ private fun BiliPlaylistRelatedTab(a: Session, modifier: Modifier = Modifier) {
         return
     }
 
+    var episodesReversed by remember(a.t.item.seriesId, a.t.item.id) { mutableStateOf(false) }
+    var partsReversed by remember(a.t.item.id) { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val displayParts = remember(a.biliParts, partsReversed) {
+        if (partsReversed) a.biliParts.asReversed() else a.biliParts
+    }
+    val displaySeasonEps = remember(a.biliSeasonEpisodes, episodesReversed) {
+        if (episodesReversed) a.biliSeasonEpisodes.asReversed() else a.biliSeasonEpisodes
+    }
+
+    LaunchedEffect(episodesReversed, partsReversed) {
+        listState.scrollToItem(0)
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (a.biliParts.size > 1) {
-            item { ObsidianSectionHeader("分 P 选集 (${a.biliParts.size})") }
-            items(a.biliParts) { part ->
+        if (displayParts.size > 1) {
+            item(key = "bili_parts_hdr") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    ObsidianSectionHeader("分 P 选集 (${displayParts.size})")
+                    Pill(
+                        name = if (partsReversed) "倒序" else "正序",
+                        icon = icons.SwapVert,
+                        compact = true,
+                    ) {
+                        partsReversed = !partsReversed
+                        a.touch()
+                    }
+                }
+            }
+            items(displayParts, key = { "part_${it.version}_${it.name}" }) { part ->
                 val isCurrent = part.version == a.t.item.version
                 ObsidianOptionRow(
                     title = part.name,
@@ -552,20 +583,36 @@ private fun BiliPlaylistRelatedTab(a: Session, modifier: Modifier = Modifier) {
             item { HairlineHorizontalDivider(Modifier.padding(vertical = 4.dp)) }
         }
 
-        if (a.biliSeasonEpisodes.isNotEmpty()) {
-            item {
-                ObsidianSectionHeader(
-                    a.biliSeasonTitle.ifBlank { "视频合集" } + " (${a.biliSeasonEpisodes.size})"
-                )
-            }
-            items(a.biliSeasonEpisodes) { ep ->
-                val isCurrent = ep.id == a.t.item.id
-                ObsidianOptionRow(
-                    title = ep.name,
-                    leading = if (ep.duration > 0L) clock(ep.duration) else null,
-                    selected = isCurrent,
+        if (displaySeasonEps.isNotEmpty()) {
+            item(key = "bili_season_hdr") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    if (!isCurrent) a.switchToBiliEntry(ep)
+                    ObsidianSectionHeader(
+                        a.biliSeasonTitle.ifBlank { "选集" } + " (${displaySeasonEps.size})"
+                    )
+                    if (displaySeasonEps.size > 1) {
+                        Pill(
+                            name = if (episodesReversed) "倒序" else "正序",
+                            icon = icons.SwapVert,
+                            compact = true,
+                        ) {
+                            episodesReversed = !episodesReversed
+                            a.touch()
+                        }
+                    }
+                }
+            }
+            items(displaySeasonEps, key = { "sep_${it.id}_${it.version}" }) { ep ->
+                val isCurrent = ep.id == a.t.item.id
+                BiliEpisodeCompactRow(
+                    a = a,
+                    ep = ep,
+                    isCurrent = isCurrent,
+                ) {
+                    if (!isCurrent) a.switchToBiliEntry(ep) else a.touch()
                 }
             }
             item { HairlineHorizontalDivider(Modifier.padding(vertical = 4.dp)) }
@@ -584,6 +631,147 @@ private fun BiliPlaylistRelatedTab(a: Session, modifier: Modifier = Modifier) {
                     color = PVColors.textTertiary,
                     modifier = Modifier.padding(vertical = 24.dp),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BiliEpisodeCompactRow(
+    a: Session,
+    ep: Entry,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    val cardShape = RoundedCornerShape(12.dp)
+    val thumbShape = RoundedCornerShape(8.dp)
+    val coverUrl = ep.art.ifBlank { ep.banner }.ifBlank { a.t.item.art }
+    Box(
+        Modifier.fillMaxWidth()
+            .spatialHoverEffectGroup(group)
+            .silentClick(ep.name, onClick)
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(cardShape)
+                .background(if (isCurrent) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                .let {
+                    if (isCurrent) it.border(0.75.dp, Color.White.copy(alpha = 0.30f), cardShape)
+                    else it
+                }
+        )
+        if (!isCurrent) {
+            Box(
+                Modifier.matchParentSize()
+                    .spatialHoverEffect {
+                        animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                            alpha(if (it.isActive) 1f else 0f)
+                        }
+                    }
+                    .clip(cardShape)
+                    .background(Color.White.copy(alpha = 0.09f))
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.width(96.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(thumbShape)
+                    .border(
+                        0.5.dp,
+                        if (isCurrent) Color.White.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.12f),
+                        thumbShape,
+                    )
+            ) {
+                Art(a.t.source, coverUrl, Modifier.fillMaxSize(), wideCard = true)
+                Box(
+                    Modifier.fillMaxWidth()
+                        .height(22.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)))
+                        )
+                )
+                if (ep.subtitle.isNotBlank()) {
+                    Box(
+                        Modifier.align(Alignment.TopStart)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(4.5.dp))
+                            .background(Color(0xC208090B))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(4.5.dp))
+                            .padding(horizontal = 4.5.dp, vertical = 1.dp)
+                    ) {
+                        PVText(
+                            ep.subtitle,
+                            style =
+                                PicoTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                            color = Color.White.copy(alpha = 0.92f),
+                        )
+                    }
+                }
+                if (ep.duration > 0L) {
+                    Box(
+                        Modifier.align(Alignment.BottomEnd)
+                            .padding(end = 4.dp, bottom = 3.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xB808090B))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        PVText(
+                            clock(ep.duration),
+                            style =
+                                PicoTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                            color = Color.White.copy(alpha = 0.90f),
+                        )
+                    }
+                }
+            }
+            Column(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                PVText(
+                    ep.name,
+                    style =
+                        PicoTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 17.5.sp,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                    color = if (isCurrent) Color.White else PVColors.textPrimary.copy(alpha = 0.88f),
+                    maxLines = 2,
+                )
+                if (isCurrent) {
+                    PVText(
+                        "正在播放",
+                        style =
+                            PicoTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        color = PVColors.accent,
+                    )
+                } else if (ep.note.isNotBlank()) {
+                    PVText(
+                        ep.note,
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = PVColors.textTertiary,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

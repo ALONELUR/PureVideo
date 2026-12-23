@@ -1088,14 +1088,14 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
             }
         }
 
-    // Concave theater wrap: compact 338dp drawer hinged along left edge, hugging the actual fitted video edge
+    // Concave theater wrap: spacious 396dp drawer hinged at -16° for effortless eye-gaze targeting on left tabs
     Augment(
         anchor = NormalizedPoint3D(1f, 0.5f, 0f),
         alignment = AugmentContentAlignment.CenterLeft,
         offset = DpOffset3D(offsets.rightDrawerOffsetX.dp, 0.dp, 18.dp),
         rotation3D =
             Rotation3D(
-                degree = -20f,
+                degree = -16f,
                 axis = RotationAxis3D.Y,
                 pivot = NormalizedPoint3D(0f, 0.5f, 0f),
             ),
@@ -1104,13 +1104,13 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
     ) {
         AttachKeyboardShortcutWindowBridge()
         Column(
-            Modifier.width(338.dp)
+            Modifier.width(396.dp)
                 .height(offsets.sidePanelHeight.dp)
                 .obsidianAugment(26.dp)
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 15.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Minimal text-only top tab bar + discreet close button on the same crisp plane
+            // Generous non-scrolling equal-weight top tab bar (>=48x44dp per tab) so leftmost tabs hover effortlessly
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1118,8 +1118,8 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
             ) {
                 val compactTabs = tabs.size >= 6
                 Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(if (compactTabs) 1.dp else 2.dp),
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     tabs.forEach { name ->
@@ -1128,7 +1128,8 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                         ObsidianDrawerTab(
                             label = label,
                             selected = selected,
-                            horizontalPad = if (compactTabs) 5.5.dp else 9.dp,
+                            modifier = Modifier.weight(1f),
+                            horizontalPad = if (compactTabs) 4.dp else 8.dp,
                             fontSizeSp = if (compactTabs) 13f else 14f,
                         ) {
                             a.panel = name
@@ -1140,7 +1141,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                 GlassIconButton(
                     icon = icons.Close,
                     label = "关闭面板",
-                    size = 30.dp,
+                    size = 34.dp,
                     iconSize = 16.dp,
                     subtle = true,
                 ) {
