@@ -34,7 +34,7 @@
 ## 3. Canonical Offline Commands
 
 ```bash
-# 1. JVM unit tests (149 tests in CoreTest) + signed R8 Release APK
+# 1. JVM unit tests (151 tests in CoreTest) + signed R8 Release APK
 ./gradlew :app:testReleaseUnitTest :app:assembleRelease --offline
 
 # 2. Deterministic Release gate (CoreTest + aapt2 + apksigner v3 + zipalign 16 KiB + 7x .so ELF 0x4000)
@@ -105,6 +105,10 @@ bash scripts/cleanup_emulator.sh
     - `resolveDisc()` prewarms `MvcDiscEngine(src, decoderThreads = 0)` once into `PrewarmedMvcRegistry` (60s TTL, explicit release on cancel/2D/dispose) so `MvcPlaybackSession` starts with `open_ms = 0`.
     - `shouldUseTransparentVideoMaterial()` stays `true` for `isMvc3d == true`, and `Cinema.kt` keeps `MvcPlaybackSession` alive across Surface swaps via `updateSurface()` → 0 ms feather/glow toggle.
     - `AuthReader` uses bounded `256 KiB` random-probe window (no 12 MiB read-ahead on random small seeks `<= 256 KiB`).
+    - **3D Blu-ray SSIF & Open-GOP Seek Redlines (`v1.0.40`, `SpaceMvcEngine/bdav_demuxer.cpp` + `SmbDataSource.kt`)**:
+      - `probeFirstPtsAtOffset()` MUST match **BOTH `baseVideoPid_ (0x1011)` AND `depVideoPid_ (0x1012)`** (never `basePid` alone, or binary search hits 1.5–4 MiB DEP-only extents and discards the right half of the disc); back up `4.5 MiB` (`768` aligned units on real discs) so the preceding DEP extent is included on Frame 1.
+      - Commercial 3D Blu-ray discs use **Open-GOP Random Access Points** (`SPS (7)` + `recovery_point SEI (6)` + non-IDR `I-slice (1)`), NOT `IDR (5)`! `splitAnnexBToAu()` MUST recognize `nalType == 5 || nalType == 7 || hasRecoveryPointSei()`, with a `3 s / 300 AU` anti-hang guard in `waitingForIdr_`.
+      - On SMB Seek, call `SmbMvcBlockSource.cancelPrefetchOnSeek()` to drop stale sequential prefetches without wiping the warm 32 MiB LRU cache.
     - All 7 `arm64-v8a` `.so` files MUST keep `PT_LOAD 0x4000` (`PureMvc.aar` first + `pickFirsts` for `libedge264mvc.so`, `-Wl,-z,max-page-size=16384` in CMake). Native 3D MVC edits belong in `../SpaceMvcEngine`.
 12. **PICO Spatial Audio Main-Thread Rule, Headset-Off Auto-Pause & Emby Media Hygiene (`v1.0.36`)**:
     - **Spatial Audio**: NEVER call `Entity.isValid()`, `attachToEntityWithBuilder()`, `attachToEntityWithAudioTrack()`, or `release()` off Android Main Thread. Attach synchronously on Main Thread before `AudioTrack.Builder.build()`, call `enableSpatialAudio(true, track)` right after `build()`, and wait for `entityInScene == true`. Auto routing: `<= 2ch` → `OBJECT`; `>= 3ch` (5.1/7.1) → `AMBIENT`. BDAV `0x85` DTS-HD MA goes through `DtsHdFramer`.
@@ -123,7 +127,7 @@ bash scripts/cleanup_emulator.sh
 
 ## 5. Definition of Done
 
-- [ ] Changes cleanly scoped; `./gradlew :app:testReleaseUnitTest :app:assembleRelease --offline` 100% PASS (**149+ tests**).
+- [ ] Changes cleanly scoped; `./gradlew :app:testReleaseUnitTest :app:assembleRelease --offline` 100% PASS (**151+ tests**).
 - [ ] `bash scripts/verify_release.sh` PASS (v3 signature, 16 KiB ZIP, all 7 `.so` `PT_LOAD 0x4000`, 5 launcher mipmap densities intact).
 - [ ] Real spatial screenshots (`--spatial --size 1920x1080`) inspected when UI/optics/rendering changed; `bash scripts/cleanup_emulator.sh` executed after emulator runs.
 - [ ] On version release: bump `versionCode`/`versionName` (`app/build.gradle.kts`, `Dialogs.kt`, `Http.kt`), verify APK byte-size + SHA-256 parity (or tag `vX.Y.Z` for `.github/workflows/release.yml`), and update `REPORT.md` + `docs/CHANGELOG.md`.

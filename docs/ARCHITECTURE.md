@@ -96,6 +96,7 @@
 | | `ui/Browse.kt` | `HomePage()`、`48 dp` 三段悬浮顶栏（含超 5 库「更多 ⌄」收纳）、Android 16 `ImageDecoder` 图床解码与零滞留刷新、响应式首页骨架屏、Hero 5 片轮播与氛围漫染、电影/剧集详情页（含正序/倒序）、`NonUniformResizable → resize → snapshotFlow converge → UniformResizable` 零卡顿窗口切换与 `CaptionBarType` 同步 |
 | | `ui/BiliProfile.kt` · `ui/BiliDiscover.kt` · `ui/BiliDetail.kt` · `ui/BiliInteractions.kt` | B 站 6 大空间频道（含 1:1 官方风格 20 分区彩标晶透发现页 `BiliDiscover.kt`）、个人中心与 UP 主空间、Apple TV 风格单行动作条详情页（含楼中楼评论与 hover 状态）、全套互动浮层（点赞/投币/多收藏夹/一键三连/关注/追番） |
 | | `ui/DanmakuEngine.kt` · `ui/KeyboardShortcuts.kt` | 90 Hz VSync 锁相弹幕渲染引擎（`DanmakuPlayheadClock`/`DanmakuScheduler`/`DanmakuSpriteCache`）与全平台蓝牙键盘/遥控器快捷键引擎（`AttachKeyboardShortcutWindowBridge()` + 三层 IME 隔离） |
+| | `ui/SpatialFeedback.kt` · `ui/SpatialSoundEffects.kt` | 原生立体空间交互动效（主窗口按钮临时非触摸悬浮 `Augment` 无裁切 3D 光波/粒子/720° 翻转硬币 + 双翼原位动效）与 48 kHz 纯程序化玻璃钟琴/金属投币音效合成器 |
 | | `ui/FileBrowser.kt` | SMB/WebDAV/SAF 文件名智能清洗（`formatDisplayFileName`）、列表/网格双视图切换、行尾/底部离线图标、`SpatialPullToRefreshBox` 与自动分页守卫 |
 | | `ui/OfflineScreen.kt` | 内置零网络「离线缓存」页面（存储概览、下载任务实时进度/网速、已缓存影片本地海报/播放/删除）、剧集季缓存烟熏浮层与暗玻璃状态下载钮 |
 | | `ui/Dialogs.kt` | 来源切换与添加表单（含 B 站 QR 登录）、应用设置（`620 dp` 限高 + 窗口预设）、带历史的搜索弹窗与播放记录 |
@@ -112,7 +113,7 @@
 | | `app/libs/PureMvc.aar` | 源自 `SpaceMvcEngine` 的 3D MVC 原生 AAR（权威 16 KiB `libpuremvc.so` + `libedge264mvc.so`） |
 | | `app/libs/SpaceIsoProbe.aar` | FFmpeg JNI 音频解码库（`libffmpegJNI.so`）与辅助原生库（`libdiscprobe.so`） |
 | **图标资源** | `app/src/main/res/mipmap-{mdpi..xxxhdpi}/ic_spatial_launcher.png` · `res/drawable/icon_3d_*` | 3 层 3D 空间图标与 5 档全密度启动器图标（覆盖 B3110 原生 `320 dpi`） |
-| **自动化测试** | `app/src/test/java/dev/njzy/purevideo/CoreTest.kt` | **149 项 JVM 单元测试**，覆盖 B 站模块化核心（WBI/PGC/多 CDN 与 SDR 编码选路/直播/互动/发现分区）、蓝牙键盘与 90 Hz 弹幕引擎、乐观 Seek 与长缓冲测速、滑块方向仲裁、3 层持久化、离线缓存策略、摘下头显自动暂停防抖、CaptionBar 与窗口收敛计划、定向幕布球体几何与纹理、Emby 主题曲/伪 `theme.strm`/合并季封面、HDR/DV `BT.2020 + gamma 2.16` `SCRGB_LINEAR` 与非 BT.2020 兜底、2D 自动去黑边防抖锁死、分辨率单一真相来源与宽幅分档、3D 预热与热切、SMB/ASS/PGS 与 Hero/顶栏逻辑 |
+| **自动化测试** | `app/src/test/java/dev/njzy/purevideo/CoreTest.kt` | **151 项 JVM 单元测试**，覆盖 B 站模块化核心（WBI/PGC/多 CDN 与 SDR 编码选路/直播/互动/发现分区）、蓝牙键盘与 90 Hz 弹幕引擎、乐观 Seek 与长缓冲测速、SMB Seek 预读重置与空间动效/音效合成、滑块方向仲裁、3 层持久化、离线缓存策略、摘下头显自动暂停防抖、CaptionBar 与窗口收敛计划、定向幕布球体几何与纹理、Emby 主题曲/伪 `theme.strm`/合并季封面、HDR/DV `BT.2020 + gamma 2.16` `SCRGB_LINEAR` 与非 BT.2020 兜底、2D 自动去黑边防抖锁死、分辨率单一真相来源与宽幅分档、3D 预热与热切、SMB/ASS/PGS 与 Hero/顶栏逻辑 |
 
 ---
 

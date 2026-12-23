@@ -164,4 +164,8 @@
 ## 8. 乐观 Seek 防回弹与长缓冲实时网速胶囊（`player/PlaybackResilience.kt` / `ui/Cinema.kt`，`v1.0.40`）
 
 - **乐观 Seek 锚定（`PendingSeekTracker`）**：统一接入 `Session.seek()`、`Session.seekChapter()`、ExoPlayer `onPositionDiscontinuity(DISCONTINUITY_REASON_SEEK)` 与 3D MVC `onSnapshot`。拖拽进度条、快捷键跳进或切章节后，UI 立即稳停在目标位置，拦截底层落点前的旧 PTS 回弹；支持精准落点解锁、大 GOP 关键帧推进解锁、连拖覆盖与 `15 s` 超时兜底。
-- **全协议实时网速测算与 350 ms 防闪胶囊（`BandwidthMeterSampler` + `BufferingHudDebounceTracker`）**：基于 `TrafficStats.getUidRxBytes` 滑动窗口覆盖 Emby / Jellyfin / SMB / WebDAV / B 站 / 3D MVC ISO 全部协议；瞬时 Seek 零闪烁，等待超 `350 ms` 后平滑淡入银幕中央烟熏胶囊（`正在定位 · XX MB/s` / `正在缓冲 · XX KB/s`），本地/离线片源自动隐藏网速仅示状态。
+- **全协议实时网速测算与 350 ms 防闪胶囊（`BandwidthMeterSampler` + `BufferingHudDebounceTracker`）**：基于 `TrafficStats.getUidRxBytes` 滑动窗口覆盖 Emby / Jellyfin / SMB / WebDAV / B 站 / 3D MVC ISO 全部协议；瞬时 Seek 零闪烁，等待超 `350 ms` 后平滑淡入银幕中央垂直居中光球与状态胶囊（顶部 `56×56` 独立毛玻璃光球 + 下方居中 `正在定位 · XX MB/s` / `正在缓冲 · XX KB/s`），本地/离线片源自动隐藏网速仅示状态。
+- **3D 蓝光原盘 ISO Seek 根修红线（`SpaceMvcEngine/native/src/bdav_demuxer.cpp` + `SmbDataSource.kt` + `MvcPipeline.kt`，`v1.0.40`）**：
+  1. **SSIF 二分寻址必须双 PID 匹配**：3D 蓝光 SSIF 交错文件中约 40% 为 1.5–4.5 MiB 纯 Dependent 区间（`0x1012`）。`probeFirstPtsAtOffset()` 必须同时匹配 `baseVideoPid_ (0x1011)` 与 `depVideoPid_ (0x1012)`（绝不可仅查 Base PID 并在失败时盲目 `hi = mid - 1` 丢弃右半部影片）；引入按时长比例首探与邻域回退，并将真实光盘回退余量设为 `4.5 MiB`（`768` 对齐单元）确保 Seek 后首帧即包含完整 Dependent 视图；
+  2. **Open-GOP 商用蓝光随机接入点识别**：商用 3D 蓝光帧 0 之后普遍为 Open-GOP（`SPS (7) + recovery_point SEI (6) + 非 IDR I-slice (1)`），严禁仅认 `nalType == 5` 导致 `waitingForIdr_` 满速空扫全盘至 EOF；`splitAnnexBToAu()` 同时识别 `nalType == 5 / 7` 与 `hasRecoveryPointSei()`，并附带 `3 s / 300 AU` 反卡死守卫；
+  3. **SMB 预读零干扰**：Seek 前通过 `SmbMvcBlockSource.cancelPrefetchOnSeek()` 递增代次取消旧顺序预读任务，同时保留热 32 MiB LRU 缓存。

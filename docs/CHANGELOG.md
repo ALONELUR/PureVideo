@@ -38,7 +38,10 @@
    - **根治 B 站起播失败/持续重连**：真机抓包定位 Media3 `HevcConfig.parseImpl:162` 在解析 B 站 SDR `hev1` 流（空 `vpsData.layerInfos`）时抛 `IndexOutOfBoundsException`。SDR 清晰度改为 `AVC > AV1 > HEVC` 优先（HDR10/DV 仍优先 10-bit HEVC/DV），`isContainerOrDecodeFallbackError()` 捕获 `UnexpectedLoaderException(IndexOutOfBoundsException / ParserException)` 自动降级切流；移除引发拒流的 `drm_tech_type=2` 与 `gaia_source=view-card`；拓宽 `isChunkFailoverEligible` 覆盖范围。
    - **1:1 空间发现页与 20/20 分区修复**：新增 `BiliDiscover.kt`（原生通透空间玻璃 + 20 枚手绘多色官方风格分区矢量图标）；将失效返回 `-404` 的 `dynamic/region` 全面迁移至 `ranking/v2` + `newlist` 双解析器；同步修复直播 `-352` 风控、PGC `user/status` 追番态合并与顶栏精简为 `B 站`。
    - **左右翼通用眼控死区根修（`MakeAugmentNonTouchable()`）**：实机 `WorldSpace` 日志定位屏后柔光 `Augment` 未设 `FLAG_NOT_TOUCHABLE`，导致 `~234 dp` 外溢透明窗口吞噬左翼右侧（`×`/正序倒序）与右翼最左侧 4 个 Tab 眼动射线。通过 `MakeAugmentNonTouchable()` 将屏后柔光与进度预览条彻底设为非触摸穿透，并将左右翼对称调优为 `±16°`、`z = 28 dp`、右翼扩宽至 `396 dp` 等宽平铺 Tab、左翼选集补齐 16:9 封面缩略图与正序/倒序切换。
-   - **空间细节与退出零卡顿切换**：补齐片头跳过胶囊与 Emby 多版本卡片 hover 防裁切内边距、B 站详情页单行动作条与评论入口 hover 反馈、`ObsidianSheet` 空间景深通透感、Emby 响应式刷新骨架屏（消除多区重叠）；退出播放器返回主页改用 `waitingBrowseWindowSettle` + `snapshotFlow` 实时收敛单次挂载与 `150 ms` 渐显，彻底消除双次重建卡顿。
+   - **空间细节与退出零卡顿切换**：补齐片头跳过胶囊与 Emby 多版本卡片 hover 防裁切内边距、B 站详情页单行动作条与评论入口 hover 反馈、`ObsidianSheet` 深炭黑烟熏玻璃与无裁切 `zOffset` 顺序、Emby 响应式刷新骨架屏（消除多区重叠）与垂直居中缓冲光球；退出播放器返回主页改用 `waitingBrowseWindowSettle` + `snapshotFlow` 实时收敛单次挂载与 `150 ms` 渐显，彻底消除双次重建卡顿。
+9. **3D 蓝光原盘 ISO Seek 根修与立体空间交互动效 + 音效（`SpaceMvcEngine` / `PureMvc.aar` / `SmbDataSource.kt` / `SpatialFeedback.kt` / `SpatialSoundEffects.kt`）**
+   - **3D 蓝光 ISO 拖动进度条根修**：`BdavDemuxer` 补齐 `basePid + depPid` 双 PID SSIF 二分寻址（含时长比例首探、邻域容错与 `4.5 MiB` DEP 前置余量）及商用 Open-GOP `SPS (7)` / `recovery_point SEI (6)` 随机接入点识别 + 反卡死守卫，并新增 `SmbMvcBlockSource.cancelPrefetchOnSeek()` 保留热 LRU 仅断旧预读，彻底解决“网速够但加载不了”。
+   - **立体空间交互动效与程序化音效**：Emby 详情页收藏、B 站赞/币/藏/追番/三连全面回归克制中性烟熏玻璃底（仅图标宝石色点缀），接入无裁切非触摸悬浮 `Augment` 3D 爆发动画（双层光波 + 径向星芒 + 立体星尘 + 前弹图标 + 1/2 枚 `720°` 翻转鎏金硬币 + 三连错峰级联）与 48 kHz 程序化空间音效。
 
 ---
 

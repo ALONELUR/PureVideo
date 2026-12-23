@@ -84,7 +84,8 @@ PICO SDK `6.3.4` 的 `VideoMaterial(BlendingMode.TRANSPARENT)` 默认开启 `dep
   - 底控 `Augment` 使用 **正值 `+7°`**（`RotationAxis3D.X`，pivot `(0.5, 0, 0)`）使面板下沿前倾朝向双眼；剧集播放严格对称 5 键 `[上一集 | -10s | 播放/暂停 | +10s | 下一集]`；
   - `SpatialTimelinePreviewLane` 仅在拖拽/点按进度条时按需挂载独立非触摸 `Augment`（`MakeAugmentNonTouchable("TimelinePreview")`），底控上方零占位遮挡；
   - 互斥浮层（`VOLUME` / `SPEED` / `SCENE`）声明于底控之后，抬升至 `z = 44 dp` 且留足 `12 dp` 垂直净空；`SpatialEyeSliderRail` 接入 `SliderDragArbiter` 方向仲裁（纵向滑动立即放行给父容器 `verticalScroll`，横向拖拽或单击才消费）与 `±24 dp` 注视放大吸附，与系统 `AudioManager.STREAM_MUSIC` 双向实时同步；
-  - `ObsidianSheet` 弹窗采用通透中性炭黑渐变（透出原生 `BasicSheet` `Material.Thick` 空间景深）、顶缘高光描边与 `.zOffset { 8.dp.toPx() }` 前景分离。
+  - `ObsidianSheet` 弹窗采用 `Material.Regular` + 深炭黑烟熏渐变（避免 `Material.Thick` 发白发浑）与克制顶缘高光描边；`.zOffset { 8.dp.toPx() }` **必须**置于 `.padding(24.dp, 22.dp)` 之前，保证弹窗内 `×` 与边缘控件悬停放大零裁切；
+  - **立体空间交互动效与程序化音效（`SpatialFeedback.kt` / `SpatialSoundEffects.kt`，`v1.0.40`）**：Emby 详情页收藏与 B 站详情页/右翼的点赞、1/2 枚投币、收藏、追番与三连保持克制中性烟熏玻璃底（仅图标带宝石色点缀，杜绝荧光脏底）；主窗口内按钮触发时按 `positionInWindow()` 临时挂载非触摸悬浮 `Augment`（`280×240 dp`, `z = +44 dp`, `MakeAugmentNonTouchable("SpatialBurst")`），即使位于 Emby 右上角也能无裁切向 3D 空间绽放双层光波、立体星尘、前弹大图标与 `720°` 翻转鎏金硬币，并配合 48 kHz 纯程序化玻璃钟琴/金属投币音效。
 - **对称 `±16°` 左右双翼、等宽眼控 Tab 与 2D/3D 隔离（`v1.0.40`）**：
   - Emby/Jellyfin 追剧左翼 `SeriesEpisodeLeftWing`（`SeriesWing.kt`：`304 dp`, `+16°`, `z = 28 dp`, `34 dp` 关闭键，支持院内多季切换、正序/倒序切换与自动定位当前集），与右侧技术设置抽屉彻底解耦；
   - B 站左翼 `BiliLeftWing`（`BiliWings.kt`：`312 dp`, `+16°`, `z = 28 dp`, `34 dp` 关闭键）：支持 Photon 气泡弹幕流与带 **16:9 封面缩略图 + 正序/倒序** 的分 P/合集选集；
