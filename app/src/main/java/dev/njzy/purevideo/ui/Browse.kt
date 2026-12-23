@@ -2905,6 +2905,7 @@ fun Browse(l: Library) {
         }
 
         val offlineTasks by l.offline.tasks.collectAsState()
+        var detailEpisodesReversed by remember(p.hero?.id, p.selectedSeasonId) { mutableStateOf(false) }
         val isEmptyLoading = l.busy && p.hero == null && p.sections.all { it.entries.isEmpty() }
         if (isEmptyLoading) {
             BrowseSkeletonContent(l = l, winW = winW, winH = winH)
@@ -3374,15 +3375,29 @@ fun Browse(l: Library) {
                                     )
                                 }
                             }
-                            if (epCount > 0 && l.s.isMediaServer) {
-                                OfflineDownloadStatusOrb(
-                                    task = null,
-                                    size = 34.dp,
-                                    iconSize = 16.dp,
-                                    subtle = true,
-                                    idleLabel = "离线缓存本季剧集",
-                                    onClick = { l.seasonDownloadSheetOpen = true },
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (epCount > 1) {
+                                    Pill(
+                                        name = if (detailEpisodesReversed) "倒序" else "正序",
+                                        icon = icons.SwapVert,
+                                        compact = true,
+                                    ) {
+                                        detailEpisodesReversed = !detailEpisodesReversed
+                                    }
+                                }
+                                if (epCount > 0 && l.s.isMediaServer) {
+                                    OfflineDownloadStatusOrb(
+                                        task = null,
+                                        size = 34.dp,
+                                        iconSize = 16.dp,
+                                        subtle = true,
+                                        idleLabel = "离线缓存本季剧集",
+                                        onClick = { l.seasonDownloadSheetOpen = true },
+                                    )
+                                }
                             }
                         } else {
                             Row(
@@ -3424,6 +3439,15 @@ fun Browse(l: Library) {
                                         color = PVColors.textTertiary,
                                     )
                                 }
+                                if (epCount > 1) {
+                                    Pill(
+                                        name = if (detailEpisodesReversed) "倒序" else "正序",
+                                        icon = icons.SwapVert,
+                                        compact = true,
+                                    ) {
+                                        detailEpisodesReversed = !detailEpisodesReversed
+                                    }
+                                }
                                 if (epCount > 0 && l.s.isMediaServer) {
                                     OfflineDownloadStatusOrb(
                                         task = null,
@@ -3457,6 +3481,13 @@ fun Browse(l: Library) {
                             isDetailParts -> "选集"
                             else -> sec.name
                         }
+
+                    val isReversibleEpisodeSection =
+                        detail &&
+                            sec.entries.size > 1 &&
+                            (sec.action == "play" || isDetailParts || sec.name == "正片" || sec.name == "剧集")
+                    val showSectionReverseToggle =
+                        isReversibleEpisodeSection && !hideRedundantSeriesEpisodesHeader && sec.name != "剧集"
 
                     if (isDetailCreator && hasDetailParts) {
                         // Already elegantly placed right-aligned on the 选集 header row
@@ -3500,7 +3531,7 @@ fun Browse(l: Library) {
                                         )
                                         if (sec.entries.size > 1) {
                                             PVText(
-                                                if (isDetailParts) "共 ${sec.entries.size} 集"
+                                                if (isDetailParts || sec.name == "正片") "共 ${sec.entries.size} 集"
                                                 else "${sec.entries.size}",
                                                 style =
                                                     PicoTheme.typography.labelMedium.copy(
@@ -3511,8 +3542,20 @@ fun Browse(l: Library) {
                                             )
                                         }
                                     }
-                                    if (isDetailParts && detailCreators.isNotEmpty()) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        if (showSectionReverseToggle) {
+                                            Pill(
+                                                name = if (detailEpisodesReversed) "倒序" else "正序",
+                                                icon = icons.SwapVert,
+                                                compact = true,
+                                            ) {
+                                                detailEpisodesReversed = !detailEpisodesReversed
+                                            }
+                                        }
+                                        if (isDetailParts && detailCreators.isNotEmpty()) {
                                             detailCreators.forEach { creator -> CreatorChip(l, creator) }
                                         }
                                     }
@@ -3520,8 +3563,11 @@ fun Browse(l: Library) {
                             }
                         }
 
-                        val slotKeys = buildStableEntrySlotKeys(idx, sec.name, sec.entries)
-                        val keyedEntries = sec.entries.zip(slotKeys)
+                        val displayEntries =
+                            if (isReversibleEpisodeSection && detailEpisodesReversed) sec.entries.asReversed()
+                            else sec.entries
+                        val slotKeys = buildStableEntrySlotKeys(idx, sec.name, displayEntries)
+                        val keyedEntries = displayEntries.zip(slotKeys)
 
                         when {
                             files && l.fileViewMode == FileViewMode.GRID -> {
@@ -3604,8 +3650,12 @@ fun Browse(l: Library) {
 
                             isDetailParts -> {
                                 item(key = "parts_row:$idx:${sec.name}") {
+                                    val rowState = f.horizontal.getOrPut(idx) { LazyListState() }
+                                    LaunchedEffect(detailEpisodesReversed) {
+                                        if (isReversibleEpisodeSection) rowState.scrollToItem(0)
+                                    }
                                     LazyRow(
-                                        state = f.horizontal.getOrPut(idx) { LazyListState() },
+                                        state = rowState,
                                         contentPadding = PaddingValues(horizontal = 42.dp),
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
@@ -3621,8 +3671,12 @@ fun Browse(l: Library) {
 
                             sec.name.isNotEmpty() && !sec.grid -> {
                                 item(key = "shelf_row:$idx:${sec.name}") {
+                                    val rowState = f.horizontal.getOrPut(idx) { LazyListState() }
+                                    LaunchedEffect(detailEpisodesReversed) {
+                                        if (isReversibleEpisodeSection) rowState.scrollToItem(0)
+                                    }
                                     LazyRow(
-                                        state = f.horizontal.getOrPut(idx) { LazyListState() },
+                                        state = rowState,
                                         contentPadding = PaddingValues(horizontal = 38.dp),
                                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     ) {

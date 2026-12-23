@@ -56,6 +56,7 @@ private fun formatDetailPubdate(sec: Long): String {
  *   - 标签: horizontal frosted-glass Tag capsules (tap searches that tag!)
  *   - 评论 >: 4 horizontal hot comment preview cards (tap expands full nested reply overlay!)
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BiliUgcDetailView(
     l: Library,
@@ -343,13 +344,15 @@ fun BiliUgcDetailView(
                         Spacer(Modifier.height(2.dp))
 
                         // Action Row: Primary White Play Pill + Real-Count Smoked-Glass Action Pills
+                        // Uses non-clipping FlowRow instead of horizontalScroll so hover-scale never clips
+                        // the leftmost Play pill and the trailing action pill never gets chopped at the edge.
                         val playLabel =
                             if (hero.progress > 0L) "继续观看  ${clock(hero.progress)}"
                             else "播放"
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        FlowRow(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Pill(
                                 name = playLabel,
@@ -488,15 +491,57 @@ fun BiliUgcDetailView(
             // 3. Multi-P / UGC Season Episodes (if > 1 part or season exists)
             if (parts.size > 1) {
                 item(key = "detail_parts") {
+                    var partsReversed by remember(hero.id) { mutableStateOf(false) }
+                    val partsRowState = rememberLazyListState()
+                    val indexedParts = remember(parts, partsReversed) {
+                        val list = parts.mapIndexed { idx, part -> idx + 1 to part }
+                        if (partsReversed) list.asReversed() else list
+                    }
+                    LaunchedEffect(partsReversed) {
+                        partsRowState.scrollToItem(0)
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        BiliDetailSectionHeader("选集", "共 ${parts.size} P")
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 42.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                PVText(
+                                    "选集",
+                                    style =
+                                        PicoTheme.typography.headlineSmall.copy(
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = (-0.2).sp,
+                                        ),
+                                    color = Color.White.copy(alpha = 0.94f),
+                                )
+                                PVText(
+                                    "共 ${parts.size} P",
+                                    style = PicoTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                                    color = Color.White.copy(alpha = 0.56f),
+                                )
+                            }
+                            Pill(
+                                name = if (partsReversed) "倒序" else "正序",
+                                icon = icons.SwapVert,
+                                compact = true,
+                            ) {
+                                partsReversed = !partsReversed
+                            }
+                        }
                         LazyRow(
+                            state = partsRowState,
                             contentPadding = PaddingValues(horizontal = 42.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            itemsIndexed(parts, key = { idx, item -> "p_${item.version}_$idx" }) { idx, part ->
+                            items(indexedParts, key = { (pNum, item) -> "p_${item.version}_$pNum" }) { (pNum, part) ->
                                 BiliPartChipCard(
-                                    index = idx + 1,
+                                    index = pNum,
                                     entry = part,
                                     selected = part.version == hero.version,
                                 ) {

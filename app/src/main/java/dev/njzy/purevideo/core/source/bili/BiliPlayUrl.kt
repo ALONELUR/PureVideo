@@ -525,7 +525,6 @@ class BiliPlayUrl(
                 put("fourk", 1)
                 put("fnver", 0)
                 put("fnval", 4048)
-                put("gaia_source", "view-card")
                 if (!client.isVip) put("try_look", 1)
             }
 

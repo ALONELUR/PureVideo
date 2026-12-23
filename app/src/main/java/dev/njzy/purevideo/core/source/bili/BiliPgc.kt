@@ -373,7 +373,6 @@ class BiliPgc(private val client: BiliClient) {
                 put("is_main_page", "true")
                 put("need_fragment", "true")
                 put("support_multi_audio", "true")
-                put("drm_tech_type", 2)
                 if (!client.isVip) put("try_look", 1)
             }
 

@@ -431,36 +431,75 @@ class BiliFeed(
             }
         }
 
-        // 11. Zone Feed (`zone:<rid>`) — supports both classic rid (< 1000) and legacy 10xx region feed
+        // 11. Zone Feed (`zone:<rid>`) — live-verified dual-endpoint resolver:
+        // `x/web-interface/dynamic/region` was deprecated by Bilibili (returns -404 across all zones).
+        // Page 1 prefers `ranking/v2` (hot curated list, supports 18/20 zones incl. 影视/汽车/运动/动物圈)
+        // and falls back to `newlist` (paginated, supports 番剧/国创 & page 2+ across 16/20 zones).
         if (n.startsWith("zone:")) {
             val ridStr = n.substringAfter(':')
             val ridInt = ridStr.toIntOrNull() ?: 1
-            val rawRows =
-                if (ridInt >= 1000) {
-                    client.apiData(
-                            web + "region/feed/rcmd",
-                            mapOf(
-                                "from_region" to ridStr,
-                                "display_id" to (page + refreshSeq).coerceAtLeast(1),
-                                "request_cnt" to 16,
-                            ),
-                        )
-                        .rows("archives")
-                } else {
-                    client.apiData(
-                            web + "dynamic/region",
-                            mapOf(
-                                "rid" to ridInt,
-                                "pn" to (page + refreshSeq).coerceAtLeast(1),
-                                "ps" to 16,
-                            ),
-                        )
-                        .rows("archives")
+            val rankingOnlyRids = setOf(181, 223, 234, 217)
+            val useRankingPrimary = page == 1 && refreshSeq == 0 && ridInt !in setOf(13, 167)
+            var entries: List<Entry> = emptyList()
+            var hasMore = false
+
+            if (useRankingPrimary) {
+                val ranked =
+                    runCatching {
+                        val rankData =
+                            client.apiData(
+                                web + "ranking/v2",
+                                mapOf("rid" to ridInt, "type" to "all"),
+                                "${BILI_HOME}v/popular/rank/all",
+                            )
+                        parseBiliPopularList(rankData).first
+                    }.getOrDefault(emptyList())
+                if (ranked.isNotEmpty()) {
+                    entries = ranked.take(40)
+                    hasMore = ridInt !in rankingOnlyRids
                 }
-            val entries = rawRows.mapNotNull { parseBiliFeedCard(it) }
+            }
+
+            if (entries.isEmpty()) {
+                val effectivePn =
+                    if (useRankingPrimary) (page + refreshSeq).coerceAtLeast(1)
+                    else (page + refreshSeq).coerceAtLeast(1)
+                val newlistEntries =
+                    runCatching {
+                        client.apiData(
+                                web + "newlist",
+                                mapOf(
+                                    "rid" to ridInt,
+                                    "pn" to effectivePn,
+                                    "ps" to 16,
+                                ),
+                            )
+                            .rows("archives")
+                            .mapNotNull { parseBiliFeedCard(it) }
+                    }.getOrDefault(emptyList())
+                if (newlistEntries.isNotEmpty()) {
+                    entries = newlistEntries
+                    hasMore = true
+                } else if (!useRankingPrimary) {
+                    // Refresh or fallback on ranking-only zones (影视 181 / 汽车 223 / 运动 234 / 动物圈 217)
+                    val ranked =
+                        runCatching {
+                            val rankData =
+                                client.apiData(
+                                    web + "ranking/v2",
+                                    mapOf("rid" to ridInt, "type" to "all"),
+                                    "${BILI_HOME}v/popular/rank/all",
+                                )
+                            parseBiliPopularList(rankData).first
+                        }.getOrDefault(emptyList())
+                    entries = ranked.take(40)
+                    hasMore = false
+                }
+            }
+
             return Page(
                 sections = listOf(Section("", entries, wide = true, action = "detail", grid = true)),
-                next = entries.isNotEmpty(),
+                next = hasMore,
             )
         }
 

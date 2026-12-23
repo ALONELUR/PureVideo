@@ -2,6 +2,7 @@ package dev.njzy.purevideo.player
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.media3.common.*
 import androidx.media3.common.util.*
 import androidx.media3.datasource.*
@@ -18,10 +19,12 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
+import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 
 class SpeedTransferListener(private val meter: TransferSpeedMeter) : TransferListener {
@@ -469,11 +472,15 @@ fun isChunkFailoverEligible(error: Throwable): Boolean {
             is ConnectException,
             is UnknownHostException,
             is SSLHandshakeException,
+            is SSLException,
+            is ProtocolException,
             is EOFException,
             is SocketException -> return true
             is HttpDataSource.HttpDataSourceException -> {
-                // Any non-InvalidResponseCode HttpDataSourceException (e.g. open/read IO failure) is eligible
-                if (cur.cause == null) return true
+                // Any non-InvalidResponseCode HttpDataSourceException (e.g. HTTP/2 stream reset, TLS/IO failure) is eligible
+                if (cur.cause == null || cur.cause !is HttpDataSource.InvalidResponseCodeException) {
+                    return true
+                }
             }
         }
         cur = cur.cause
@@ -629,6 +636,17 @@ class ResilientChunkedStreamEngine(
                 runCatching { upstream.close() }
                 upstreamOpen = false
                 lastError = e
+                runCatching {
+                    val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
+                    val codeTag =
+                        (e as? HttpDataSource.InvalidResponseCodeException)?.responseCode?.let { " HTTP $it" }
+                            ?: (e as? ChunkHttpStatusException)?.responseCode?.let { " HTTP $it" }
+                            ?: ""
+                    Log.w(
+                        "PureVideoChunk",
+                        "chunk fail host=$host pos=$currentPos req=$reqLen attempt=${attempt + 1}/$maxAttempts$codeTag err=${e.javaClass.simpleName}",
+                    )
+                }
                 val hasNext = attempt + 1 < maxAttempts
                 if (!hasNext || !isChunkFailoverEligible(e)) {
                     throw e

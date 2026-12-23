@@ -1773,6 +1773,17 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                 }
 
                 override fun onPlayerError(e: PlaybackException) {
+                    runCatching {
+                        android.util.Log.w(
+                            "PureVideoPlay",
+                            "onPlayerError code=${e.errorCode} (${e.errorCodeName}) " +
+                                "cause=${e.cause?.javaClass?.simpleName} " +
+                                "msg=${e.cause?.message?.take(120).orEmpty()} " +
+                                "host=${dev.njzy.purevideo.core.source.bili.extractUrlHost(t.url)} " +
+                                "audioHost=${dev.njzy.purevideo.core.source.bili.extractUrlHost(t.audio)} " +
+                                "qn=${t.selectedVideoQn} audioId=${t.selectedAudioId} live=${t.isLive}",
+                        )
+                    }
                     // Multi-node HLS failover for live rooms: immediately rotate to the next unused node URL
                     if (t.isLive && t.videoUrls.size > 1) {
                         triedFallbackVideoUrls += t.url
