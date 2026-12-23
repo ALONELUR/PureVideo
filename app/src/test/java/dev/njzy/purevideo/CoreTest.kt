@@ -15,8 +15,24 @@ import dev.njzy.purevideo.core.source.bili.BILI_DISCOVER_INDEX_ITEMS
 import dev.njzy.purevideo.core.source.bili.BILI_DISCOVER_ZONE_ITEMS
 import dev.njzy.purevideo.core.source.bili.BILI_POPULAR_NAV_ITEMS
 import dev.njzy.purevideo.core.source.bili.BILI_SEARCH_FILTERS
+import dev.njzy.purevideo.core.source.bili.BiliActionResult
 import dev.njzy.purevideo.core.source.bili.BiliCredentials
 import dev.njzy.purevideo.core.source.bili.BiliWbiKeyCache
+import dev.njzy.purevideo.core.source.bili.applyOptimisticInteraction
+import dev.njzy.purevideo.core.source.bili.applyOptimisticReplyLike
+import dev.njzy.purevideo.core.source.bili.buildBiliCoinForm
+import dev.njzy.purevideo.core.source.bili.buildBiliFavoriteDealForm
+import dev.njzy.purevideo.core.source.bili.buildBiliLikeForm
+import dev.njzy.purevideo.core.source.bili.buildBiliPgcFollowForm
+import dev.njzy.purevideo.core.source.bili.buildBiliRelationForm
+import dev.njzy.purevideo.core.source.bili.buildBiliReplyLikeForm
+import dev.njzy.purevideo.core.source.bili.buildBiliTripleForm
+import dev.njzy.purevideo.core.source.bili.computeFavoriteFolderDiff
+import dev.njzy.purevideo.core.source.bili.parseBiliArchiveRelation
+import dev.njzy.purevideo.core.source.bili.parseBiliFavFoldersForEntry
+import dev.njzy.purevideo.core.source.bili.resolveInteractionOutcome
+import dev.njzy.purevideo.core.source.bili.translateBiliActionError
+import dev.njzy.purevideo.core.source.bili.validateBiliActionCsrf
 import dev.njzy.purevideo.core.source.bili.LIVE_OP_AUTH
 import dev.njzy.purevideo.core.source.bili.LIVE_OP_HEARTBEAT
 import dev.njzy.purevideo.core.source.bili.LIVE_OP_MESSAGE
@@ -8350,5 +8366,303 @@ class CoreTest {
         val swapped = target.withBiliStreams(video = null, audioOpt = null)
         assertTrue(swapped.isLive)
         assertEquals(12345L, swapped.liveRoomId)
+    }
+
+    // =========================================================================
+    // Phase 3: Bilibili Interactions (BiliActions) Unit Tests
+    // =========================================================================
+
+    @Test
+    fun biliArchiveRelationParserHandlesIntAndBooleanPayloads() {
+        val full =
+            parseBiliArchiveRelation(
+                JSONObject(
+                    """{"attention": true, "favorite": true, "like": true, "coin": 2}"""
+                )
+            )
+        assertTrue(full.liked)
+        assertEquals(2, full.coins)
+        assertTrue(full.coined)
+        assertTrue(full.favorited)
+        assertTrue(full.following)
+
+        val numeric =
+            parseBiliArchiveRelation(
+                JSONObject(
+                    """{"attention": 1, "favorite": 0, "like": 1, "coin": 1}"""
+                )
+            )
+        assertTrue(numeric.liked)
+        assertEquals(1, numeric.coins)
+        assertFalse(numeric.favorited)
+        assertTrue(numeric.following)
+
+        val clamped =
+            parseBiliArchiveRelation(
+                JSONObject("""{"like": false, "coin": 9, "favorite": false, "attention": false}""")
+            )
+        assertEquals(2, clamped.coins)
+        assertEquals(EntryInteractionState(), parseBiliArchiveRelation(null))
+    }
+
+    @Test
+    fun biliActionCsrfGuardBlocksGuestAndMissingBiliJct() {
+        val guestBlocked = validateBiliActionCsrf(isLoggedIn = false, csrf = "")
+        assertNotNull(guestBlocked)
+        assertFalse(guestBlocked!!.ok)
+        assertTrue(guestBlocked.requiresLogin)
+        assertEquals(-101, guestBlocked.code)
+
+        val missingCsrf = validateBiliActionCsrf(isLoggedIn = true, csrf = "   ")
+        assertNotNull(missingCsrf)
+        assertFalse(missingCsrf!!.ok)
+        assertTrue(missingCsrf.requiresLogin)
+        assertEquals(-111, missingCsrf.code)
+
+        val ok = validateBiliActionCsrf(isLoggedIn = true, csrf = "deadbeef123456")
+        assertNull(ok)
+    }
+
+    @Test
+    fun biliLikeAndCoinFormBuildersEncodeExpectedParameters() {
+        val likeForm = buildBiliLikeForm("BV1xx411c7mD", like = true, csrf = "jct_tok")
+        assertEquals("BV1xx411c7mD", likeForm["bvid"])
+        assertEquals("1", likeForm["like"])
+        assertEquals("jct_tok", likeForm["csrf"])
+
+        val unlikeForm = buildBiliLikeForm("BV1xx411c7mD", like = false, csrf = "jct_tok")
+        assertEquals("2", unlikeForm["like"])
+
+        val coinForm = buildBiliCoinForm("BV1xx411c7mD", multiply = 5, selectLike = true, csrf = "jct_tok")
+        assertEquals("BV1xx411c7mD", coinForm["bvid"])
+        assertEquals("2", coinForm["multiply"])
+        assertEquals("1", coinForm["select_like"])
+        assertEquals("jct_tok", coinForm["csrf"])
+
+        val coinNoLike = buildBiliCoinForm("BV1xx411c7mD", multiply = 0, selectLike = false, csrf = "jct_tok")
+        assertEquals("1", coinNoLike["multiply"])
+        assertEquals("0", coinNoLike["select_like"])
+    }
+
+    @Test
+    fun biliFavoriteFolderParserAndDiffComputationBuildExactDealForm() {
+        val folders =
+            parseBiliFavFoldersForEntry(
+                JSONObject(
+                    """{
+                        "list": [
+                            {"id": 1001, "title": "默认收藏夹", "media_count": 42, "fav_state": 1},
+                            {"id": 1002, "title": "4K 演示片", "media_count": 8, "fav_state": 0},
+                            {"id": 1003, "title": "稍后精看", "media_count": 5, "fav_state": 1},
+                            {"id": 0, "title": "无效", "media_count": 0, "fav_state": 0}
+                        ]
+                    }"""
+                )
+            )
+        assertEquals(3, folders.size)
+        assertTrue(folders[0].selected)
+        assertFalse(folders[1].selected)
+        assertTrue(folders[2].selected)
+
+        // Keep 1001, add 1002, remove 1003
+        val (addIds, delIds) = computeFavoriteFolderDiff(folders, setOf("1001", "1002"))
+        assertEquals(listOf("1002"), addIds)
+        assertEquals(listOf("1003"), delIds)
+
+        val form = buildBiliFavoriteDealForm("987654", addIds, delIds, "jct_fav")
+        assertEquals("987654", form["rid"])
+        assertEquals("2", form["type"])
+        assertEquals("1002", form["add_media_ids"])
+        assertEquals("1003", form["del_media_ids"])
+        assertEquals("jct_fav", form["csrf"])
+    }
+
+    @Test
+    fun biliTripleRelationPgcAndReplyLikeFormBuilders() {
+        val tripleForm = buildBiliTripleForm("BV1ab411c7mD", "jct1")
+        assertEquals(mapOf("bvid" to "BV1ab411c7mD", "csrf" to "jct1"), tripleForm)
+
+        val followForm = buildBiliRelationForm("up:23333", follow = true, csrf = "jct2")
+        assertEquals("23333", followForm["fid"])
+        assertEquals("1", followForm["act"])
+        assertEquals("11", followForm["re_src"])
+        assertEquals("jct2", followForm["csrf"])
+
+        val unfollowForm = buildBiliRelationForm("23333", follow = false, csrf = "jct2")
+        assertEquals("2", unfollowForm["act"])
+
+        val pgcForm = buildBiliPgcFollowForm("ss:48001", "jct3")
+        assertEquals("48001", pgcForm["season_id"])
+        assertEquals("jct3", pgcForm["csrf"])
+
+        val replyLike = buildBiliReplyLikeForm("778899", 11223344L, like = true, csrf = "jct4")
+        assertEquals("1", replyLike["type"])
+        assertEquals("778899", replyLike["oid"])
+        assertEquals("11223344", replyLike["rpid"])
+        assertEquals("1", replyLike["action"])
+        assertEquals("jct4", replyLike["csrf"])
+
+        val replyUnlike = buildBiliReplyLikeForm("778899", 11223344L, like = false, csrf = "jct4")
+        assertEquals("0", replyUnlike["action"])
+    }
+
+    @Test
+    fun biliOptimisticInteractionUpdatesAndRollsBackOnFailure() {
+        val base =
+            EntryInteractionState(
+                liked = false,
+                coins = 0,
+                favorited = false,
+                following = false,
+                likeCount = 100L,
+                coinCount = 20L,
+                favCount = 50L,
+            )
+
+        // Like optimistic + commit
+        val likedOpt = applyOptimisticInteraction(base, InteractionAction.LIKE)
+        assertTrue(likedOpt.liked)
+        assertEquals(101L, likedOpt.likeCount)
+        assertEquals(
+            likedOpt,
+            resolveInteractionOutcome(base, likedOpt, BiliActionResult(ok = true), InteractionAction.LIKE),
+        )
+
+        // Like failure rollback restores exact previous snapshot
+        assertEquals(
+            base,
+            resolveInteractionOutcome(base, likedOpt, BiliActionResult(ok = false, code = -101), InteractionAction.LIKE),
+        )
+
+        // Coin 2 with selectLike = true lights up both coins and like
+        val coinOpt =
+            applyOptimisticInteraction(
+                current = base,
+                action = InteractionAction.COIN,
+                coinMultiply = 2,
+                coinSelectLike = true,
+            )
+        assertEquals(2, coinOpt.coins)
+        assertEquals(22L, coinOpt.coinCount)
+        assertTrue(coinOpt.liked)
+        assertEquals(101L, coinOpt.likeCount)
+
+        // Favorite toggle off never drops below 0
+        val emptyFav = EntryInteractionState(favorited = true, favCount = 0L)
+        val unfavOpt = applyOptimisticInteraction(emptyFav, InteractionAction.FAVORITE, favoriteTarget = false)
+        assertFalse(unfavOpt.favorited)
+        assertEquals(0L, unfavOpt.favCount)
+    }
+
+    @Test
+    fun biliTripleInteractionReconcilesPartialServerResultAndRollback() {
+        val base =
+            EntryInteractionState(
+                liked = false,
+                coins = 0,
+                favorited = false,
+                likeCount = 10L,
+                coinCount = 5L,
+                favCount = 8L,
+            )
+        val opt = applyOptimisticInteraction(base, InteractionAction.TRIPLE)
+        assertTrue(opt.liked && opt.coined && opt.favorited)
+        assertEquals(2, opt.coins)
+        assertEquals(11L, opt.likeCount)
+        assertEquals(7L, opt.coinCount)
+        assertEquals(9L, opt.favCount)
+
+        // Server succeeded for like + fav, but coin = false (e.g. insufficient balance)
+        val partialRes =
+            BiliActionResult(
+                ok = true,
+                tripleLike = true,
+                tripleCoin = false,
+                tripleFav = true,
+                tripleMultiply = 0,
+            )
+        val reconciled = resolveInteractionOutcome(base, opt, partialRes, InteractionAction.TRIPLE)
+        assertTrue(reconciled.liked)
+        assertFalse(reconciled.coined)
+        assertEquals(0, reconciled.coins)
+        assertTrue(reconciled.favorited)
+        assertEquals(11L, reconciled.likeCount)
+        assertEquals(5L, reconciled.coinCount)
+        assertEquals(9L, reconciled.favCount)
+
+        // Full failure rolls back cleanly
+        val rolledBack = resolveInteractionOutcome(base, opt, BiliActionResult(ok = false), InteractionAction.TRIPLE)
+        assertEquals(base, rolledBack)
+    }
+
+    @Test
+    fun biliReplyLikeOptimisticToggleAndParserActionState() {
+        val parsedLiked =
+            parseBiliReply(
+                JSONObject(
+                    """{
+                        "rpid": 556677,
+                        "like": 42,
+                        "action": 1,
+                        "member": {"uname": "测试评论者", "avatar": "http://i0.hdslb.com/a.jpg"},
+                        "content": {"message": "空间巨幕效果很棒"}
+                    }"""
+                )
+            )
+        assertNotNull(parsedLiked)
+        assertTrue(parsedLiked!!.liked)
+        assertEquals(42, parsedLiked.likes)
+
+        val unliked = applyOptimisticReplyLike(parsedLiked, targetLiked = false)
+        assertFalse(unliked.liked)
+        assertEquals(41, unliked.likes)
+
+        val reLiked = applyOptimisticReplyLike(unliked, targetLiked = true)
+        assertTrue(reLiked.liked)
+        assertEquals(42, reLiked.likes)
+
+        // Floor at 0 when unliking a 0-like reply
+        val zeroReply = parsedLiked.copy(likes = 0, liked = true)
+        assertEquals(0, applyOptimisticReplyLike(zeroReply, targetLiked = false).likes)
+    }
+
+    @Test
+    fun biliUpSpaceHeaderParsesFollowingAndDetailMetaMapsInteractionState() {
+        val upHeader =
+            parseBiliUpSpaceHeader(
+                JSONObject(
+                    """{"mid": 888, "name": "科技UP", "face": "http://i0.hdslb.com/u.jpg", "sign": "hi", "level": 6, "is_followed": true}"""
+                ),
+                JSONObject("""{"follower": 120000, "following": 50}"""),
+            )
+        assertTrue(upHeader.isFollowing)
+        assertEquals("888", upHeader.mid)
+
+        val meta =
+            BiliVideoDetailMeta(
+                bvid = "BV1zz411c7mD",
+                likeCount = 500L,
+                coinCount = 120L,
+                favCount = 300L,
+                liked = true,
+                coined = true,
+                coins = 2,
+                favorited = true,
+                following = true,
+            )
+        val state = meta.toInteractionState()
+        assertTrue(state.liked && state.coined && state.favorited && state.following)
+        assertEquals(2, state.coins)
+        assertEquals(500L, state.likeCount)
+    }
+
+    @Test
+    fun biliActionErrorTranslatorProducesFriendlyMessages() {
+        assertTrue(translateBiliActionError(-101, "", InteractionAction.LIKE).contains("重新扫码"))
+        assertTrue(translateBiliActionError(-111, "", InteractionAction.COIN).contains("安全校验"))
+        assertTrue(translateBiliActionError(-104, "", InteractionAction.COIN).contains("硬币余额不足"))
+        assertTrue(translateBiliActionError(34005, "", InteractionAction.COIN).contains("投币上限"))
+        assertTrue(translateBiliActionError(65006, "", InteractionAction.LIKE).contains("点过赞"))
+        assertTrue(translateBiliActionError(12002, "", InteractionAction.LIKE_COMMENT).contains("不支持点赞"))
     }
 }

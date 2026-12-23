@@ -221,6 +221,7 @@ fun parseBiliUpSpaceHeader(
     val vipLabel = infoData.child("vip").child("label").optString("text").trim()
     val follower = statData.optLong("follower", 0L).coerceAtLeast(0L)
     val following = statData.optLong("following", 0L).coerceAtLeast(0L)
+    val isFollowed = infoData.optBoolean("is_followed", false)
     return AccountProfileHeader(
         mid = mid,
         name = name,
@@ -232,6 +233,7 @@ fun parseBiliUpSpaceHeader(
         followerCount = follower,
         isLoggedIn = true,
         isUpSpace = true,
+        isFollowing = isFollowed,
     )
 }
 

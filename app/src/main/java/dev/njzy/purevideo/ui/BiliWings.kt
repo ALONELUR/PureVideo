@@ -748,8 +748,12 @@ fun BiliQualityContent(a: Session) {
  */
 @Composable
 fun BiliCommentsContent(a: Session, modifier: Modifier = Modifier) {
+    val isBiliUgc = a.t.source.kind == Kind.BILI && !a.t.isLive && a.t.item.id.startsWith("BV")
     LaunchedEffect(a.t.item.aid) {
         a.ensureRepliesLoaded()
+    }
+    LaunchedEffect(a.t.item.id, isBiliUgc) {
+        if (isBiliUgc) a.ensureBiliInteractionLoaded()
     }
     val listState = rememberLazyListState()
 
@@ -768,6 +772,10 @@ fun BiliCommentsContent(a: Session, modifier: Modifier = Modifier) {
     }
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (isBiliUgc) {
+            BiliWingInteractionBar(a = a)
+            HairlineHorizontalDivider()
+        }
         // Header row: Comments count + compact 最热 / 最新 toggle
         Row(
             Modifier.fillMaxWidth(),
@@ -931,23 +939,12 @@ private fun CommentEditorialItem(a: Session, reply: BiliReply) {
                     )
                 }
             }
-            if (reply.likes > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Glyph(PVIcons.ThumbUpSmall, color = PVColors.textTertiary, size = 12.dp)
-                    PVText(
-                        formatCompactCount(reply.likes),
-                        style =
-                            PicoTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontFeatureSettings = "tnum",
-                            ),
-                        color = PVColors.textTertiary,
-                    )
-                }
-            }
+            BiliReplyLikeButton(
+                likes = reply.likes,
+                liked = reply.liked,
+                compact = true,
+                onClick = { a.toggleReplyLike(reply) },
+            )
         }
 
         // Body with clickable ice-blue timestamps
@@ -995,17 +992,12 @@ private fun CommentEditorialItem(a: Session, reply: BiliReply) {
                                         color = PVColors.textSecondary,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (sub.likes > 0) {
-                                        PVText(
-                                            formatCompactCount(sub.likes),
-                                            style =
-                                                PicoTheme.typography.labelSmall.copy(
-                                                    fontSize = 10.5.sp,
-                                                    fontFeatureSettings = "tnum",
-                                                ),
-                                            color = PVColors.textMuted,
-                                        )
-                                    }
+                                    BiliReplyLikeButton(
+                                        likes = sub.likes,
+                                        liked = sub.liked,
+                                        compact = true,
+                                        onClick = { a.toggleReplyLike(sub, rootRpidForSub = reply.rpid) },
+                                    )
                                 }
                                 TimestampedCommentBody(
                                     text = sub.message,

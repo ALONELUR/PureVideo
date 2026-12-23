@@ -112,6 +112,7 @@ class Bili(
     private val pgc = BiliPgc(biliClient)
     private val personal = BiliPersonal(biliClient)
     private val live = BiliLive(biliClient)
+    private val actions = BiliActions(biliClient)
     private val playUrl = BiliPlayUrl(biliClient, pgc, live)
     private val feedImpl = BiliFeed(biliClient, pgc, personal, live)
 
@@ -123,6 +124,37 @@ class Bili(
     fun addToView(bvid: String): Boolean = personal.addToView(bvid)
 
     fun removeFromToView(bvid: String): Boolean = personal.removeFromToView(bvid)
+
+    fun fetchArchiveRelation(bvid: String): EntryInteractionState =
+        actions.fetchArchiveRelation(bvid)
+
+    fun fetchFavoriteFolders(aid: String): List<FavoriteFolderOption> =
+        actions.fetchFavoriteFolders(aid)
+
+    fun likeArchive(bvid: String, like: Boolean): BiliActionResult =
+        actions.likeArchive(bvid, like)
+
+    fun coinArchive(bvid: String, multiply: Int = 1, selectLike: Boolean = true): BiliActionResult =
+        actions.coinArchive(bvid, multiply, selectLike)
+
+    fun dealFavorite(
+        aid: String,
+        bvid: String,
+        addMediaIds: List<String>,
+        delMediaIds: List<String>,
+    ): BiliActionResult = actions.dealFavorite(aid, bvid, addMediaIds, delMediaIds)
+
+    fun tripleArchive(bvid: String): BiliActionResult =
+        actions.tripleArchive(bvid)
+
+    fun modifyRelation(mid: String, follow: Boolean): BiliActionResult =
+        actions.modifyRelation(mid, follow)
+
+    fun followPgcSeason(seasonId: String, follow: Boolean): BiliActionResult =
+        actions.followPgcSeason(seasonId, follow)
+
+    fun likeReply(aid: String, bvid: String, rpid: Long, like: Boolean): BiliActionResult =
+        actions.likeReply(aid, bvid, rpid, like)
 
     fun createLiveDanmakuClient(
         roomId: Long,

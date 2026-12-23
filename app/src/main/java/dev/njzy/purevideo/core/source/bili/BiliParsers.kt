@@ -638,6 +638,7 @@ fun parseBiliReply(j: JSONObject, pinned: Boolean = false): BiliReply? {
         replyCount = j.optInt("rcount", 0).coerceAtLeast(j.optInt("count", 0)),
         pinned = pinned,
         upLiked = upAction.optBoolean("like", false),
+        liked = j.optInt("action", 0) == 1,
         previewReplies = previews,
     )
 }

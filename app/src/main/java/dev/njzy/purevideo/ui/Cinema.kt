@@ -70,9 +70,12 @@ import dev.njzy.puremvc.MvcEngineStats
 import dev.njzy.puremvc.MvcStreamLayout
 import dev.njzy.purevideo.core.model.*
 import dev.njzy.purevideo.core.source.*
+import dev.njzy.purevideo.core.source.bili.applyOptimisticInteraction
+import dev.njzy.purevideo.core.source.bili.applyOptimisticReplyLike
 import dev.njzy.purevideo.core.source.bili.biliColorHintForOption
 import dev.njzy.purevideo.core.source.bili.isAudioDecodePlaybackError
 import dev.njzy.purevideo.core.source.bili.isDecoderOrFormatPlaybackError
+import dev.njzy.purevideo.core.source.bili.resolveInteractionOutcome
 import dev.njzy.purevideo.core.source.bili.selectNextDecodeFallback
 import dev.njzy.purevideo.player.*
 import java.util.concurrent.atomic.AtomicReference
@@ -212,6 +215,12 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     var biliRelated by mutableStateOf(listOf<Entry>())
     var biliMetaLoading by mutableStateOf(false)
     var biliMetaLoaded by mutableStateOf(false)
+    var biliInteraction by mutableStateOf(EntryInteractionState())
+    var biliInteractionBusy by mutableStateOf(false)
+    var biliCoinPickerOpen by mutableStateOf(false)
+    var biliFavSheetOpen by mutableStateOf(false)
+    private var biliInteractionLoadedBvid = ""
+    private val replyLikeInFlight = mutableSetOf<Long>()
     private var repliesLoadedForKey = ""
     private var lastBiliReportMs = 0L
     private var replyJob: Job? = null
@@ -941,6 +950,170 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
         expandedSubReplies.remove(rootRpid)
         subReplyHasMore.remove(rootRpid)
         subReplyPage.remove(rootRpid)
+    }
+
+    fun ensureBiliInteractionLoaded() {
+        val bvid = t.item.id
+        if (t.source.kind != Kind.BILI || t.isLive || !bvid.startsWith("BV")) return
+        if (!t.source.isLoggedInBili) return
+        if (biliInteractionLoadedBvid == bvid) return
+        biliInteractionLoadedBvid = bvid
+        l.scope.launch {
+            val state =
+                withContext(Dispatchers.IO) {
+                    runCatching { activeBili().fetchArchiveRelation(bvid) }.getOrNull()
+                }
+            if (state != null && t.item.id == bvid) {
+                biliInteraction =
+                    biliInteraction.copy(
+                        liked = state.liked,
+                        coins = state.coins,
+                        favorited = state.favorited,
+                        following = state.following,
+                    )
+            }
+        }
+    }
+
+    private fun requireBiliLoggedInForInteraction(): Boolean {
+        if (!t.source.isLoggedInBili) {
+            flashShortcutHud("请先扫码登录哔哩哔哩账号")
+            return false
+        }
+        return true
+    }
+
+    fun performBiliLike() {
+        if (!requireBiliLoggedInForInteraction() || biliInteractionBusy) return
+        val bvid = t.item.id
+        if (!bvid.startsWith("BV")) return
+        val prev = biliInteraction
+        val nextLike = !prev.liked
+        val action = if (nextLike) InteractionAction.LIKE else InteractionAction.UNLIKE
+        val optimistic = applyOptimisticInteraction(prev, action)
+        biliInteraction = optimistic
+        biliInteractionBusy = true
+        touch()
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { activeBili().likeArchive(bvid, nextLike) }
+            biliInteraction = resolveInteractionOutcome(prev, optimistic, res, action)
+            flashShortcutHud(res.message.ifBlank { if (res.ok) (if (nextLike) "已点赞" else "已取消点赞") else "点赞失败" })
+            biliInteractionBusy = false
+        }
+    }
+
+    fun openBiliCoinPicker() {
+        if (!requireBiliLoggedInForInteraction() || biliInteractionBusy) return
+        if (biliInteraction.coins >= 2) {
+            flashShortcutHud("已达到本视频投币上限（最多 2 枚）")
+            return
+        }
+        biliCoinPickerOpen = true
+        touch()
+    }
+
+    fun performBiliCoin(multiply: Int, selectLike: Boolean) {
+        biliCoinPickerOpen = false
+        if (!requireBiliLoggedInForInteraction() || biliInteractionBusy) return
+        val bvid = t.item.id
+        if (!bvid.startsWith("BV")) return
+        val prev = biliInteraction
+        val optimistic =
+            applyOptimisticInteraction(
+                current = prev,
+                action = InteractionAction.COIN,
+                coinMultiply = multiply,
+                coinSelectLike = selectLike,
+            )
+        biliInteraction = optimistic
+        biliInteractionBusy = true
+        touch()
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { activeBili().coinArchive(bvid, multiply, selectLike) }
+            biliInteraction = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.COIN)
+            flashShortcutHud(res.message.ifBlank { if (res.ok) "投币成功" else "投币失败" })
+            biliInteractionBusy = false
+        }
+    }
+
+    fun openBiliFavoriteSheet() {
+        if (!requireBiliLoggedInForInteraction() || biliInteractionBusy) return
+        if (t.item.aid.isBlank()) {
+            flashShortcutHud("缺少视频编号，暂无法收藏")
+            return
+        }
+        biliFavSheetOpen = true
+        touch()
+    }
+
+    fun fetchBiliFavoriteFolders(): List<FavoriteFolderOption> =
+        activeBili().fetchFavoriteFolders(t.item.aid)
+
+    fun performBiliFavoriteDeal(addIds: List<String>, delIds: List<String>, nowFavorited: Boolean) {
+        biliFavSheetOpen = false
+        if (!requireBiliLoggedInForInteraction() || biliInteractionBusy) return
+        val aid = t.item.aid
+        val bvid = t.item.id
+        val prev = biliInteraction
+        val optimistic =
+            applyOptimisticInteraction(
+                current = prev,
+                action = InteractionAction.FAVORITE,
+                favoriteTarget = nowFavorited,
+            )
+        biliInteraction = optimistic
+        biliInteractionBusy = true
+        touch()
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { activeBili().dealFavorite(aid, bvid, addIds, delIds) }
+            biliInteraction = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.FAVORITE)
+            flashShortcutHud(res.message.ifBlank { if (res.ok) "收藏夹已更新" else "收藏更新失败" })
+            biliInteractionBusy = false
+        }
+    }
+
+    fun performBiliTriple() {
+        if (!requireBiliLoggedInForInteraction() || biliInteractionBusy) return
+        val bvid = t.item.id
+        if (!bvid.startsWith("BV")) return
+        val prev = biliInteraction
+        val optimistic = applyOptimisticInteraction(prev, InteractionAction.TRIPLE)
+        biliInteraction = optimistic
+        biliInteractionBusy = true
+        touch()
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { activeBili().tripleArchive(bvid) }
+            biliInteraction = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.TRIPLE)
+            flashShortcutHud(res.message.ifBlank { if (res.ok) "一键三连成功" else "一键三连失败" })
+            biliInteractionBusy = false
+        }
+    }
+
+    fun toggleReplyLike(target: BiliReply, rootRpidForSub: Long? = null) {
+        if (!requireBiliLoggedInForInteraction()) return
+        if (!replyLikeInFlight.add(target.rpid)) return
+        val nextLiked = !target.liked
+        val updated = applyOptimisticReplyLike(target, nextLiked)
+        fun replaceInState(item: BiliReply) {
+            if (rootRpidForSub == null) {
+                replies = replies.map { if (it.rpid == item.rpid) item else it }
+            } else {
+                val cur = expandedSubReplies[rootRpidForSub] ?: return
+                expandedSubReplies[rootRpidForSub] = cur.map { if (it.rpid == item.rpid) item else it }
+            }
+        }
+        replaceInState(updated)
+        touch()
+        val aid = t.item.aid
+        val bvid = t.item.id
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { activeBili().likeReply(aid, bvid, target.rpid, nextLiked) }
+            if (!res.ok) {
+                replaceInState(target)
+                flashShortcutHud(res.message.ifBlank { "评论点赞失败" })
+            }
+            replyLikeInFlight.remove(target.rpid)
+        }
     }
 
     fun ensureBiliMetaLoaded() {
@@ -2652,6 +2825,20 @@ fun Cinema(l: Library, t: PlaybackTarget) {
             SeriesEpisodeLeftWing(a, augmentOffsets)
         }
         if (a.panel != "") Adjust(a, augmentOffsets)
+        if (a.biliCoinPickerOpen) {
+            BiliCoinPickerDialog(
+                alreadyCoins = a.biliInteraction.coins,
+                onDismiss = { a.biliCoinPickerOpen = false },
+                onConfirm = { mul, like -> a.performBiliCoin(mul, like) },
+            )
+        }
+        if (a.biliFavSheetOpen) {
+            BiliFavoriteFoldersSheet(
+                loadFolders = { a.fetchBiliFavoriteFolders() },
+                onDismiss = { a.biliFavSheetOpen = false },
+                onConfirm = { addIds, delIds, nowFav -> a.performBiliFavoriteDeal(addIds, delIds, nowFav) },
+            )
+        }
         if (a.error != "") {
             ObsidianSheet(
                 title = "播放异常",

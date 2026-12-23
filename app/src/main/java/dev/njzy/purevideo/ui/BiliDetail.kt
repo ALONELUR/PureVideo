@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -31,7 +30,7 @@ import com.pico.spatial.ui.foundation.hover.spatialHoverEffectGroup
 import com.pico.spatial.ui.foundation.hover.tween
 import dev.njzy.purevideo.core.model.*
 import dev.njzy.purevideo.core.source.Failure
-import dev.njzy.purevideo.core.source.bili.formatBiliCompactCount
+import dev.njzy.purevideo.core.source.bili.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -76,9 +75,113 @@ fun BiliUgcDetailView(
     val f = l.frame
     val heroTint = rememberHeroAtmosphereColor(l.s, hero.art.ifBlank { hero.banner })
 
+    var interaction by remember(hero.id, meta) { mutableStateOf(meta.toInteractionState()) }
+    var interactionBusy by remember(hero.id) { mutableStateOf(false) }
+    var coinPickerOpen by remember(hero.id) { mutableStateOf(false) }
+    var favSheetOpen by remember(hero.id) { mutableStateOf(false) }
     var inToView by remember(hero.id) { mutableStateOf(meta.inToView) }
     var feedbackToast by remember(hero.id) { mutableStateOf("") }
     var commentsOverlayOpen by remember(hero.id) { mutableStateOf(false) }
+
+    LaunchedEffect(hero.id, l.s.isLoggedInBili) {
+        val bvid = meta.bvid.ifBlank { hero.id }
+        if (l.s.isLoggedInBili && bvid.startsWith("BV")) {
+            val fresh = withContext(Dispatchers.IO) { runCatching { l.shelf.bili.fetchArchiveRelation(bvid) }.getOrNull() }
+            if (fresh != null) {
+                interaction =
+                    interaction.copy(
+                        liked = fresh.liked,
+                        coins = fresh.coins,
+                        favorited = fresh.favorited,
+                        following = fresh.following,
+                    )
+            }
+        }
+    }
+
+    fun requireLoggedInOrToast(): Boolean {
+        if (!l.s.isLoggedInBili) {
+            feedbackToast = "请先扫码登录哔哩哔哩账号"
+            return false
+        }
+        return true
+    }
+
+    fun triggerLikeToggle() {
+        if (!requireLoggedInOrToast() || interactionBusy) return
+        val bvid = meta.bvid.ifBlank { hero.id }
+        val prev = interaction
+        val nextLike = !prev.liked
+        val action = if (nextLike) InteractionAction.LIKE else InteractionAction.UNLIKE
+        val optimistic = applyOptimisticInteraction(prev, action)
+        interaction = optimistic
+        interactionBusy = true
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { l.shelf.bili.likeArchive(bvid, nextLike) }
+            interaction = resolveInteractionOutcome(prev, optimistic, res, action)
+            feedbackToast = res.message.ifBlank { if (res.ok) (if (nextLike) "已点赞" else "已取消点赞") else "点赞操作失败" }
+            interactionBusy = false
+        }
+    }
+
+    fun triggerCoinSubmit(multiply: Int, selectLike: Boolean) {
+        coinPickerOpen = false
+        if (!requireLoggedInOrToast() || interactionBusy) return
+        val bvid = meta.bvid.ifBlank { hero.id }
+        val prev = interaction
+        val optimistic =
+            applyOptimisticInteraction(
+                current = prev,
+                action = InteractionAction.COIN,
+                coinMultiply = multiply,
+                coinSelectLike = selectLike,
+            )
+        interaction = optimistic
+        interactionBusy = true
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { l.shelf.bili.coinArchive(bvid, multiply, selectLike) }
+            interaction = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.COIN)
+            feedbackToast = res.message.ifBlank { if (res.ok) "投币成功" else "投币失败" }
+            interactionBusy = false
+        }
+    }
+
+    fun triggerFavoriteDeal(addIds: List<String>, delIds: List<String>, nowFavorited: Boolean) {
+        favSheetOpen = false
+        if (!requireLoggedInOrToast() || interactionBusy) return
+        val aid = meta.aid.ifBlank { hero.aid }
+        val bvid = meta.bvid.ifBlank { hero.id }
+        val prev = interaction
+        val optimistic =
+            applyOptimisticInteraction(
+                current = prev,
+                action = InteractionAction.FAVORITE,
+                favoriteTarget = nowFavorited,
+            )
+        interaction = optimistic
+        interactionBusy = true
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { l.shelf.bili.dealFavorite(aid, bvid, addIds, delIds) }
+            interaction = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.FAVORITE)
+            feedbackToast = res.message.ifBlank { if (res.ok) "收藏夹已更新" else "收藏更新失败" }
+            interactionBusy = false
+        }
+    }
+
+    fun triggerTriple() {
+        if (!requireLoggedInOrToast() || interactionBusy) return
+        val bvid = meta.bvid.ifBlank { hero.id }
+        val prev = interaction
+        val optimistic = applyOptimisticInteraction(prev, InteractionAction.TRIPLE)
+        interaction = optimistic
+        interactionBusy = true
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { l.shelf.bili.tripleArchive(bvid) }
+            interaction = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.TRIPLE)
+            feedbackToast = res.message.ifBlank { if (res.ok) "一键三连成功" else "一键三连失败" }
+            interactionBusy = false
+        }
+    }
 
     LaunchedEffect(feedbackToast) {
         if (feedbackToast.isNotBlank()) {
@@ -173,16 +276,30 @@ fun BiliUgcDetailView(
                             overflow = TextOverflow.Ellipsis,
                         )
 
-                        // Clickable UP avatar + name + follower count chip
+                        // Clickable UP avatar + name + follower count chip + inline Follow button
                         if (meta.upName.isNotBlank()) {
-                            BiliDetailUpChip(
-                                s = l.s,
-                                name = meta.upName,
-                                avatar = meta.upAvatar,
-                                fansCount = meta.upFansCount,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                if (meta.upMid.isNotBlank()) {
-                                    l.visit(NavigationNode("up:${meta.upMid}", meta.upName, "bili_up"))
+                                BiliDetailUpChip(
+                                    s = l.s,
+                                    name = meta.upName,
+                                    avatar = meta.upAvatar,
+                                    fansCount = meta.upFansCount,
+                                ) {
+                                    if (meta.upMid.isNotBlank()) {
+                                        l.visit(NavigationNode("up:${meta.upMid}", meta.upName, "bili_up"))
+                                    }
+                                }
+                                if (meta.upMid.isNotBlank() && meta.upMid != l.s.accountScope) {
+                                    BiliFollowCreatorButton(
+                                        l = l,
+                                        mid = meta.upMid,
+                                        initialFollowing = interaction.following,
+                                        height = 46.dp,
+                                        onFeedback = { msg -> feedbackToast = msg },
+                                    )
                                 }
                             }
                         }
@@ -244,41 +361,26 @@ fun BiliUgcDetailView(
                             if (hero.progress > 0L) {
                                 Pill("从头播放", icons.Refresh) { l.play(hero, at = 0L) }
                             }
-                            BiliDetailStatPill(
-                                icon = PVIcons.ThumbUpSmall,
-                                label = if (meta.likeCount > 0L) formatBiliCompactCount(meta.likeCount) else "点赞",
-                                active = meta.liked,
-                            ) {
-                                feedbackToast =
-                                    if (!l.s.isLoggedInBili) "请先扫码登录哔哩哔哩账号"
-                                    else "点赞互动将在下一阶段开放"
-                            }
-                            BiliDetailStatPill(
-                                icon = BiliSpatialIcons.Coin,
-                                label = if (meta.coinCount > 0L) formatBiliCompactCount(meta.coinCount) else "投币",
-                                active = meta.coined,
-                            ) {
-                                feedbackToast =
-                                    if (!l.s.isLoggedInBili) "请先扫码登录哔哩哔哩账号"
-                                    else "投币互动将在下一阶段开放"
-                            }
-                            BiliDetailStatPill(
-                                icon = BiliSpatialIcons.Bookmark,
-                                label = if (meta.favCount > 0L) formatBiliCompactCount(meta.favCount) else "收藏",
-                                active = meta.favorited,
-                            ) {
-                                feedbackToast =
-                                    if (!l.s.isLoggedInBili) "请先扫码登录哔哩哔哩账号"
-                                    else "收藏夹互动将在下一阶段开放"
-                            }
-                            BiliDetailStatPill(
-                                icon = if (inToView) icons.Check else BiliSpatialIcons.Clock,
-                                label = if (inToView) "已加稍后再看" else "稍后再看",
-                                active = inToView,
-                            ) {
-                                if (!l.s.isLoggedInBili) {
-                                    l.modal("扫码登录")
-                                } else {
+                            BiliDetailInteractionPills(
+                                state = interaction,
+                                inToView = inToView,
+                                busy = interactionBusy,
+                                onLikeClick = { triggerLikeToggle() },
+                                onCoinClick = {
+                                    if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills
+                                    if (interaction.coins >= 2) {
+                                        feedbackToast = "已达到本视频投币上限（最多 2 枚）"
+                                    } else {
+                                        coinPickerOpen = true
+                                    }
+                                },
+                                onFavClick = {
+                                    if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills
+                                    favSheetOpen = true
+                                },
+                                onTripleClick = { triggerTriple() },
+                                onToViewClick = {
+                                    if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills
                                     val nextState = !inToView
                                     inToView = nextState
                                     l.scope.launch {
@@ -296,8 +398,8 @@ fun BiliUgcDetailView(
                                             feedbackToast = "稍后再看更新失败，请稍后重试"
                                         }
                                     }
-                                }
-                            }
+                                },
+                            )
                         }
                     }
 
@@ -538,6 +640,22 @@ fun BiliUgcDetailView(
                 onDismiss = { commentsOverlayOpen = false },
             )
         }
+
+        if (coinPickerOpen) {
+            BiliCoinPickerDialog(
+                alreadyCoins = interaction.coins,
+                onDismiss = { coinPickerOpen = false },
+                onConfirm = { mul, like -> triggerCoinSubmit(mul, like) },
+            )
+        }
+
+        if (favSheetOpen) {
+            BiliFavoriteFoldersSheet(
+                loadFolders = { l.shelf.bili.fetchFavoriteFolders(meta.aid.ifBlank { hero.aid }) },
+                onDismiss = { favSheetOpen = false },
+                onConfirm = { addIds, delIds, nowFav -> triggerFavoriteDeal(addIds, delIds, nowFav) },
+            )
+        }
     }
 }
 
@@ -632,70 +750,6 @@ private fun BiliDetailUpChip(
                 )
             }
             Glyph(icons.KeyboardArrowRight, color = PVColors.textTertiary, size = 16.dp)
-        }
-    }
-}
-
-@Composable
-private fun BiliDetailStatPill(
-    icon: ImageVector,
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    val group = remember { SpatialHoverEffectGroup.obtain() }
-    Box(
-        Modifier.height(44.dp)
-            .spatialHoverEffectGroup(group)
-            .silentClick(label, onClick)
-            .spatialHoverEffect {
-                animation(tween(durationMillis = 145, easing = FastOutSlowInEasing)) {
-                    scale(if (it.isActive) 1.03f else 1f)
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier.matchParentSize()
-                .clip(CircleShape)
-                .background(if (active) PVColors.accent.copy(alpha = 0.20f) else PVColors.pillDefault)
-                .border(
-                    if (active) 0.85.dp else 0.6.dp,
-                    if (active) PVColors.accent.copy(alpha = 0.56f) else PVColors.borderHairline,
-                    CircleShape,
-                )
-        )
-        Box(
-            Modifier.matchParentSize()
-                .spatialHoverEffect {
-                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
-                        alpha(if (it.isActive) 1f else 0f)
-                    }
-                }
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .border(0.75.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-        )
-        Row(
-            Modifier.padding(horizontal = 15.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Glyph(
-                icon,
-                color = if (active) PVColors.accent else Color.White.copy(alpha = 0.90f),
-                size = 16.dp,
-            )
-            PVText(
-                label,
-                style =
-                    PicoTheme.typography.labelLarge.copy(
-                        fontSize = 13.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        fontFeatureSettings = "tnum",
-                    ),
-                color = if (active) PVColors.accent else PVColors.textPrimary,
-            )
         }
     }
 }
@@ -942,7 +996,44 @@ private fun BiliDetailCommentsOverlay(
     val subHasMore = remember { mutableStateMapOf<Long, Boolean>() }
     val subPage = remember { mutableStateMapOf<Long, Int>() }
     val subLoading = remember { mutableStateMapOf<Long, Boolean>() }
+    val likingRpids = remember { mutableStateMapOf<Long, Boolean>() }
+    var overlayToast by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(overlayToast) {
+        if (overlayToast.isNotBlank()) {
+            delay(2_000L)
+            overlayToast = ""
+        }
+    }
+
+    fun toggleDetailReplyLike(target: BiliReply, rootRpidForSub: Long? = null) {
+        if (!l.s.isLoggedInBili) {
+            overlayToast = "请先扫码登录哔哩哔哩账号"
+            return
+        }
+        if (likingRpids[target.rpid] == true) return
+        val nextLiked = !target.liked
+        val updated = applyOptimisticReplyLike(target, nextLiked)
+        fun replaceInState(item: BiliReply) {
+            if (rootRpidForSub == null) {
+                replies = replies.map { if (it.rpid == item.rpid) item else it }
+            } else {
+                val cur = expandedSubs[rootRpidForSub] ?: return
+                expandedSubs[rootRpidForSub] = cur.map { if (it.rpid == item.rpid) item else it }
+            }
+        }
+        replaceInState(updated)
+        likingRpids[target.rpid] = true
+        l.scope.launch {
+            val res = withContext(Dispatchers.IO) { l.shelf.bili.likeReply(aid, bvid, target.rpid, nextLiked) }
+            if (!res.ok) {
+                replaceInState(target)
+                overlayToast = res.message.ifBlank { "评论点赞失败" }
+            }
+            likingRpids.remove(target.rpid)
+        }
+    }
 
     fun fetchPage(reset: Boolean) {
         if (!reset && (loading || isEnd)) return
@@ -1041,6 +1132,13 @@ private fun BiliDetailCommentsOverlay(
                             color = PVColors.textTertiary,
                         )
                     }
+                    if (overlayToast.isNotBlank()) {
+                        PVText(
+                            overlayToast,
+                            style = PicoTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = PVColors.accent,
+                        )
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1093,6 +1191,8 @@ private fun BiliDetailCommentsOverlay(
                                 expandedSubs = expandedSubs[reply.rpid],
                                 subLoading = subLoading[reply.rpid] == true,
                                 subHasMore = subHasMore[reply.rpid] == true,
+                                onLikeReply = { toggleDetailReplyLike(reply) },
+                                onLikeSubReply = { sub -> toggleDetailReplyLike(sub, rootRpidForSub = reply.rpid) },
                                 onExpandSubs = { fetchSubReplies(reply.rpid, more = false) },
                                 onLoadMoreSubs = { fetchSubReplies(reply.rpid, more = true) },
                                 onCollapseSubs = {
@@ -1135,6 +1235,8 @@ private fun BiliDetailCommentRow(
     expandedSubs: List<BiliReply>?,
     subLoading: Boolean,
     subHasMore: Boolean,
+    onLikeReply: () -> Unit,
+    onLikeSubReply: (BiliReply) -> Unit,
     onExpandSubs: () -> Unit,
     onLoadMoreSubs: () -> Unit,
     onCollapseSubs: () -> Unit,
@@ -1185,19 +1287,11 @@ private fun BiliDetailCommentRow(
                     PVText(meta, style = PicoTheme.typography.labelSmall.copy(fontSize = 11.sp), color = PVColors.textMuted)
                 }
             }
-            if (reply.likes > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Glyph(PVIcons.ThumbUpSmall, color = PVColors.textTertiary, size = 13.dp)
-                    PVText(
-                        formatBiliCompactCount(reply.likes.toLong()),
-                        style = PicoTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
-                        color = PVColors.textTertiary,
-                    )
-                }
-            }
+            BiliReplyLikeButton(
+                likes = reply.likes,
+                liked = reply.liked,
+                onClick = onLikeReply,
+            )
         }
 
         Text(
@@ -1233,13 +1327,12 @@ private fun BiliDetailCommentRow(
                                     color = PVColors.textSecondary,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (sub.likes > 0) {
-                                    PVText(
-                                        formatBiliCompactCount(sub.likes.toLong()),
-                                        style = PicoTheme.typography.labelSmall.copy(fontSize = 11.sp, fontFeatureSettings = "tnum"),
-                                        color = PVColors.textMuted,
-                                    )
-                                }
+                                BiliReplyLikeButton(
+                                    likes = sub.likes,
+                                    liked = sub.liked,
+                                    compact = true,
+                                    onClick = { onLikeSubReply(sub) },
+                                )
                             }
                             Text(
                                 text = sub.message,

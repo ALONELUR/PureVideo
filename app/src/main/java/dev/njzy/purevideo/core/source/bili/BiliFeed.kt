@@ -592,12 +592,14 @@ class BiliFeed(
                 }.getOrDefault(0L)
             } else 0L
 
-        val relJson =
+        val relState =
             if (client.isLoggedIn) {
                 runCatching {
-                    client.apiData("web-interface/archive/relation", mapOf("bvid" to resolvedBvid), videoRef)
-                }.getOrNull()
-            } else null
+                    parseBiliArchiveRelation(
+                        client.apiData("web-interface/archive/relation", mapOf("bvid" to resolvedBvid), videoRef)
+                    )
+                }.getOrDefault(EntryInteractionState())
+            } else EntryInteractionState()
 
         val detailMeta =
             BiliVideoDetailMeta(
@@ -614,10 +616,11 @@ class BiliFeed(
                 likeCount = stat.optLong("like", 0L),
                 coinCount = stat.optLong("coin", 0L),
                 favCount = stat.optLong("favorite", 0L),
-                liked = relJson?.optBoolean("like", false) ?: false,
-                coined = (relJson?.optInt("coin", 0) ?: 0) > 0,
-                favorited = relJson?.optBoolean("favorite", false) ?: false,
-                following = relJson?.optBoolean("attention", false) ?: false,
+                liked = relState.liked,
+                coined = relState.coined,
+                coins = relState.coins,
+                favorited = relState.favorited,
+                following = relState.following,
                 tags = tags,
                 related = relatedVideos,
                 hotReplies = replyPreview?.replies?.take(4).orEmpty(),

@@ -109,6 +109,42 @@ data class AccountProfileHeader(
     val isLoggedIn: Boolean = false,
     val loginExpired: Boolean = false,
     val isUpSpace: Boolean = false,
+    val isFollowing: Boolean = false,
+)
+
+enum class InteractionAction {
+    LIKE,
+    UNLIKE,
+    COIN,
+    FAVORITE,
+    TRIPLE,
+    FOLLOW_CREATOR,
+    UNFOLLOW_CREATOR,
+    FOLLOW_SERIES,
+    UNFOLLOW_SERIES,
+    LIKE_COMMENT,
+    UNLIKE_COMMENT,
+}
+
+data class EntryInteractionState(
+    val liked: Boolean = false,
+    val coins: Int = 0,
+    val favorited: Boolean = false,
+    val following: Boolean = false,
+    val followedSeries: Boolean = false,
+    val likeCount: Long = 0L,
+    val coinCount: Long = 0L,
+    val favCount: Long = 0L,
+) {
+    val coined: Boolean
+        get() = coins > 0
+}
+
+data class FavoriteFolderOption(
+    val id: String,
+    val title: String,
+    val count: Int = 0,
+    val selected: Boolean = false,
 )
 
 data class BiliUpBrief(
@@ -156,6 +192,7 @@ data class BiliVideoDetailMeta(
     val favCount: Long = 0L,
     val liked: Boolean = false,
     val coined: Boolean = false,
+    val coins: Int = if (coined) 1 else 0,
     val favorited: Boolean = false,
     val inToView: Boolean = false,
     val following: Boolean = false,
@@ -163,7 +200,18 @@ data class BiliVideoDetailMeta(
     val related: List<Entry> = emptyList(),
     val hotReplies: List<BiliReply> = emptyList(),
     val totalReplies: Int = 0,
-)
+) {
+    fun toInteractionState(): EntryInteractionState =
+        EntryInteractionState(
+            liked = liked,
+            coins = coins.coerceIn(0, 2),
+            favorited = favorited,
+            following = following,
+            likeCount = likeCount,
+            coinCount = coinCount,
+            favCount = favCount,
+        )
+}
 
 data class Entry(
     val id: String,
@@ -285,6 +333,7 @@ data class BiliReply(
     val replyCount: Int,
     val pinned: Boolean = false,
     val upLiked: Boolean = false,
+    val liked: Boolean = false,
     val previewReplies: List<BiliReply> = emptyList(),
 )
 

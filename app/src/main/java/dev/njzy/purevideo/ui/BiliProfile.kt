@@ -2198,14 +2198,27 @@ fun BiliUpSpaceHeader(
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                BILI_UP_SPACE_SORTS.forEach { sort ->
-                    BiliWhiteActivePill(
-                        label = sort.name,
-                        selected = activeSortId == sort.id,
-                        height = 36.dp,
-                    ) {
-                        onSelectSort(sort.id)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (header.mid.isNotBlank() && header.mid != l.s.accountScope) {
+                    BiliFollowCreatorButton(
+                        l = l,
+                        mid = header.mid,
+                        initialFollowing = header.isFollowing,
+                        height = 44.dp,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BILI_UP_SPACE_SORTS.forEach { sort ->
+                        BiliWhiteActivePill(
+                            label = sort.name,
+                            selected = activeSortId == sort.id,
+                            height = 36.dp,
+                        ) {
+                            onSelectSort(sort.id)
+                        }
                     }
                 }
             }

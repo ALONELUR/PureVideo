@@ -1706,6 +1706,13 @@ fun Hero(
                         } else if (cur.progress > 0 && !isSeriesLike && cur.itemType != "BoxSet") {
                             Pill("从头播放", icons.Refresh) { l.play(cur, 0) }
                         }
+                        if (detail && l.s.kind == Kind.BILI && cur.itemType == "bili_pgc_season") {
+                            BiliPgcFollowButton(
+                                l = l,
+                                seasonId = cur.seriesId.ifBlank { cur.id },
+                                initialFollowed = cur.fav,
+                            )
+                        }
                     }
 
                     if (fillWindow && versions.size > 1) {

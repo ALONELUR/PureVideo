@@ -1,0 +1,857 @@
+package dev.njzy.purevideo.ui
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.foundation.hover.SpatialHoverEffectGroup
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffectGroup
+import com.pico.spatial.ui.foundation.hover.tween
+import dev.njzy.purevideo.core.model.*
+import dev.njzy.purevideo.core.source.bili.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.silentCombinedClick(
+    label: String? = null,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    return this.let { m -> if (label != null) m.semantics { contentDescription = label } else m }
+        .combinedClickable(
+            interactionSource = interaction,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+}
+
+/**
+ * Restrained spatial coin selector (`ObsidianSheet`):
+ * Offers 1-coin / 2-coin choices (respecting already coined count) plus an optional
+ * "同时点赞视频" toggle, all with >= 44 dp eye-hand hit targets.
+ */
+@Composable
+fun BiliCoinPickerDialog(
+    alreadyCoins: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (multiply: Int, selectLike: Boolean) -> Unit,
+) {
+    val maxAdditional = (2 - alreadyCoins.coerceIn(0, 2)).coerceAtLeast(1)
+    var selectedMultiply by remember(alreadyCoins) { mutableIntStateOf(if (maxAdditional >= 2) 2 else 1) }
+    var selectLike by remember { mutableStateOf(true) }
+
+    ObsidianSheet(
+        title = "投币支持",
+        onDismissRequest = onDismiss,
+        width = 440.dp,
+    ) {
+        PVText(
+            if (alreadyCoins == 1) "已投 1 枚硬币，还可再投 1 枚" else "选择要投出的硬币数量",
+            style = PicoTheme.typography.bodySmall.copy(fontSize = 13.sp),
+            color = PVColors.textSecondary,
+        )
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CoinChoiceCard(
+                count = 1,
+                subtitle = "轻度支持",
+                selected = selectedMultiply == 1,
+                enabled = true,
+                modifier = Modifier.weight(1f),
+            ) {
+                selectedMultiply = 1
+            }
+            CoinChoiceCard(
+                count = 2,
+                subtitle = if (maxAdditional < 2) "已达上限" else "大力支持",
+                selected = selectedMultiply == 2 && maxAdditional >= 2,
+                enabled = maxAdditional >= 2,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (maxAdditional >= 2) selectedMultiply = 2
+            }
+        }
+
+        SettingToggleRow(
+            title = "同时点赞视频",
+            checked = selectLike,
+            subtitle = "投币时自动为稿件点赞",
+            onCheckedChange = { selectLike = it },
+        )
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Pill("取消", icons.Close, compact = true) { onDismiss() }
+            Pill("确认投币", icons.Check, white = true, compact = true) {
+                onConfirm(selectedMultiply.coerceAtMost(maxAdditional), selectLike)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoinChoiceCard(
+    count: Int,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier
+            .height(86.dp)
+            .alpha(if (enabled) 1f else 0.42f)
+            .spatialHoverEffectGroup(group)
+            .let { base -> if (enabled) base.silentClick("投 $count 枚硬币", onClick) else base },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(shape)
+                .background(
+                    if (selected) PVColors.accent.copy(alpha = 0.20f)
+                    else Color.White.copy(alpha = 0.06f)
+                )
+                .border(
+                    if (selected) 1.dp else 0.65.dp,
+                    if (selected) PVColors.accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f),
+                    shape,
+                )
+        )
+        if (enabled) {
+            Box(
+                Modifier.matchParentSize()
+                    .spatialHoverEffect {
+                        animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                            alpha(if (it.isActive) 1f else 0f)
+                        }
+                    }
+                    .clip(shape)
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .border(0.9.dp, Color.White.copy(alpha = 0.30f), shape)
+            )
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Glyph(
+                    BiliSpatialIcons.Coin,
+                    color = if (selected) PVColors.accent else Color.White.copy(alpha = 0.90f),
+                    size = 18.dp,
+                )
+                PVText(
+                    "$count 枚硬币",
+                    style =
+                        PicoTheme.typography.titleSmall.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    color = if (selected) PVColors.accent else Color.White,
+                )
+            }
+            PVText(
+                subtitle,
+                style = PicoTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                color = if (selected) PVColors.accent.copy(alpha = 0.84f) else PVColors.textTertiary,
+            )
+        }
+    }
+}
+
+/**
+ * Multi-select Favorite Folders sheet (`ObsidianSheet`):
+ * Fetches `v3/fav/folder/created/list-all?rid=<aid>&type=2`, preserves `fav_state` checkboxes,
+ * and computes exact `(addMediaIds, delMediaIds)` diffs via [computeFavoriteFolderDiff].
+ */
+@Composable
+fun BiliFavoriteFoldersSheet(
+    loadFolders: suspend () -> List<FavoriteFolderOption>,
+    onDismiss: () -> Unit,
+    onConfirm: (addIds: List<String>, delIds: List<String>, nowFavorited: Boolean) -> Unit,
+) {
+    var folders by remember { mutableStateOf<List<FavoriteFolderOption>>(emptyList()) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var loading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf("") }
+    var reloadSeq by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reloadSeq) {
+        loading = true
+        errorMsg = ""
+        val fetched =
+            withContext(Dispatchers.IO) {
+                runCatching { loadFolders() }
+            }
+        val list = fetched.getOrNull()
+        if (list != null) {
+            folders = list
+            selectedIds = list.filter { it.selected }.mapTo(LinkedHashSet()) { it.id }
+            if (list.isEmpty()) errorMsg = "暂无可用收藏夹"
+        } else {
+            errorMsg = "读取收藏夹失败，请重试"
+        }
+        loading = false
+    }
+
+    val (addIds, delIds) =
+        remember(folders, selectedIds) {
+            computeFavoriteFolderDiff(folders, selectedIds)
+        }
+    val hasChanges = addIds.isNotEmpty() || delIds.isNotEmpty()
+
+    ObsidianSheet(
+        title = "选择收藏夹",
+        onDismissRequest = onDismiss,
+        width = 468.dp,
+    ) {
+        when {
+            loading -> {
+                Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CometSpinner(size = 18.dp)
+                        PVText(
+                            "正在读取收藏夹…",
+                            style = PicoTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                            color = PVColors.textSecondary,
+                        )
+                    }
+                }
+            }
+            errorMsg.isNotBlank() && folders.isEmpty() -> {
+                Column(
+                    Modifier.fillMaxWidth().height(160.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                ) {
+                    PVText(errorMsg, color = PVColors.textSecondary)
+                    Pill("重试", icons.Refresh, compact = true) { reloadSeq++ }
+                }
+            }
+            else -> {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 310.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(folders, key = { it.id }) { folder ->
+                        val checked = folder.id in selectedIds
+                        FavoriteFolderCheckRow(
+                            folder = folder,
+                            checked = checked,
+                        ) {
+                            selectedIds =
+                                if (checked) selectedIds - folder.id
+                                else selectedIds + folder.id
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Pill("取消", icons.Close, compact = true) { onDismiss() }
+            Pill(
+                name = if (hasChanges) "保存收藏" else "完成",
+                icon = icons.Check,
+                white = true,
+                compact = true,
+            ) {
+                if (hasChanges) {
+                    onConfirm(addIds, delIds, selectedIds.isNotEmpty())
+                } else {
+                    onDismiss()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoriteFolderCheckRow(
+    folder: FavoriteFolderOption,
+    checked: Boolean,
+    onToggle: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick("${if (checked) "取消勾选" else "勾选"} ${folder.title}", onToggle),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(shape)
+                .background(
+                    if (checked) PVColors.accent.copy(alpha = 0.14f)
+                    else Color.White.copy(alpha = 0.05f)
+                )
+                .border(
+                    if (checked) 0.9.dp else 0.6.dp,
+                    if (checked) PVColors.accent.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.12f),
+                    shape,
+                )
+        )
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.09f))
+                .border(0.85.dp, Color.White.copy(alpha = 0.28f), shape)
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier.size(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (checked) PVColors.accent else Color.Transparent)
+                    .border(
+                        1.2.dp,
+                        if (checked) PVColors.accent else Color.White.copy(alpha = 0.42f),
+                        RoundedCornerShape(6.dp),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (checked) {
+                    Glyph(icons.Check, color = Color(0xFF060709), size = 15.dp)
+                }
+            }
+            PVText(
+                folder.title,
+                modifier = Modifier.weight(1f),
+                style =
+                    PicoTheme.typography.bodyMedium.copy(
+                        fontSize = 14.sp,
+                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                color = if (checked) Color.White else PVColors.textPrimary,
+            )
+            PVText(
+                "${folder.count} 个",
+                style =
+                    PicoTheme.typography.labelSmall.copy(
+                        fontSize = 12.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                color = PVColors.textTertiary,
+            )
+        }
+    }
+}
+
+/**
+ * Reusable spatial interaction capsule (`>= 44 dp` height) supporting optional long-press
+ * (used for long-pressing Like to trigger one-click triple).
+ */
+@Composable
+fun BiliInteractionPill(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    height: Dp = 44.dp,
+    enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        Modifier.height(height)
+            .alpha(if (enabled) 1f else 0.56f)
+            .spatialHoverEffectGroup(group)
+            .let { base ->
+                if (!enabled) base
+                else base.silentCombinedClick(label = label, onClick = onClick, onLongClick = onLongClick)
+            }
+            .spatialHoverEffect {
+                animation(tween(durationMillis = 145, easing = FastOutSlowInEasing)) {
+                    scale(if (it.isActive && enabled) 1.03f else 1f)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(CircleShape)
+                .background(if (active) PVColors.accent.copy(alpha = 0.20f) else PVColors.pillDefault)
+                .border(
+                    if (active) 0.85.dp else 0.6.dp,
+                    if (active) PVColors.accent.copy(alpha = 0.56f) else PVColors.borderHairline,
+                    CircleShape,
+                )
+        )
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive && enabled) 1f else 0f)
+                    }
+                }
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.12f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+        )
+        Row(
+            Modifier.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Glyph(
+                icon,
+                color = if (active) PVColors.accent else Color.White.copy(alpha = 0.90f),
+                size = 16.dp,
+            )
+            PVText(
+                label,
+                style =
+                    PicoTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                color = if (active) PVColors.accent else PVColors.textPrimary,
+            )
+        }
+    }
+}
+
+/**
+ * Detail-page UGC interaction pill group:
+ * `[点赞 (长按三连)]` · `[投币]` · `[收藏]` · `[三连]` · `[稍后再看]`.
+ */
+@Composable
+fun BiliDetailInteractionPills(
+    state: EntryInteractionState,
+    inToView: Boolean,
+    busy: Boolean,
+    onLikeClick: () -> Unit,
+    onCoinClick: () -> Unit,
+    onFavClick: () -> Unit,
+    onTripleClick: () -> Unit,
+    onToViewClick: () -> Unit,
+) {
+    val allTripled = state.liked && state.coined && state.favorited
+    BiliInteractionPill(
+        icon = PVIcons.ThumbUpSmall,
+        label = if (state.likeCount > 0L) formatBiliCompactCount(state.likeCount) else "点赞",
+        active = state.liked,
+        enabled = !busy,
+        onLongClick = onTripleClick,
+        onClick = onLikeClick,
+    )
+    BiliInteractionPill(
+        icon = BiliSpatialIcons.Coin,
+        label = if (state.coinCount > 0L) formatBiliCompactCount(state.coinCount) else "投币",
+        active = state.coined,
+        enabled = !busy,
+        onClick = onCoinClick,
+    )
+    BiliInteractionPill(
+        icon = BiliSpatialIcons.Bookmark,
+        label = if (state.favCount > 0L) formatBiliCompactCount(state.favCount) else "收藏",
+        active = state.favorited,
+        enabled = !busy,
+        onClick = onFavClick,
+    )
+    BiliInteractionPill(
+        icon = BiliSpatialIcons.Sparkle,
+        label = if (allTripled) "已三连" else "三连",
+        active = allTripled,
+        enabled = !busy,
+        onClick = onTripleClick,
+    )
+    BiliInteractionPill(
+        icon = if (inToView) icons.Check else BiliSpatialIcons.Clock,
+        label = if (inToView) "已加稍后再看" else "稍后再看",
+        active = inToView,
+        enabled = !busy,
+        onClick = onToViewClick,
+    )
+}
+
+/**
+ * Creator Follow / Unfollow spatial pill (`>= 44 dp`), shared by `BiliDetail.kt` (next to UP chip)
+ * and `BiliProfile.kt` (`BiliUpSpaceHeader`).
+ */
+@Composable
+fun BiliFollowCreatorButton(
+    l: Library,
+    mid: String,
+    initialFollowing: Boolean,
+    height: Dp = 44.dp,
+    onFeedback: ((String) -> Unit)? = null,
+) {
+    var following by remember(mid, initialFollowing) { mutableStateOf(initialFollowing) }
+    var busy by remember(mid) { mutableStateOf(false) }
+    var inlineToast by remember(mid) { mutableStateOf("") }
+
+    LaunchedEffect(inlineToast) {
+        if (inlineToast.isNotBlank()) {
+            delay(2_000L)
+            inlineToast = ""
+        }
+    }
+
+    fun emitFeedback(msg: String) {
+        if (onFeedback != null) onFeedback(msg) else inlineToast = msg
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BiliInteractionPill(
+            icon = if (following) icons.Check else icons.Add,
+            label = if (following) "已关注" else "关注",
+            active = following,
+            height = height,
+            enabled = !busy,
+        ) {
+            if (!l.s.isLoggedInBili) {
+                emitFeedback("请先扫码登录哔哩哔哩账号")
+                return@BiliInteractionPill
+            }
+            if (mid.isBlank() || busy) return@BiliInteractionPill
+            val prev = following
+            val next = !prev
+            following = next
+            busy = true
+            l.scope.launch {
+                val res =
+                    withContext(Dispatchers.IO) {
+                        l.shelf.bili.modifyRelation(mid, next)
+                    }
+                if (!res.ok) {
+                    following = prev
+                }
+                emitFeedback(res.message.ifBlank { if (res.ok) (if (next) "已关注" else "已取消关注") else "操作失败" })
+                busy = false
+            }
+        }
+        if (onFeedback == null && inlineToast.isNotBlank()) {
+            PVText(
+                inlineToast,
+                style = PicoTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                color = PVColors.textSecondary,
+            )
+        }
+    }
+}
+
+/**
+ * PGC Season Follow / Unfollow pill (`追番 / 已追番`, `>= 44 dp`) mounted in the PGC detail Hero row.
+ */
+@Composable
+fun BiliPgcFollowButton(
+    l: Library,
+    seasonId: String,
+    initialFollowed: Boolean,
+) {
+    val cleanSid = seasonId.removePrefix("ss:").trim()
+    var followed by remember(cleanSid, initialFollowed) { mutableStateOf(initialFollowed) }
+    var busy by remember(cleanSid) { mutableStateOf(false) }
+    var feedback by remember(cleanSid) { mutableStateOf("") }
+
+    LaunchedEffect(feedback) {
+        if (feedback.isNotBlank()) {
+            delay(2_200L)
+            feedback = ""
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        BiliInteractionPill(
+            icon = if (followed) icons.Favorite else icons.FavoriteBorder,
+            label = if (followed) "已追番" else "追番",
+            active = followed,
+            height = 44.dp,
+            enabled = !busy,
+        ) {
+            if (!l.s.isLoggedInBili) {
+                feedback = "请先扫码登录哔哩哔哩账号"
+                return@BiliInteractionPill
+            }
+            if (cleanSid.isBlank() || busy) return@BiliInteractionPill
+            val prev = followed
+            val next = !prev
+            followed = next
+            busy = true
+            l.scope.launch {
+                val res =
+                    withContext(Dispatchers.IO) {
+                        l.shelf.bili.followPgcSeason(cleanSid, next)
+                    }
+                if (!res.ok) {
+                    followed = prev
+                }
+                feedback = res.message.ifBlank { if (res.ok) (if (next) "已加入追番" else "已取消追番") else "操作失败" }
+                busy = false
+            }
+        }
+        if (feedback.isNotBlank()) {
+            Box(
+                Modifier.clip(CircleShape)
+                    .background(Color(0xB80A0C10))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                PVText(
+                    feedback,
+                    style = PicoTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                    color = Color.White.copy(alpha = 0.90f),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact 4-button interaction strip mounted ONLY at the top of the Cinema Right Wing ("评论" tab)
+ * during Bilibili UGC playback. Keeps the bottom player control bar 100% pure and distraction-free.
+ * Every button maintains a `>= 44 dp` gaze/pinch hit target.
+ */
+@Composable
+fun BiliWingInteractionBar(
+    a: Session,
+    modifier: Modifier = Modifier,
+) {
+    val state = a.biliInteraction
+    val allTripled = state.liked && state.coined && state.favorited
+
+    Row(
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        WingInteractionButton(
+            icon = PVIcons.ThumbUpSmall,
+            label = "赞",
+            active = state.liked,
+            enabled = !a.biliInteractionBusy,
+            modifier = Modifier.weight(1f),
+            onLongClick = { a.performBiliTriple() },
+            onClick = { a.performBiliLike() },
+        )
+        WingInteractionButton(
+            icon = BiliSpatialIcons.Coin,
+            label = if (state.coins > 0) "币${state.coins}" else "币",
+            active = state.coined,
+            enabled = !a.biliInteractionBusy,
+            modifier = Modifier.weight(1f),
+            onClick = { a.openBiliCoinPicker() },
+        )
+        WingInteractionButton(
+            icon = BiliSpatialIcons.Bookmark,
+            label = "藏",
+            active = state.favorited,
+            enabled = !a.biliInteractionBusy,
+            modifier = Modifier.weight(1f),
+            onClick = { a.openBiliFavoriteSheet() },
+        )
+        WingInteractionButton(
+            icon = BiliSpatialIcons.Sparkle,
+            label = "三连",
+            active = allTripled,
+            enabled = !a.biliInteractionBusy,
+            modifier = Modifier.weight(1f),
+            onClick = { a.performBiliTriple() },
+        )
+    }
+}
+
+@Composable
+private fun WingInteractionButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier
+            .height(44.dp)
+            .alpha(if (enabled) 1f else 0.56f)
+            .spatialHoverEffectGroup(group)
+            .let { base ->
+                if (!enabled) base
+                else base.silentCombinedClick(label = label, onClick = onClick, onLongClick = onLongClick)
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(shape)
+                .background(
+                    if (active) PVColors.accent.copy(alpha = 0.20f)
+                    else Color.White.copy(alpha = 0.065f)
+                )
+                .border(
+                    if (active) 0.9.dp else 0.6.dp,
+                    if (active) PVColors.accent.copy(alpha = 0.54f) else Color.White.copy(alpha = 0.13f),
+                    shape,
+                )
+        )
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive && enabled) 1f else 0f)
+                    }
+                }
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.11f))
+                .border(0.85.dp, Color.White.copy(alpha = 0.28f), shape)
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Glyph(
+                icon,
+                color = if (active) PVColors.accent else Color.White.copy(alpha = 0.88f),
+                size = 14.dp,
+            )
+            PVText(
+                label,
+                style =
+                    PicoTheme.typography.labelMedium.copy(
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                color = if (active) PVColors.accent else PVColors.textPrimary,
+            )
+        }
+    }
+}
+
+/**
+ * Tactile single-tap comment like pill shared between `BiliDetail.kt` full comments overlay
+ * and `BiliWings.kt` player right wing comment stream.
+ */
+@Composable
+fun BiliReplyLikeButton(
+    likes: Int,
+    liked: Boolean,
+    compact: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    val shape = CircleShape
+    Box(
+        Modifier.heightIn(min = if (compact) 28.dp else 32.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick(if (liked) "取消点赞评论" else "点赞评论", onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(shape)
+                .background(
+                    if (liked) PVColors.accent.copy(alpha = 0.18f)
+                    else Color.White.copy(alpha = 0.04f)
+                )
+                .border(
+                    if (liked) 0.75.dp else 0.5.dp,
+                    if (liked) PVColors.accent.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.10f),
+                    shape,
+                )
+        )
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(shape)
+                .background(Color.White.copy(alpha = 0.11f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.28f), shape)
+        )
+        Row(
+            Modifier.padding(horizontal = if (compact) 7.dp else 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Glyph(
+                PVIcons.ThumbUpSmall,
+                color = if (liked) PVColors.accent else PVColors.textTertiary,
+                size = if (compact) 12.dp else 13.dp,
+            )
+            if (likes > 0 || liked) {
+                PVText(
+                    formatBiliCompactCount(likes.toLong()),
+                    style =
+                        PicoTheme.typography.labelSmall.copy(
+                            fontSize = if (compact) 10.5.sp else 11.5.sp,
+                            fontWeight = if (liked) FontWeight.SemiBold else FontWeight.Normal,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    color = if (liked) PVColors.accent else PVColors.textTertiary,
+                )
+            }
+        }
+    }
+}
