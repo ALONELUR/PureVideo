@@ -56,8 +56,9 @@
 
 ## 5. 屏后无裁切圆角 SDF Photon 柔光与深度排序根修（`ui/Screen.kt` / `ui/Ambient.kt`）
 
-### 5.1 为什么柔光必须挂载在屏后 `Augment`
+### 5.1 为什么柔光必须挂载在屏后 `Augment` 及非触摸穿透铁律（`v1.0.40`）
 B3110 真机实证表明，`WindowContainer` 会将 `SpatialView` 内部的 3D 实体硬裁切在 2D 窗口边界内，导致窗口外任何 3D 光晕 100% 不可见。因此 PureVideo 将动态柔光挂载于独立屏后 `Augment`（`anchor = (0.5, 0.5, 0)`, `offset = DpOffset3D(0, 0, -36dp)`, `enableMaterialBackground = false`），尺寸为 `(videoW + 2*haloDp) × (videoH + 2*haloDp)`，彻底突破窗口裁切且**永不缩小视频画幅（`computeGlowMarginDp == 0f`）**。
+- **B3110 通用眼控死区根修铁律（`MakeAugmentNonTouchable()`，`Design.kt`）**：PICO SDK `6.3.4` 的 `Augment` 底层基于 `PopupLayout`，默认**不会**设置 `FLAG_NOT_TOUCHABLE`。由于屏后柔光向左右各溢出约 `230–400 dp`，未设穿透时该隐形窗口会精准遮挡左翼右侧（`×` / 正序倒序）与右翼最左侧 4 个 Tab 的眼动射线！所有纯视觉装饰型 `Augment`（`Screen.kt` 屏后柔光与 `Controls.kt` `TimelinePreview`）**必须**调用 `MakeAugmentNonTouchable()`，对其宿主 `PopupLayout` 持续锁定 `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE`（使 `InputDispatcher` 的 `touchableRegion = <empty>`，与 PICO SystemUI 装饰层一致）。
 
 ### 5.2 圆角 SDF 光晕与零空转门控
 - **`PhotonGlowBitmapRenderer`**：从 `Eyes.kt`（2D）或 `SpaceMvcEngine`（3D MVC）接收 `24×14` 分区色场（`24 Hz` `AmbientFieldSmoother` 平滑），在高度归一化物理比例空间下使用与 `Eyes.kt` 同源的 **圆角矩形 SDF（`computePhotonGlowRoundedOutDist()`）** 计算外溢距离（传入 `aspect`、`cornerNorm`、`featherNorm`），叠加宽扩散（3-pass 高斯）+ 紧贴内环（1-pass）双层光晕，并在外围保留 **14% 绝对零透明安全边距**，彻底消除矩形边与方角顶出。
@@ -73,19 +74,22 @@ PICO SDK `6.3.4` 的 `VideoMaterial(BlendingMode.TRANSPARENT)` 默认开启 `dep
 
 ## 6. 眼控交互、左右双翼与 `fittedRect` 锚定
 
-- **`CustomHover` 顺序铁律**：`.spatialHoverEffect { ... }` **必须**位于 `.clip(...)`、`.background(...)`、`.border(...)` 之前；海报/视频卡片严禁使用默认白雾 `.spatialHoverEffect()` 或已废弃的 `Modifier.touch()`，而是共用一个 `SpatialHoverEffectGroup` 实现柔和 `1.0 → 1.045` 缩放与 `1.5 dp` 高光描边。
+- **`CustomHover` 顺序与防裁切安全余量铁律（`v1.0.40`）**：`.spatialHoverEffect { ... }` **必须**位于 `.clip(...)`、`.background(...)`、`.border(...)` 之前；海报/视频卡片严禁使用默认白雾 `.spatialHoverEffect()` 或已废弃的 `Modifier.touch()`，而是共用一个 `SpatialHoverEffectGroup` 实现柔和 `1.0 → 1.045` 缩放与 `1.5 dp` 高光描边。凡位于 `horizontalScroll(...)` 或 `zOffset { ... }` 内的可悬停控件（如片头跳过胶囊、Emby 多版本条），**必须**在其内部预留 `6–10 dp` 安全内边距（或改用无裁切 `FlowRow`），防止 hover 放大时四边被紧贴图层裁切。
 - **3D 银幕真空间点击**：`videoEntity` 挂载 `CollisionComponent`（随缩放/去黑边动态更新盒体）+ `InteractableComponent`，合并 `detectSpatialTapGesture` 与 2D `detectTapGestures` 并经 `shouldAcceptScreenTap()`（`240 ms`）去重，无透明前置遮挡层。
-- **`fittedRect` 统一锚定与窗口比例收敛顺序（`OverlayLayout.kt` / `Browse.kt`，`v1.0.34`）**：
+- **`fittedRect` 统一锚定、窗口比例收敛与退出零卡顿切换（`OverlayLayout.kt` / `Browse.kt`，`v1.0.34` / `v1.0.40`）**：
   - 字幕、ASS/PGS 位图、B 站画内弹幕、底控胶囊（**保留 `bottomBarOffsetY = -vertInset + 14f`**）与左右双翼均 1:1 锚定至 `computeFittedVideoRect()`，在 `2.40:1`、`4:3`、`9:16` 与任意缩放窗口下紧贴真实视频边缘；
-  - **窗口比例收敛铁律**：进入播放页、切换画幅比例或自动去黑边调整窗口比例时，必须由 `resolveWindowResizePlan()` 严格串行执行 **`NonUniformResizable`（先解锁）→ `resizeCurrentWindowContainer` → 校验收敛（`hasWindowResizeConverged()` `<= 16 dp`，未收敛自动重试一次）→ `UniformResizable`（收敛后再锁比例）**；**严禁**在 `UniformResizable` 锁定状态下直接变更窗口宽高比，避免 PICO OS 6 强制按旧比例钳位留下大片空隙（并辅以 `evaluatePlayerWindowAspectDrift()` 漂移自愈）。
-- **底控胶囊与互斥浮层（`Controls.kt` / `SpatialTimeline.kt`）**：
+  - **窗口比例收敛铁律**：进入播放页、切换画幅比例或自动去黑边调整窗口比例时，必须由 `resolveWindowResizePlan()` 严格串行执行 **`NonUniformResizable`（先解锁）→ `resizeCurrentWindowContainer` → `snapshotFlow` 实时监听收敛（`hasWindowResizeConverged()` `<= 16 dp`，未收敛超时后重试一次）→ `UniformResizable`（收敛后再锁比例）**；**严禁**在 `UniformResizable` 锁定状态下直接变更窗口宽高比；
+  - **退出播放器返回主页零卡顿铁律（`v1.0.40`）**：实机日志显示 PICO OS 6 窗口缩放仅需 ~14 ms，卡顿根因在于缩放前先按播放器旧尺寸挂载 `Browse`、盲等 220 ms 后又靠 `browseLayoutEpoch++` 二次销毁重建整棵主页树。退出播放器时须在组合期同步置位 `waitingBrowseWindowSettle`，待 `snapshotFlow` 确认窗口恢复至主页独立尺寸（约 40 ms）后**单次挂载** `Browse(l)` 与 `TopNavBar(l)` 并执行 `150 ms` 柔和渐显。
+- **底控胶囊、互斥浮层与滑块滚动仲裁（`Controls.kt` / `SpatialTimeline.kt` / `Design.kt`）**：
   - 底控 `Augment` 使用 **正值 `+7°`**（`RotationAxis3D.X`，pivot `(0.5, 0, 0)`）使面板下沿前倾朝向双眼；剧集播放严格对称 5 键 `[上一集 | -10s | 播放/暂停 | +10s | 下一集]`；
-  - `SpatialTimelinePreviewLane` 改为仅在拖拽/点按进度条时按需挂载独立 `Augment`，底控上方零透明占位遮挡；
-  - 互斥浮层（`VOLUME` / `SPEED` / `SCENE`）声明于底控之后，抬升至 `z = 44 dp` 且留足 `12 dp` 垂直净空；`SpatialEyeSliderRail` 为滑块白点提供独立 `±24 dp` 注视放大吸附，与系统 `AudioManager.STREAM_MUSIC` 双向实时同步（浮层展开 `250 ms`、平时 `800 ms` 轮询 + `VOLUME_CHANGED_ACTION` 广播）。
-- **左右双翼与 2D/3D 隔离**：
-  - Emby/Jellyfin 追剧左翼 `SeriesEpisodeLeftWing`（`SeriesWing.kt`：`304 dp`, `+26°`，支持院内多季切换与自动定位当前集），与右侧技术设置抽屉彻底解耦；
-  - B 站左翼 `+28°` Photon 气泡弹幕流（12s 同义折叠 `×N`、顶底 `DstIn` 羽化、点击空降）与右翼 `-20°` 原生评论及二级楼中楼（`BiliWings.kt`）；
-  - 右侧「银幕」设置面板由 `resolveScreenSettingsVisibility()` 严格隔离 2D 与 3D 选项（2D 下零 3D 杂项，仅在「诊断」底部保留无标签片源手动救援入口）。
+  - `SpatialTimelinePreviewLane` 仅在拖拽/点按进度条时按需挂载独立非触摸 `Augment`（`MakeAugmentNonTouchable("TimelinePreview")`），底控上方零占位遮挡；
+  - 互斥浮层（`VOLUME` / `SPEED` / `SCENE`）声明于底控之后，抬升至 `z = 44 dp` 且留足 `12 dp` 垂直净空；`SpatialEyeSliderRail` 接入 `SliderDragArbiter` 方向仲裁（纵向滑动立即放行给父容器 `verticalScroll`，横向拖拽或单击才消费）与 `±24 dp` 注视放大吸附，与系统 `AudioManager.STREAM_MUSIC` 双向实时同步；
+  - `ObsidianSheet` 弹窗采用通透中性炭黑渐变（透出原生 `BasicSheet` `Material.Thick` 空间景深）、顶缘高光描边与 `.zOffset { 8.dp.toPx() }` 前景分离。
+- **对称 `±16°` 左右双翼、等宽眼控 Tab 与 2D/3D 隔离（`v1.0.40`）**：
+  - Emby/Jellyfin 追剧左翼 `SeriesEpisodeLeftWing`（`SeriesWing.kt`：`304 dp`, `+16°`, `z = 28 dp`, `34 dp` 关闭键，支持院内多季切换、正序/倒序切换与自动定位当前集），与右侧技术设置抽屉彻底解耦；
+  - B 站左翼 `BiliLeftWing`（`BiliWings.kt`：`312 dp`, `+16°`, `z = 28 dp`, `34 dp` 关闭键）：支持 Photon 气泡弹幕流与带 **16:9 封面缩略图 + 正序/倒序** 的分 P/合集选集；
+  - 右侧设置抽屉 `Adjust`（`Controls.kt`：`396 dp`, `-16°`, `z = 28 dp`）：移除顶部 Tab `horizontalScroll`，所有 Tab 等宽平铺（`weight(1f)`, 高度 `>= 44 dp`），统一 `ObsidianOptionRow` / `SettingToggleRow` 全状态 46 dp 眼动高亮；「银幕」面板由 `resolveScreenSettingsVisibility()` 严格隔离 2D 与 3D 选项；
+  - **B 站 1:1 空间发现页与响应式主页骨架屏**：`BiliDiscover.kt` 采用原生通透空间玻璃 + 20 枚手绘多色官方风格分区矢量图标；Emby 首页刷新骨架屏（`BrowseSkeletonContent`）使用响应式 `weight(1f)` 网格与按视口自适应 Hero 高度 + `clipToBounds`，彻底消除小窗/刷新态多区卡片重叠。
 
 ---
 

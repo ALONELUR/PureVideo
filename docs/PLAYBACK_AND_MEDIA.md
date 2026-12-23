@@ -138,3 +138,30 @@
    - `96` 条 `LruCache` 为每条入场弹幕仅首次离屏光栅化一次清晰黑色圆角描边（`Paint.Style.STROKE`）+ 主色填充文字，彻底移除每帧 `setShadowLayer` CPU 高斯模糊与 `measureText`；绘制阶段仅执行像素对齐 `drawBitmap` 并通过双帧延迟回收避免硬件绘制列表竞态，退出播放时完整释放。
 5. **跨 6 分钟分片预拉与左翼零冗余折叠**：
    - `resolveDanmakuSegmentPlan()` 在每 6 分钟分片结束前 `18s` 预拉 `seg + 1`，由 `mergeDanmakuSegments()` 去重合并并保留上一分片末尾 `10s` 活跃弹幕，消除跨分片满屏蒸发；左翼 `BiliDanmakuStreamTab` 先通过 `O(log N)` `computeDanmakuStreamWindowSignature()` 校验 `(startIdx, endExclusive, activeIdx)`，未变化时直接跳过 `foldDanmakuStream()` 正则折叠。
+
+---
+
+## 7. B 站模块化全链路与真机播放失败排查红线（`core/source/bili/*` / `player/Media.kt` / `ui/Cinema.kt`，`v1.0.40`）
+
+### 7.1 致命坑位实证：Media3 `HevcConfig.parseImpl:162` 导致 B 站 SDR 视频起播失败/无限重连
+- **真机与模拟器实证现象**：B 站大量 SDR 稿件起播立即失败并持续“正在重连”，即使网络畅通、CDN HTTP 206 返回正常。
+- **真实堆栈根因**：通过 `PureVideoPlay` / `PureVideoChunk` 抓取实机堆栈证实，Media3 `1.5/1.6` 上游 `androidx.media3.extractor.HevcConfig.parseImpl(HevcConfig.java:162)` 在解析 B 站 SDR **`hev1` (`codecid = 12`)** DASH 初始化段时，未校验 `vpsData.layerInfos` 是否为空就直接调用 `vpsData.layerInfos.get(0)`，抛出 `UnexpectedLoaderException(IndexOutOfBoundsException: index (0) must be less than size (0))`。若外层错误分类未将其识别为容器/解码回退异常，播放器会将其误判为网络断流并反复用同一条 `hev1` 流重连。
+- **双重根修铁律（严禁回退）**：
+  1. **SDR 编码优先级（`BiliCdnSelector.kt` / `BiliPlayUrl.kt`）**：在非 HDR/杜比视界的 SDR 清晰度档位上，强制按 **`AVC (7) > AV1 (13) > HEVC (12)`** 排序，默认起播即绕开缺陷 `hev1` 流；**`HDR10 (qn=125)` 与 `杜比视界 (qn=126)` 仍保持 10-bit `HEVC/DV` 优先**不受影响；
+  2. **容器解析异常自动降级（`Cinema.kt`）**：`isContainerOrDecodeFallbackError()` 显式捕获 `UnexpectedLoaderException` 包装的 `IndexOutOfBoundsException` 与 `ParserException`（`ERROR_CODE_PARSING_*`），触发 `selectNextDecodeFallback()` 立即热切至同清晰度或相邻清晰度的备用编码流，绝不原地死循环重连。
+
+### 7.2 B 站接口风控、CDN 容灾与发现页分区实证红线
+- **严禁误传导致拒流的查询参数**：
+  - `pgc/player/web/v2/playurl`（`BiliPgc.kt`）**严禁**携带 `drm_tech_type=2`（会触发版权流 DRM 限制导致无法播放）；
+  - `x/player/wbi/playurl`（`BiliPlayUrl.kt`）**严禁**携带 `gaia_source=view-card`（容易引发空流或风控拦截）。
+- **多 CDN 字节级热切（`BiliCdnSelector.kt` + `ResilientChunkedDataSource`）**：全量保留 `baseUrl + backupUrl` 并按国内 UPOS 优先、PCDN（`mcdn.bilivideo.cn` / `szbdyd.com`）与 IP 直连降权打分；`ResilientChunkedDataSource` 遇到 HTTP 200 提前 EOF、403/410/503/567、`IOException` 或超时（`isChunkFailoverEligible()`）时，在当前字节偏移无缝切换下一候选 CDN 节点，零黑屏不断流。
+- **发现页 20/20 分区接口迁移（`BiliFeed.kt`）**：旧接口 `x/web-interface/dynamic/region` 已全面返回 `-404 啥都木有`。必须使用 **`x/web-interface/ranking/v2`（首选，覆盖 18/20 分区）+ `x/web-interface/newlist`（兜底与翻页，覆盖 `番剧 13` / `国创 167` 等全部分区）** 双解析器。
+- **直播拉流、`-352` 自愈与 Cookie 续期（`BiliLive.kt` / `BiliClient.kt` / `BiliAuth.kt`）**：补齐 `buvid3/4`、`b_nut`、`b_lsid`、`_uuid` 与 `dm_img_*` WBI 指纹；遇 `-352` / `412` 自动刷新 WBI 密钥与风控 Cookie 并重试一次；扫码登录持久化 `refresh_token`，支持 RSA-OAEP `CorrespondPath` 静默续期；直播间支持 HLS 多线热切与 `BiliLiveDanmakuClient`（WSS + Brotli/Zlib 解压 + 90 Hz 实时弹幕）。
+- **PGC 追番状态一致性（`BiliPgc.kt`）**：`pgc/view/web/season` 主体详情默认不返回个人追番态，必须并行查询 `pgc/view/web/season/user/status` 并合并 `follow` 状态，确保详情页「追番 / 已追番」准确回显。
+
+---
+
+## 8. 乐观 Seek 防回弹与长缓冲实时网速胶囊（`player/PlaybackResilience.kt` / `ui/Cinema.kt`，`v1.0.40`）
+
+- **乐观 Seek 锚定（`PendingSeekTracker`）**：统一接入 `Session.seek()`、`Session.seekChapter()`、ExoPlayer `onPositionDiscontinuity(DISCONTINUITY_REASON_SEEK)` 与 3D MVC `onSnapshot`。拖拽进度条、快捷键跳进或切章节后，UI 立即稳停在目标位置，拦截底层落点前的旧 PTS 回弹；支持精准落点解锁、大 GOP 关键帧推进解锁、连拖覆盖与 `15 s` 超时兜底。
+- **全协议实时网速测算与 350 ms 防闪胶囊（`BandwidthMeterSampler` + `BufferingHudDebounceTracker`）**：基于 `TrafficStats.getUidRxBytes` 滑动窗口覆盖 Emby / Jellyfin / SMB / WebDAV / B 站 / 3D MVC ISO 全部协议；瞬时 Seek 零闪烁，等待超 `350 ms` 后平滑淡入银幕中央烟熏胶囊（`正在定位 · XX MB/s` / `正在缓冲 · XX KB/s`），本地/离线片源自动隐藏网速仅示状态。

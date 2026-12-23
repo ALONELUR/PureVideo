@@ -68,10 +68,10 @@
 | | `core/offline/OfflineDownloadService.kt` | Android 15 `dataSync` 合规前台服务：`purevideo_offline_downloads` 实时进度/网速/暂停继续取消通知、`purevideo_offline_done` 完成通知与 `PendingIntent` 深链 |
 | **媒体源层** | `core/source/Http.kt` | 共享 `OkHttpClient`（安全跨源 302 鉴权剥离）、96 MiB 并发图床缓存 `artClient`、Emby/Jellyfin `MediaBrowser` 鉴权头 |
 | | `core/source/Emby.kt` | Emby 4.x & Jellyfin REST 客户端：多库筛选、Hero 策展 `selectHomeHeroEntries`、ClearLogo、ThemeMedia（`EnableThemeSongs/Videos` + 伪 `theme.strm` 提取隐藏）、合并动画库封面回退（`resolveEmbySeriesFallbackArtwork`）、多版本结构化解析、演职员与相似推荐、片头片尾章节标记、外挂字幕、302 刷新与进度回写 |
-| | `core/source/Bili.kt` | 哔哩哔哩大会员 QR 登录、WBI 签名、推荐/热门/分区/动态/历史/收藏/稍后再看/搜索、DASH/MP4 多画质与音轨协商、XML/Protobuf 弹幕、原生评论与二级楼中楼、云端心跳同步 |
+| | `core/source/Bili.kt` · `core/source/bili/*` | 哔哩哔哩模块化核心门面及 13 个子模块（`BiliModels`/`BiliWbi`/`BiliAuth`/`BiliClient`/`BiliCdnSelector`/`BiliPlayUrl`/`BiliPgc`/`BiliFeed`/`BiliPersonal`/`BiliLive`/`BiliLiveDanmaku`/`BiliActions`/`BiliParsers`）：QR 登录与 RSA-OAEP Cookie 续期、WBI 签名与 `-352` 自愈、6 大频道（推荐/发现 `ranking/v2`+`newlist`/直播/热门/动态/我的）、PGC 番剧与 UGC 多 CDN 打分（SDR 规避 Media3 `HevcConfig` 崩溃）、直播 HLS + WSS 实时弹幕、全套 CSRF 互动闭环 |
 | | `core/source/Smb.kt` | SMB v2/v3 URL 解析与路径拼接、引用计数 20s 保活 `SmbSessionPool`、目录浏览与 NAS 杂项过滤 |
 | | `core/source/Files.kt` | WebDAV（`PROPFIND`、Basic/Digest、302 跳转、同目录外挂字幕配对）与 Android SAF 本机目录浏览 |
-| **播放引擎层** | `player/Media.kt` | Media3 `1.6.1` `ExoPlayer` 封装、轨道选择、B 站 2 MiB 分片 `BiliChunkedDataSource`、同目录外挂字幕主轨识别、`AssCapturingExtractorsFactory` 与实时网速监听 |
+| **播放引擎层** | `player/Media.kt` | Media3 `1.6.1` `ExoPlayer` 封装、轨道选择、多 CDN 字节级热切 `ResilientChunkedDataSource`、同目录外挂字幕主轨识别、`AssCapturingExtractorsFactory` 与实时网速监听 |
 | | `player/ScreenRenderers.java` | 自定义 `DefaultRenderersFactory`：FFmpeg 音频扩展优先、PICO 空间音频主线程安全绑定、DV Profile 8.1 解码器排序与 HEVC 回退、H.264/HEVC SEI 3D 自动探测 |
 | | `player/VideoColorPolicy.kt` | Frame-0 + SPS VUI 双通道 HDR/DV/HDR Vivid 识别、`ColorMappingMode`、零拷贝/前遮罩/`DV_RGBA16F + SCRGB_LINEAR` 判定、`computeVideoTrimMarginRect`、`planSpatialAudio`、分辨率单一真相来源（`VideoResolutionTracker` / `formatVideoResolutionBadge` / `formatVideoSourceInfo`） |
 | | `player/Eyes.kt` | GLES 3.0/2.0 离屏视频处理器：`RGBA16F + SCRGB_LINEAR`（含非 BT.2020 原色兜底与 DV `BT.2020 + POWER 2.16` 线性化）、`DV_RGBA16F`、`BT.2390-10` MaxRGB、`HW_SDR_LIFT`、Perlin C2 羽化、`36×144` 采样 FBO、`BlackBarStabilizer` 单调时钟四边黑边防抖锁死 |
@@ -86,21 +86,23 @@
 | | `player/PgsCueCache.kt` | Media3 PGS 图形字幕区间缓存（Seek 落入已见区间时瞬时恢复显示） |
 | | `player/SeiStereoParser.kt` | H.264/HEVC SEI `payloadType=45` Frame Packing 3D 布局与眼序解析 |
 | | `player/TrueHd.kt` | `DtsHdFramer`（BDAV `0x85` Core + XLL 访问单元拼帧）与音频包辅助 |
-| | `player/PlaybackResilience.kt` | 双管线统一 `PlaybackRetryController`（3 次指数退避 `800 → 1600 → 3000 ms`）与 `formatSpeed` |
+| | `player/PlaybackResilience.kt` | 双管线统一 `PlaybackRetryController`（3 次指数退避 `800 → 1600 → 3000 ms`）、`PendingSeekTracker`（乐观 Seek 防弹回）、`BandwidthMeterSampler`（`TrafficStats` 全协议实时网速）、`BufferingHudDebounceTracker`（350 ms 防闪缓冲胶囊）与 `formatSpeed` |
 | | `probe/AuthReader.java` | 64-bit HTTP Range 读取器：32 MiB LRU、302 直链缓存、12 MiB 异步预读、`256 KiB` 紧凑随机探测与 20×50ms 滑动网速环 |
 | | `androidx/media3/decoder/ffmpeg/FfmpegPcmBridge.java` | 暴露 Media3 FFmpeg 软件解码器给 3D MVC 音频管线 |
-| **空间 UI 层** | `ui/Design.kt` | 单层真烟熏光学玻璃规范（`PVColors`、`frostedGlassIsland`、`obsidianWindow`、`obsidianAugment`）、`ObsidianSheet`、`ObsidianSegmentedControl`、`SpatialEyeSliderRail` |
+| **空间 UI 层** | `ui/Design.kt` | 单层真烟熏光学玻璃规范（`PVColors`、`frostedGlassIsland`、`obsidianWindow`、`obsidianAugment`）、通透层次 `ObsidianSheet`、`ObsidianSegmentedControl`、`SpatialEyeSliderRail`（`SliderDragArbiter` 方向仲裁）、`MakeAugmentNonTouchable()` |
 | | `ui/Icons.kt` | 全套手绘空间矢量图标（`PVIcons`）：Emby/Jellyfin/B 站/WebDAV 单色品牌标、官方比例双 D 标、动态 3 态空间场景图标 |
 | | `ui/CinemaBadges.kt` | 统一 `18 dp` 银白电影微章（`CinemaResolutionBadge`/`CinemaHdrBadge`/`CinemaAtmosBadge`/`Cinema3dBadge`/`FormatBadge`）与启播右上角 `CinemaActivationToast` |
-| | `ui/Library.kt` | 应用主状态机：媒体源切换、导航栈（`Frame`）、搜索历史、双窗口尺寸持久化、视频几何比例同步、预热句柄清理 |
-| | `ui/Browse.kt` | `HomePage()`、`48 dp` 三段悬浮顶栏（含超 5 库「更多 ⌄」收纳）、Android 16 `ImageDecoder` 图床解码、首页 Hero 5 片轮播与氛围漫染、电影/剧集详情页、`NonUniformResizable → resize → converge → UniformResizable` 窗口编排与 `CaptionBarType` 同步 |
+| | `ui/Library.kt` | 应用主状态机：媒体源切换、导航栈（`Frame`）、`FrameRequestGate` 并发序号守卫、搜索历史、双窗口尺寸持久化、视频几何比例同步、预热句柄清理 |
+| | `ui/Browse.kt` | `HomePage()`、`48 dp` 三段悬浮顶栏（含超 5 库「更多 ⌄」收纳）、Android 16 `ImageDecoder` 图床解码与零滞留刷新、响应式首页骨架屏、Hero 5 片轮播与氛围漫染、电影/剧集详情页（含正序/倒序）、`NonUniformResizable → resize → snapshotFlow converge → UniformResizable` 零卡顿窗口切换与 `CaptionBarType` 同步 |
+| | `ui/BiliProfile.kt` · `ui/BiliDiscover.kt` · `ui/BiliDetail.kt` · `ui/BiliInteractions.kt` | B 站 6 大空间频道（含 1:1 官方风格 20 分区彩标晶透发现页 `BiliDiscover.kt`）、个人中心与 UP 主空间、Apple TV 风格单行动作条详情页（含楼中楼评论与 hover 状态）、全套互动浮层（点赞/投币/多收藏夹/一键三连/关注/追番） |
+| | `ui/DanmakuEngine.kt` · `ui/KeyboardShortcuts.kt` | 90 Hz VSync 锁相弹幕渲染引擎（`DanmakuPlayheadClock`/`DanmakuScheduler`/`DanmakuSpriteCache`）与全平台蓝牙键盘/遥控器快捷键引擎（`AttachKeyboardShortcutWindowBridge()` + 三层 IME 隔离） |
 | | `ui/FileBrowser.kt` | SMB/WebDAV/SAF 文件名智能清洗（`formatDisplayFileName`）、列表/网格双视图切换、行尾/底部离线图标、`SpatialPullToRefreshBox` 与自动分页守卫 |
 | | `ui/OfflineScreen.kt` | 内置零网络「离线缓存」页面（存储概览、下载任务实时进度/网速、已缓存影片本地海报/播放/删除）、剧集季缓存烟熏浮层与暗玻璃状态下载钮 |
 | | `ui/Dialogs.kt` | 来源切换与添加表单（含 B 站 QR 登录）、应用设置（`620 dp` 限高 + 窗口预设）、带历史的搜索弹窗与播放记录 |
 | | `ui/Cinema.kt` | 播放器总容器：Media3 / 3D MVC 分发、首帧激活微标、字幕/ASS/PGS/弹幕锁 `fittedRect`、片头片尾跳过、系统 `STREAM_MUSIC` 音量双向同步 |
 | | `ui/Controls.kt` | `+7°` 前倾对称底控胶囊、音量/倍速/空间场景互斥浮层、2D/3D 严格隔离的右翼设置抽屉 |
-| | `ui/SeriesWing.kt` | Emby/Jellyfin 追剧左侧 `+26°`（`304 dp`）多季选集浮窗与自动连播开关 |
-| | `ui/BiliWings.kt` | B 站左翼 `+28°` Photon 气泡弹幕流（12s 同义折叠 `×N`、点击空降）与右翼 `-20°` 原生评论区 |
+| | `ui/SeriesWing.kt` | Emby/Jellyfin 追剧左侧 `+16°`（`304 dp`, `z = 28 dp`）多季选集浮窗（含正序/倒序切换与自动连播开关） |
+| | `ui/BiliWings.kt` | B 站左翼 `+16°`（`312 dp`, `z = 28 dp`）Photon 气泡弹幕流与带 16:9 缩略图/正序倒序的选集面板、右翼 `-16°`（`396 dp`, `z = 28 dp`）原生评论区与紧凑互动条 |
 | | `ui/SpatialTimeline.kt` | `44 dp` 宽容眼控进度条、松手防抖与按需挂载悬浮时间预览 |
 | | `ui/OverlayLayout.kt` | 纯 JVM 几何布局计算：`computeFittedVideoRect`、`computePlayerAugmentOffsets`（`bottomBarOffsetY = -vertInset + 14f`）、`computeTargetPlayerWindowSize`、`resolveWindowResizePlan`、`resolvePlayerCaptionBarVisible`、`computePgsCueRect`、片头片尾区间判定 |
 | | `ui/Screen.kt` | `SpatialView` 3D 银幕宿主：`videoEntity`、`vignetteEntity`、屏后无裁切柔光 `Augment`、碰撞盒眼控点击与 `depthWrite = false` 渲染分层 |
@@ -110,7 +112,7 @@
 | | `app/libs/PureMvc.aar` | 源自 `SpaceMvcEngine` 的 3D MVC 原生 AAR（权威 16 KiB `libpuremvc.so` + `libedge264mvc.so`） |
 | | `app/libs/SpaceIsoProbe.aar` | FFmpeg JNI 音频解码库（`libffmpegJNI.so`）与辅助原生库（`libdiscprobe.so`） |
 | **图标资源** | `app/src/main/res/mipmap-{mdpi..xxxhdpi}/ic_spatial_launcher.png` · `res/drawable/icon_3d_*` | 3 层 3D 空间图标与 5 档全密度启动器图标（覆盖 B3110 原生 `320 dpi`） |
-| **自动化测试** | `app/src/test/java/dev/njzy/purevideo/CoreTest.kt` | **92 项 JVM 单元测试**，覆盖 3 层持久化、离线缓存策略、摘下头显自动暂停防抖、CaptionBar 与窗口收敛计划、定向幕布球体几何与纹理、Emby 主题曲/伪 `theme.strm`/合并季封面、HDR/DV `BT.2020 + gamma 2.16` `SCRGB_LINEAR` 与非 BT.2020 兜底、2D 自动去黑边防抖锁死、分辨率单一真相来源与宽幅分档、3D 预热与热切、SMB/ASS/PGS 与 Hero/顶栏逻辑 |
+| **自动化测试** | `app/src/test/java/dev/njzy/purevideo/CoreTest.kt` | **149 项 JVM 单元测试**，覆盖 B 站模块化核心（WBI/PGC/多 CDN 与 SDR 编码选路/直播/互动/发现分区）、蓝牙键盘与 90 Hz 弹幕引擎、乐观 Seek 与长缓冲测速、滑块方向仲裁、3 层持久化、离线缓存策略、摘下头显自动暂停防抖、CaptionBar 与窗口收敛计划、定向幕布球体几何与纹理、Emby 主题曲/伪 `theme.strm`/合并季封面、HDR/DV `BT.2020 + gamma 2.16` `SCRGB_LINEAR` 与非 BT.2020 兜底、2D 自动去黑边防抖锁死、分辨率单一真相来源与宽幅分档、3D 预热与热切、SMB/ASS/PGS 与 Hero/顶栏逻辑 |
 
 ---
 

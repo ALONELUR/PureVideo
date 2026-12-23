@@ -1,6 +1,6 @@
 # PureVideo — AI Engineering Handbook (`AGENTS.md`)
 
-> Single source of truth for AI coding agents working in `PureVideo` (**`v1.0.38` / `versionCode = 138`**).
+> Single source of truth for AI coding agents working in `PureVideo` (**`v1.0.40` / `versionCode = 140`**).
 > Keep this handbook high-signal and scannable; load deep specs from `docs/` on demand.
 
 ---
@@ -15,12 +15,12 @@
 
 ---
 
-## 2. Task Routing Map (`v1.0.38`)
+## 2. Task Routing Map (`v1.0.40`)
 
 | Task domain | Load doc first | Primary source files |
 | --- | --- | --- |
-| Architecture, 3-tier persistence, offline cache & notification service, window sizing, sources | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | `Main.kt`, `platform/LaunchActivity.kt`, `core/model/Models.kt`, `core/storage/Vault.kt`, `core/offline/*`, `core/source/*`, `ui/Library.kt` |
-| Spatial glass UI, Hero carousel, offline cache UI, icons/badges, glow/feather, directional pure black curtain, CaptionBar & window convergence, eye-gaze controls | [docs/SPATIAL_UI_AND_OPTICS.md](docs/SPATIAL_UI_AND_OPTICS.md) | `ui/Design.kt`, `ui/Icons.kt`, `ui/CinemaBadges.kt`, `ui/Browse.kt`, `ui/FileBrowser.kt`, `ui/OfflineScreen.kt`, `ui/Dialogs.kt`, `ui/Cinema.kt`, `ui/Controls.kt`, `ui/SeriesWing.kt`, `ui/BiliWings.kt`, `ui/SpatialTimeline.kt`, `ui/OverlayLayout.kt`, `ui/Screen.kt`, `ui/Ambient.kt`, `ui/VignetteOverlay.kt` |
+| Architecture, 3-tier persistence, offline cache & notification service, window sizing, sources | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | `Main.kt`, `platform/LaunchActivity.kt`, `core/model/Models.kt`, `core/storage/Vault.kt`, `core/offline/*`, `core/source/*`, `core/source/bili/*`, `ui/Library.kt` |
+| Spatial glass UI, Hero carousel, Bili 6-channel/Discover/Detail/Interactions, offline cache UI, icons/badges, glow/feather, directional pure black curtain, CaptionBar & window convergence, eye-gaze controls, keyboard shortcuts | [docs/SPATIAL_UI_AND_OPTICS.md](docs/SPATIAL_UI_AND_OPTICS.md) | `ui/Design.kt`, `ui/Icons.kt`, `ui/CinemaBadges.kt`, `ui/Browse.kt`, `ui/BiliProfile.kt`, `ui/BiliDiscover.kt`, `ui/BiliDetail.kt`, `ui/BiliInteractions.kt`, `ui/FileBrowser.kt`, `ui/OfflineScreen.kt`, `ui/Dialogs.kt`, `ui/Cinema.kt`, `ui/Controls.kt`, `ui/SeriesWing.kt`, `ui/BiliWings.kt`, `ui/DanmakuEngine.kt`, `ui/KeyboardShortcuts.kt`, `ui/SpatialTimeline.kt`, `ui/OverlayLayout.kt`, `ui/Screen.kt`, `ui/Ambient.kt`, `ui/VignetteOverlay.kt` |
 | HDR zero-copy / `RGBA16F`, B3110 DV DM v4.0 `BT.2020 + gamma 2.16`, 2D/3D MVC auto-crop lock, canonical resolution tracker, 3D MVC fast-open & hot-swap, SMB/WebDAV/Emby/Bili, `libpureass.so`, audio, headset-off auto-pause | [docs/PLAYBACK_AND_MEDIA.md](docs/PLAYBACK_AND_MEDIA.md) | `player/Media.kt`, `player/ScreenRenderers.java`, `player/VideoColorPolicy.kt`, `player/Eyes.kt`, `player/MvcPipeline.kt`, `player/MvcSource.kt`, `player/SmbDataSource.kt`, `player/Disc.kt`, `player/TrueHd.kt`, `player/AssSubtitleEngine.kt`, `player/MkvFontScanner.kt`, `player/SubtitleCharset.kt`, `player/PgsCueCache.kt`, `player/SeiStereoParser.kt`, `player/PlaybackResilience.kt`, `player/HeadsetPresenceMonitor.kt`, `probe/AuthReader.java` |
 | 3D MVC native C++ demuxer / `edge264-mvc` / GLES3 renderer / MVC black-bar stabilizer | `../SpaceMvcEngine/AGENTS.md` | `SpaceMvcEngine/native/src/*` → rebuild `PureMvc.aar` → `app/libs/PureMvc.aar` |
 | Unit tests, R8 Release build, 16 KiB/v3 gate, GitHub Actions CI/Release/Pages, `pico-cli` visual QA, cleanup | [docs/VERIFICATION_AND_RELEASE.md](docs/VERIFICATION_AND_RELEASE.md) | `scripts/verify_release.sh`, `scripts/cleanup_emulator.sh`, `.github/workflows/*`, `app/src/test/java/dev/njzy/purevideo/CoreTest.kt` |
@@ -34,7 +34,7 @@
 ## 3. Canonical Offline Commands
 
 ```bash
-# 1. JVM unit tests (92 tests in CoreTest) + signed R8 Release APK
+# 1. JVM unit tests (149 tests in CoreTest) + signed R8 Release APK
 ./gradlew :app:testReleaseUnitTest :app:assembleRelease --offline
 
 # 2. Deterministic Release gate (CoreTest + aapt2 + apksigner v3 + zipalign 16 KiB + 7x .so ELF 0x4000)
@@ -59,6 +59,7 @@ bash scripts/cleanup_emulator.sh
 1. **`createVideoPanel` only (never `createPlane`)**: Vertical spatial video/vignette quads MUST use `MeshResource.createVideoPanel(w, h, r)`.
 2. **Behind-Screen `Augment` Glow + Rounded SDF + Depth-Safe Transparent Video**:
    - B3110 proved `WindowContainer` hard-clips `SpatialView` child entities outside 2D window bounds. Mount ambient glow ONLY in the behind-screen `Augment` (`anchor = (0.5, 0.5, 0)`, `z = -36dp`, `enableMaterialBackground = false`, `computeGlowMarginDp == 0f`) driven by `PhotonGlowBitmapRenderer` using rounded-rectangle SDF (`computePhotonGlowRoundedOutDist()`, 14% outer transparent margin) and gated by `PhotonGlowRenderGate` (skip black/static frames).
+   - **CRITICAL Non-Touchable Decorative `Augment` Rule (`v1.0.40`)**: Behind-screen `PhotonGlow` `Augment` extends `~230–400 dp` past every edge of the video. Without `WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE`, PICO OS 6 `InputDispatcher` / `WorldSpace` routes eye-gaze rays over the inner edges of both side wings (left wing `×` & sort toggle; right wing leftmost 4 tabs) into the invisible glow window! Always mount `MakeAugmentNonTouchable()` (`Design.kt`) inside purely visual `Augment`s (`PhotonGlow`, `TimelinePreview`) so `touchableRegion = <empty>`.
    - **CRITICAL**: PICO SDK `6.3.4` `VideoMaterial(BlendingMode.TRANSPARENT)` defaults to `depthWrite = true`! Always call `material.setDepthTest(true); material.setDepthWrite(false)` on transparent video, and keep strict draw order: **behind-screen glow `Augment` (`-36dp`) → `videoEntity` (`SortAsUIElementComponent(distanceBias = -0.008f)`) → `vignetteEntity` (`z = +0.0015m, bias = -0.004f`, NO `CollisionComponent`) → subtitles/HUD (`0`)**.
    - **Never zero 3D panel corner rounding on feathering**: `computeVideoPanelCornerRadiusMeter()` clamps genuine rounded geometry to `<= 0.92 * max(cornerNorm, featherNorm * 1.15) * heightMeter` (shared by `vignetteEntity`).
 3. **Single-Stage Pure Black Cinema, Directional Curtain & PICO Sphere/Texture Pitfalls (`v1.0.35`)**:
@@ -68,12 +69,12 @@ bash scripts/cleanup_emulator.sh
    - Toggle hands live via `LocalStageUpperLimbRenderModelManager.setUpperLimbRenderMode(...)` (`pureBlackHideHands = false` default). On exit to Passthrough/Browse, verify `getSelfSpaceState() == SpaceState.SHARED_SPACE`.
 4. **Single-Layer Neutral Smoked Glass, Multi-Density Icons & `CustomHover` Ordering**:
    - `Modifier.backgroundMaterial` wraps content once (never sibling overlay, never double-stacked, neutral charcoal `#030305`/`#020204`).
-   - `.spatialHoverEffect { ... }` MUST precede `.clip`/`.background`/`.border`. Never use default white-fog `.spatialHoverEffect()` on poster cards or deprecated `Modifier.touch()`.
+   - `.spatialHoverEffect { ... }` MUST precede `.clip`/`.background`/`.border`. Never use default white-fog `.spatialHoverEffect()` on poster cards or deprecated `Modifier.touch()`. Both `horizontalScroll(...)` and `zOffset { ... }` clip scaled children (`1.045f`) to tight layout bounds — ALWAYS add `6–10 dp` inner padding *inside* `horizontalScroll`/`zOffset` (or use non-clipping `FlowRow`).
    - Keep all **5** launcher mipmap densities (`mdpi` / `hdpi` / `xhdpi` / `xxhdpi` / `xxxhdpi` in `app/src/main/res/mipmap-*`) so B3110 native `320 dpi` (`xhdpi`) and Dock scaling never fall back to blurry/stale icons.
-5. **3D Gaze Tap, Window Aspect Convergence, CaptionBar Sync & Static Constraints (`v1.0.34`)**:
+5. **3D Gaze Tap, Window Aspect Convergence, Zero-Jank Exit, CaptionBar Sync & Static Constraints (`v1.0.34` / `v1.0.40`)**:
    - `videoEntity` owns `CollisionComponent` (updated on resize/crop) + `InteractableComponent`, deduplicated via `shouldAcceptScreenTap()` (`240 ms`).
    - **NEVER** mutate `Modifier.windowConstraints` min/max when toggling `isPlayer` (`BOUNDARY_CHANGED` overwrites `resizeCurrentWindowContainer` ~140 ms later). Keep full `android:configChanges` on `LaunchActivity`.
-   - **Window Aspect Convergence Order**: ALWAYS execute `NonUniformResizable → resizeCurrentWindowContainer → convergence check (<= 16 dp, 1 retry) → UniformResizable` (`resolveWindowResizePlan` / `hasWindowResizeConverged` / `evaluatePlayerWindowAspectDrift`). **NEVER** resize window aspect while locked in `UniformResizable`.
+   - **Window Aspect Convergence Order & Zero-Jank Player → Browse Exit**: ALWAYS execute `NonUniformResizable → resizeCurrentWindowContainer → reactive snapshotFlow convergence check (<= 16 dp, 1 retry) → UniformResizable` (`resolveWindowResizePlan` / `hasWindowResizeConverged` / `evaluatePlayerWindowAspectDrift`). **NEVER** resize window aspect while locked in `UniformResizable`, and on Player → Browse exit synchronously hold Browse mount (`waitingBrowseWindowSettle`) until `snapshotFlow` confirms native Browse bounds (~40 ms), mounting `Browse(l)` ONCE with a 150 ms reveal fade (NEVER double-mount with a post-delay `browseLayoutEpoch++` teardown).
    - **System CaptionBar Sync**: `CaptionBarType` only offers `Default` and `AutomaticHide`. Keep it synchronized with player controls (`resolvePlayerCaptionBarVisible` / `resolvePlayerCaptionBarTransitionDelayMs` `2,200 ms` idle buffer in `OverlayLayout.kt` / `Cinema.kt` / `Browse.kt`) and restore `Default` in Browse.
    - Anchor all subtitles, PGS, danmaku, bottom bar (`bottomBarOffsetY = -vertInset + 14f`), and wings to shared `computeFittedVideoRect()`.
 6. **Bottom Bar Orientation, Popover Clearance & Volume Sync**:
@@ -109,16 +110,20 @@ bash scripts/cleanup_emulator.sh
     - **Spatial Audio**: NEVER call `Entity.isValid()`, `attachToEntityWithBuilder()`, `attachToEntityWithAudioTrack()`, or `release()` off Android Main Thread. Attach synchronously on Main Thread before `AudioTrack.Builder.build()`, call `enableSpatialAudio(true, track)` right after `build()`, and wait for `entityInScene == true`. Auto routing: `<= 2ch` → `OBJECT`; `>= 3ch` (5.1/7.1) → `AMBIENT`. BDAV `0x85` DTS-HD MA goes through `DtsHdFramer`.
     - **Headset-Off Auto-Pause (`HeadsetPresenceMonitor.kt`)**: **FORBID** auto-pausing on `Lifecycle.Event.ON_STOP` or `SpatialContainerStateEvent.ON_UNSTAGED` (opening another app in passthrough `SHARED_SPACE` would falsely pause; `ON_STOP` only saves progress). Trigger auto-pause ONLY on `Sensor.TYPE_PROXIMITY` (`450 ms` debounce after observing `NEAR`) and `Intent.ACTION_SCREEN_OFF`.
     - **Emby Theme Music & Merged Anime Covers (`Emby.kt` / `Http.kt` / `Browse.kt`)**: Query `ThemeMedia` with `EnableThemeSongs=true&EnableThemeVideos=true`, support `ThemeVideosResult`, extract & hide faux `theme.strm`/`theme.mp3` episodes (`isEmbyFauxThemeEpisode` / `extractEmbyThemeFromRawEpisodes`), strip auth headers on cross-origin 302 redirects (`secureRedirectInterceptor`); fallback missing merged-library Series `ImageTags` to Season/Series artwork (`resolveEmbySeriesFallbackArtwork` + `fillMissingSeriesArtwork`) and decode covers via Android 16 `ImageDecoder.decodeBitmap` (`ALLOCATOR_SOFTWARE`) with `BitmapFactory` fallback.
+13. **Bilibili Modular Core & B3110 Playback Failure Redlines (`v1.0.40`, `core/source/bili/*` / `ui/Cinema.kt`)**:
+    - **CRITICAL Media3 `HevcConfig.parseImpl:162` Crash on Bilibili SDR `hev1`**: Media3's `HevcConfig.parseImpl` throws `IndexOutOfBoundsException: index (0) must be less than size (0)` when `vpsData.layerInfos` is empty on Bilibili SDR `hev1` DASH streams, causing infinite reconnect loops if misclassified as network failure. `BiliCdnSelector.kt` & `BiliPlayUrl.kt` **MUST** prioritize **`AVC (7) > AV1 (13) > HEVC (12)`** on SDR tiers (`HDR10/DV` tiers still prioritize 10-bit `HEVC/DV`), and `Cinema.kt`'s `isContainerOrDecodeFallbackError()` **MUST** catch `UnexpectedLoaderException(IndexOutOfBoundsException / ParserException)` to fall back immediately to another codec/stream instead of retrying the same broken stream.
+    - **Bilibili API Hygiene**: **NEVER** send `drm_tech_type=2` on `pgc/player/web/v2/playurl` (triggers DRM-gated failures) or `gaia_source=view-card` on `wbi/playurl`; for Discover zones (`BiliFeed.kt`), **NEVER** call deprecated `x/web-interface/dynamic/region` (returns `-404` on all 20 zones) — use `x/web-interface/ranking/v2` + `x/web-interface/newlist` dual resolver; for Live (`BiliLive.kt`), keep WBI signing + `-352` self-heal; keep `ResilientChunkedDataSource` multi-CDN failover (`isChunkFailoverEligible`).
+    - **90 Hz VSync Danmaku & Multi-Window Keyboard Bridge (`v1.0.39`)**: Never read `a.time` directly in `Cinema()` composition (use `derivedStateOf` + `DanmakuPlayheadClock` in `BiliDanmakuOverlay` draw phase); attach `AttachKeyboardShortcutWindowBridge()` to all interactive `Augment`/`ObsidianSheet` windows with strict `hasWindowFocus()` & 3-layer IME isolation.
 
 ### C. Verification, Tooling & Security
-13. **Visual Gate & `pico-cli` Quirks**: Visually inspect `1920×1080 --spatial` screenshots for every affected UI/optical/rendering change. Re-run `pico-cli interact query` before every `set_text` (`action-id 2097152`); toggles report `role == "开关"`, click is `16`, scroll is `4096`.
-14. **Zero Secret Leakage**: Never log, print, screenshot, or commit IPs, device serials, server credentials, tokens, cookies, local user paths, or signing secrets. Always run `bash scripts/cleanup_emulator.sh` after any live emulator session.
+14. **Visual Gate & `pico-cli` Quirks**: Visually inspect `1920×1080 --spatial` screenshots for every affected UI/optical/rendering change. Re-run `pico-cli interact query` before every `set_text` (`action-id 2097152`); toggles report `role == "开关"`, click is `16`, scroll is `4096`.
+15. **Zero Secret Leakage**: Never log, print, screenshot, or commit IPs, device serials, server credentials, tokens, cookies, local user paths, or signing secrets. Always run `bash scripts/cleanup_emulator.sh` after any live emulator session.
 
 ---
 
 ## 5. Definition of Done
 
-- [ ] Changes cleanly scoped; `./gradlew :app:testReleaseUnitTest :app:assembleRelease --offline` 100% PASS (**92+ tests**).
+- [ ] Changes cleanly scoped; `./gradlew :app:testReleaseUnitTest :app:assembleRelease --offline` 100% PASS (**149+ tests**).
 - [ ] `bash scripts/verify_release.sh` PASS (v3 signature, 16 KiB ZIP, all 7 `.so` `PT_LOAD 0x4000`, 5 launcher mipmap densities intact).
 - [ ] Real spatial screenshots (`--spatial --size 1920x1080`) inspected when UI/optics/rendering changed; `bash scripts/cleanup_emulator.sh` executed after emulator runs.
 - [ ] On version release: bump `versionCode`/`versionName` (`app/build.gradle.kts`, `Dialogs.kt`, `Http.kt`), verify APK byte-size + SHA-256 parity (or tag `vX.Y.Z` for `.github/workflows/release.yml`), and update `REPORT.md` + `docs/CHANGELOG.md`.

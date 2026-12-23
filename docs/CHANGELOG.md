@@ -34,6 +34,11 @@
 7. **长 Seek 等待与缓冲状态克制胶囊 + 全协议实时网速测算（`player/PlaybackResilience.kt` / `ui/Design.kt` / `ui/Cinema.kt`）**
    - 新增基于进程累计接收流量（`TrafficStats.getUidRxBytes`）的滑动窗口采样器 `BandwidthMeterSampler`（天然覆盖 Emby / Jellyfin / SMB / WebDAV / B 站 / 3D MVC ISO 全部网络协议）与 `350 ms` 防闪去抖 `BufferingHudDebounceTracker`。
    - 瞬时 Seek 与本地秒开零闪烁；超过 `350 ms` 后在银幕中央平滑淡入纯黑通透烟熏毛玻璃状态胶囊（`CometSpinner` + `正在定位 · 18.4 MB/s` / `正在缓冲 · 640 KB/s`），本地/离线片源或零流量自动省略网速仅显示状态，首帧/目标帧落地后立即淡出。
+8. **B 站真机播放失败根修、1:1 发现页重构与全端空间交互精修（`core/source/bili/*` / `ui/BiliDiscover.kt` / `ui/BiliDetail.kt` / `ui/Screen.kt` / `ui/Design.kt` / `ui/Browse.kt`）**
+   - **根治 B 站起播失败/持续重连**：真机抓包定位 Media3 `HevcConfig.parseImpl:162` 在解析 B 站 SDR `hev1` 流（空 `vpsData.layerInfos`）时抛 `IndexOutOfBoundsException`。SDR 清晰度改为 `AVC > AV1 > HEVC` 优先（HDR10/DV 仍优先 10-bit HEVC/DV），`isContainerOrDecodeFallbackError()` 捕获 `UnexpectedLoaderException(IndexOutOfBoundsException / ParserException)` 自动降级切流；移除引发拒流的 `drm_tech_type=2` 与 `gaia_source=view-card`；拓宽 `isChunkFailoverEligible` 覆盖范围。
+   - **1:1 空间发现页与 20/20 分区修复**：新增 `BiliDiscover.kt`（原生通透空间玻璃 + 20 枚手绘多色官方风格分区矢量图标）；将失效返回 `-404` 的 `dynamic/region` 全面迁移至 `ranking/v2` + `newlist` 双解析器；同步修复直播 `-352` 风控、PGC `user/status` 追番态合并与顶栏精简为 `B 站`。
+   - **左右翼通用眼控死区根修（`MakeAugmentNonTouchable()`）**：实机 `WorldSpace` 日志定位屏后柔光 `Augment` 未设 `FLAG_NOT_TOUCHABLE`，导致 `~234 dp` 外溢透明窗口吞噬左翼右侧（`×`/正序倒序）与右翼最左侧 4 个 Tab 眼动射线。通过 `MakeAugmentNonTouchable()` 将屏后柔光与进度预览条彻底设为非触摸穿透，并将左右翼对称调优为 `±16°`、`z = 28 dp`、右翼扩宽至 `396 dp` 等宽平铺 Tab、左翼选集补齐 16:9 封面缩略图与正序/倒序切换。
+   - **空间细节与退出零卡顿切换**：补齐片头跳过胶囊与 Emby 多版本卡片 hover 防裁切内边距、B 站详情页单行动作条与评论入口 hover 反馈、`ObsidianSheet` 空间景深通透感、Emby 响应式刷新骨架屏（消除多区重叠）；退出播放器返回主页改用 `waitingBrowseWindowSettle` + `snapshotFlow` 实时收敛单次挂载与 `150 ms` 渐显，彻底消除双次重建卡顿。
 
 ---
 
