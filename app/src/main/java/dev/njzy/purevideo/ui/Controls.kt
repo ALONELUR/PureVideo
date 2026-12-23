@@ -1096,7 +1096,9 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                     BiliCommentsContent(a, Modifier.weight(1f))
                 } else {
                 Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    Modifier.weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     @Composable
@@ -1498,7 +1500,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                             val text = a.panel == "字幕"
                             if (!text && t.source.kind == Kind.BILI && t.audioOptions.isNotEmpty()) {
                                 ObsidianSectionHeader("B 站高品音质（Hi-Res / 杜比 / AAC）")
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     t.audioOptions.forEach { opt ->
                                         ObsidianOptionRow(
                                             title = opt.label,
@@ -1517,7 +1519,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                                     if (text) "字幕轨道" else "音频轨道"
                                 }
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (a.isMvc3d) {
                                     val discTracks =
                                         if (text) t.title?.pgsTracks.orEmpty()
@@ -1660,7 +1662,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                                 a.touch()
                             }
                             HairlineHorizontalDivider()
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 t.episodeQueue.forEach { ep ->
                                     ObsidianOptionRow(
                                         title = ep.name,
@@ -1680,7 +1682,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                         "章节" -> {
                             if (t.titles.isNotEmpty()) {
                                 ObsidianSectionHeader("原盘标题")
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     t.titles.forEach { title ->
                                         val tag = if (title.stereo) " · 3D MVC" else ""
                                         ObsidianOptionRow(
@@ -1704,7 +1706,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                                     color = PVColors.textTertiary,
                                 )
                             } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     chs.forEachIndexed { idx, c ->
                                         ObsidianOptionRow(
                                             title = c.name,

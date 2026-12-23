@@ -35,6 +35,58 @@ fun addSearchHistoryTerm(existing: List<String>, term: String, maxItems: Int = 1
     return (listOf(clean) + existing.filterNot { it.equals(clean, ignoreCase = true) }).take(maxItems)
 }
 
+/**
+ * Pure JVM monotonic request sequence gate for Browse frames:
+ * - Every primary load / refresh / sort switch advances [primarySeq], invalidating all earlier
+ *   in-flight primary loads, refreshes, and pagination (`loadMore`) responses.
+ * - Prevents stale async responses from overwriting a newer refresh or sort order.
+ */
+class FrameRequestGate {
+    private var primarySeq: Long = 0L
+
+    val currentSeq: Long
+        get() = primarySeq
+
+    fun beginPrimaryRequest(): Long {
+        primarySeq++
+        return primarySeq
+    }
+
+    fun isPrimaryCurrent(seq: Long): Boolean = seq > 0L && seq == primarySeq
+
+    fun beginLoadMore(): Long = primarySeq
+
+    fun isLoadMoreCurrent(anchorSeq: Long): Boolean = anchorSeq == primarySeq
+}
+
+/**
+ * Generates stable, position-independent slot keys for every [Entry] in a section.
+ * Duplicate entries inside the same section receive an occurrence suffix (`#1`, `#2`, ...)
+ * so Compose never crashes on duplicate keys and never reuses stale card state/artwork/click
+ * closures after refresh or sort re-ordering.
+ */
+fun buildStableEntrySlotKeys(
+    sectionIndex: Int,
+    sectionName: String,
+    entries: List<Entry>,
+): List<String> {
+    if (entries.isEmpty()) return emptyList()
+    val seen = HashMap<String, Int>(entries.size)
+    return entries.map { e ->
+        val base = "$sectionIndex:$sectionName:${e.id}:${e.version}:${e.art}:${e.banner}"
+        val occ = seen.getOrDefault(base, 0)
+        seen[base] = occ + 1
+        if (occ == 0) base else "$base#$occ"
+    }
+}
+
+/** Builds a stable row key for chunked grid rows from the row's per-entry slot keys. */
+fun buildStableEntryRowKey(
+    sectionIndex: Int,
+    sectionName: String,
+    rowSlotKeys: List<String>,
+): String = "row:$sectionIndex:$sectionName:${rowSlotKeys.joinToString("|")}"
+
 class Frame(val node: NavigationNode, val detail: Entry? = null) {
     var page by mutableStateOf(Page(emptyList()))
     var number = 1
@@ -47,6 +99,8 @@ class Frame(val node: NavigationNode, val detail: Entry? = null) {
     var refreshSeq = 0
     var lastAutoLoadAtMs = 0L
     var consecutiveEmptyLoads = 0
+    val requestGate = FrameRequestGate()
+    var primaryJob: Job? = null
     var moreJob: Job? = null
     val scroll = LazyListState()
     val horizontal = mutableMapOf<Int, LazyListState>()
@@ -320,6 +374,14 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         val stalePrewarm = pending?.prewarmToken.orEmpty()
         job?.cancel()
         generation.next()
+        shelf.frames.lastOrNull()?.let { f ->
+            f.primaryJob?.cancel()
+            f.primaryJob = null
+            f.moreJob?.cancel()
+            f.moreJob = null
+            f.refreshing = false
+            f.loadingMore = false
+        }
         busy = false
         navOverflowOpen = false
         seasonDownloadSheetOpen = false
@@ -481,12 +543,32 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         if (old.kind == Kind.SMB) closeAllSmbSessions()
     }
 
+    private fun resetFrameScrollToTop(f: Frame) {
+        scope.launch {
+            runCatching { f.scroll.scrollToItem(0) }
+            f.horizontal.values.forEach { rowState ->
+                runCatching { rowState.scrollToItem(0) }
+            }
+        }
+    }
+
+    fun setSort(newSort: Int) {
+        if (shelf.sort == newSort) return
+        shelf.sort = newSort
+        load(more = false, scrollToTop = true)
+    }
+
     fun refresh() {
         val sh = shelf
         val src = sh.source
         if (src.kind == Kind.OFFLINE) return
         val f = frame
-        if (f.refreshing || busy) return
+        // Preempt any stale primary load / refresh / pagination so rapid clicks never get dropped or overwritten
+        job?.cancel()
+        generation.next()
+        busy = false
+        f.primaryJob?.cancel()
+        f.primaryJob = null
         f.moreJob?.cancel()
         f.moreJob = null
         f.loadingMore = false
@@ -495,63 +577,68 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         f.refreshing = true
         f.refreshSeq++
         val seq = f.refreshSeq
+        val reqSeq = f.requestGate.beginPrimaryRequest()
         val id = f.node.id
+        val sortSnapshot = sh.sort
         val previous = f.page.sections.firstOrNull()?.entries.orEmpty()
         if (src.kind == Kind.BILI && id == "fav") {
             sh.bili.clearFavCache()
         }
-        scope.launch {
-            try {
-                val page =
-                    withContext(Dispatchers.IO) {
-                        when (src.kind) {
-                            Kind.BILI ->
-                                f.detail?.let { sh.bili.detail(it) }
-                                    ?: sh.bili.feed(
-                                        id,
-                                        1,
-                                        previous,
-                                        cursor = "",
-                                        filterId = f.filterId,
-                                        refreshSeq = seq,
+        f.primaryJob =
+            scope.launch {
+                try {
+                    val page =
+                        withContext(Dispatchers.IO) {
+                            when (src.kind) {
+                                Kind.BILI ->
+                                    f.detail?.let { sh.bili.detail(it) }
+                                        ?: sh.bili.feed(
+                                            id,
+                                            1,
+                                            previous,
+                                            cursor = "",
+                                            filterId = f.filterId,
+                                            refreshSeq = seq,
+                                        )
+                                Kind.EMBY,
+                                Kind.JELLYFIN ->
+                                    f.detail?.let { Emby(src).detail(it, f.seasonId) }
+                                        ?: Emby(src).page(id, 1, f.node.type, sortSnapshot)
+                                else -> {
+                                    val dir = if (id == "home") src.root else id
+                                    files(
+                                        when (src.kind) {
+                                            Kind.DAV -> dav(src, dir)
+                                            Kind.SMB -> smbListDir(src, dir)
+                                            else -> local(ctx, src, dir)
+                                        },
+                                        sortSnapshot,
                                     )
-                            Kind.EMBY,
-                            Kind.JELLYFIN ->
-                                f.detail?.let { Emby(src).detail(it, f.seasonId) }
-                                    ?: Emby(src).page(id, 1, f.node.type, sh.sort)
-                            else -> {
-                                val dir = if (id == "home") src.root else id
-                                files(
-                                    when (src.kind) {
-                                        Kind.DAV -> dav(src, dir)
-                                        Kind.SMB -> smbListDir(src, dir)
-                                        else -> local(ctx, src, dir)
-                                    },
-                                    sh.sort,
-                                )
+                                }
                             }
                         }
+                    if (frame === f && f.requestGate.isPrimaryCurrent(reqSeq)) {
+                        if (page.nodes.isNotEmpty()) sh.nodes = page.nodes
+                        f.number = 1
+                        f.cursor = page.cursor
+                        if (page.selectedSeasonId.isNotBlank()) f.seasonId = page.selectedSeasonId
+                        if (page.selectedFilterId.isNotBlank()) f.filterId = page.selectedFilterId
+                        f.page = page
+                        resetFrameScrollToTop(f)
                     }
-                if (frame === f) {
-                    if (page.nodes.isNotEmpty()) sh.nodes = page.nodes
-                    f.number = 1
-                    f.cursor = page.cursor
-                    if (page.selectedSeasonId.isNotBlank()) f.seasonId = page.selectedSeasonId
-                    if (page.selectedFilterId.isNotBlank()) f.filterId = page.selectedFilterId
-                    f.page = page
-                    runCatching { f.scroll.scrollToItem(0) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep existing items visible if pull-to-refresh encounters a transient network hiccup
+                } finally {
+                    if (f.requestGate.isPrimaryCurrent(reqSeq)) {
+                        f.refreshing = false
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Keep existing items visible if pull-to-refresh encounters a transient network hiccup
-            } finally {
-                f.refreshing = false
             }
-        }
     }
 
-    fun load(more: Boolean = false) {
+    fun load(more: Boolean = false, scrollToTop: Boolean = false) {
         val sh = shelf
         val src = sh.source
         if (src.kind == Kind.OFFLINE) return
@@ -563,6 +650,8 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
             f.lastAutoLoadAtMs = nowMs
             val id = f.node.id
             val p = f.number + 1
+            val sortSnapshot = sh.sort
+            val anchorSeq = f.requestGate.beginLoadMore()
             val previous = f.page.sections.firstOrNull()?.entries.orEmpty()
             f.loadingMore = true
             f.loadMoreError = false
@@ -583,11 +672,11 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                                             refreshSeq = f.refreshSeq,
                                         )
                                     Kind.EMBY,
-                                    Kind.JELLYFIN -> Emby(src).page(id, p, f.node.type, sh.sort)
+                                    Kind.JELLYFIN -> Emby(src).page(id, p, f.node.type, sortSnapshot)
                                     else -> f.page
                                 }
                             }
-                        if (frame === f) {
+                        if (frame === f && f.requestGate.isLoadMoreCurrent(anchorSeq)) {
                             f.number = p
                             f.cursor = page.cursor
                             val mergedSections =
@@ -612,20 +701,30 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        if (frame === f) f.loadMoreError = true
+                        if (frame === f && f.requestGate.isLoadMoreCurrent(anchorSeq)) {
+                            f.loadMoreError = true
+                        }
                     } finally {
-                        f.loadingMore = false
+                        if (f.requestGate.isLoadMoreCurrent(anchorSeq)) {
+                            f.loadingMore = false
+                        }
                     }
                 }
             return
         }
         val id = f.node.id
+        val sortSnapshot = sh.sort
         val previous = f.page.sections.firstOrNull()?.entries.orEmpty()
+        val prevIds = previous.map { it.id }
+        f.primaryJob?.cancel()
+        f.primaryJob = null
+        f.refreshing = false
         f.moreJob?.cancel()
         f.moreJob = null
         f.loadingMore = false
         f.loadMoreError = false
         f.consecutiveEmptyLoads = 0
+        val reqSeq = f.requestGate.beginPrimaryRequest()
         task({
             when (src.kind) {
                 Kind.BILI ->
@@ -641,7 +740,7 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                 Kind.EMBY,
                 Kind.JELLYFIN ->
                     f.detail?.let { Emby(src).detail(it, f.seasonId) }
-                        ?: Emby(src).page(id, 1, f.node.type, sh.sort)
+                        ?: Emby(src).page(id, 1, f.node.type, sortSnapshot)
                 else -> {
                     val dir = if (id == "home") src.root else id
                     files(
@@ -650,17 +749,22 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                             Kind.SMB -> smbListDir(src, dir)
                             else -> local(ctx, src, dir)
                         },
-                        sh.sort,
+                        sortSnapshot,
                     )
                 }
             }
         }) { page ->
+            if (frame !== f || !f.requestGate.isPrimaryCurrent(reqSeq)) return@task
             if (page.nodes.isNotEmpty()) sh.nodes = page.nodes
             f.number = 1
             f.cursor = page.cursor
             if (page.selectedSeasonId.isNotBlank()) f.seasonId = page.selectedSeasonId
             if (page.selectedFilterId.isNotBlank()) f.filterId = page.selectedFilterId
+            val nextIds = page.sections.firstOrNull()?.entries.orEmpty().map { it.id }
             f.page = page
+            if (scrollToTop || (prevIds.isNotEmpty() && prevIds != nextIds)) {
+                resetFrameScrollToTop(f)
+            }
         }
     }
 
@@ -677,7 +781,7 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         f.filterId = filterId
         f.cursor = ""
         f.number = 1
-        load()
+        load(scrollToTop = true)
     }
 
     fun visit(n: NavigationNode, entry: Entry? = null, root: Boolean = false) {

@@ -32,8 +32,19 @@ import dev.njzy.purevideo.player.PgsCueCache
 import dev.njzy.purevideo.player.PrewarmedSlotRegistry
 import dev.njzy.purevideo.player.PgsDisplaySetAssembler
 import dev.njzy.purevideo.player.PlaybackRetryController
+import dev.njzy.purevideo.player.PendingSeekTracker
+import dev.njzy.purevideo.player.BandwidthMeterSampler
+import dev.njzy.purevideo.player.BufferingHudDebounceTracker
+import dev.njzy.purevideo.player.BufferingHudKind
+import dev.njzy.purevideo.player.formatBandwidthSpeedCompact
+import dev.njzy.purevideo.player.formatBufferingHudLabel
 import dev.njzy.purevideo.player.RetryDecision
 import dev.njzy.purevideo.player.RetryPhase
+import dev.njzy.purevideo.ui.FrameRequestGate
+import dev.njzy.purevideo.ui.SliderDragArbiter
+import dev.njzy.purevideo.ui.SliderDragDecision
+import dev.njzy.purevideo.ui.buildStableEntryRowKey
+import dev.njzy.purevideo.ui.buildStableEntrySlotKeys
 import dev.njzy.purevideo.player.SeiStereoParser
 import dev.njzy.purevideo.player.ShaderTransfer
 import dev.njzy.purevideo.player.SmbBlockCache
@@ -6664,5 +6675,181 @@ class CoreTest {
         val sig2 = computeDanmakuStreamWindowSignature(comments, currentTimeMs = 1_750L)
         assertEquals(DanmakuStreamWindowSignature(0, 5, 4), sig1)
         assertEquals(sig1, sig2)
+    }
+
+    @Test
+    fun pendingSeekTrackerPreventsSnapbackAndUnlocksReliably() {
+        val tracker = PendingSeekTracker()
+
+        // 1. Far seek on slow ISO (02:00 -> 45:00): stale origin reports and 0ms resets MUST stay pinned to target
+        val seq1 = tracker.beginSeek(targetMs = 2_700_000L, originMs = 120_000L, nowMs = 1_000L, mvcRenderedPairs = 50L)
+        assertEquals(1L, seq1)
+        assertTrue(tracker.isPending)
+        assertEquals(2_700_000L, tracker.resolveReportedPosition(120_000L, nowMs = 1_065L, isPlayerReady = true, mvcRenderedPairs = 50L))
+        assertEquals(2_700_000L, tracker.resolveReportedPosition(0L, nowMs = 1_130L, isPlayerReady = false, mvcRenderedPairs = 50L))
+        assertTrue(tracker.isPending)
+
+        // Arrival within 2.5s tolerance while READY unlocks immediately
+        assertEquals(2_698_800L, tracker.resolveReportedPosition(2_698_800L, nowMs = 1_800L, isPlayerReady = true, mvcRenderedPairs = 51L))
+        assertFalse(tracker.isPending)
+
+        // 2. Distant Blu-ray GOP keyframe landing (target 45:00, keyframe at 44:53 = 7s offset):
+        // holds target while buffering, unlocks cleanly once forward progress advances steadily near target
+        tracker.beginSeek(targetMs = 2_700_000L, originMs = 120_000L, nowMs = 5_000L, mvcRenderedPairs = 100L)
+        assertEquals(2_700_000L, tracker.resolveReportedPosition(2_693_000L, nowMs = 5_400L, isPlayerReady = true, mvcRenderedPairs = 100L))
+        assertTrue(tracker.isPending)
+        assertEquals(2_700_000L, tracker.resolveReportedPosition(2_693_120L, nowMs = 5_520L, isPlayerReady = true, mvcRenderedPairs = 101L))
+        assertTrue(tracker.isPending)
+        assertEquals(2_693_240L, tracker.resolveReportedPosition(2_693_240L, nowMs = 5_640L, isPlayerReady = true, mvcRenderedPairs = 102L))
+        assertFalse(tracker.isPending)
+
+        // 3. ExoPlayer DISCONTINUITY_REASON_SEEK + READY unlocks even on wide GOP offset
+        tracker.beginSeek(targetMs = 1_800_000L, originMs = 60_000L, nowMs = 10_000L)
+        tracker.onSeekDiscontinuity()
+        // Still buffering -> stay locked
+        assertEquals(1_800_000L, tracker.resolveReportedPosition(1_792_000L, nowMs = 10_200L, isPlayerReady = false))
+        assertTrue(tracker.isPending)
+        // READY away from stale origin -> unlock
+        assertEquals(1_792_000L, tracker.resolveReportedPosition(1_792_000L, nowMs = 10_400L, isPlayerReady = true))
+        assertFalse(tracker.isPending)
+
+        // 4. Rapid consecutive drag override: old target landing must NOT unlock newer target
+        val sA = tracker.beginSeek(targetMs = 600_000L, originMs = 10_000L, nowMs = 20_000L)
+        val sB = tracker.beginSeek(targetMs = 3_600_000L, originMs = 600_000L, nowMs = 20_300L)
+        assertTrue(sB > sA)
+        assertEquals(3_600_000L, tracker.resolveReportedPosition(600_000L, nowMs = 20_500L, isPlayerReady = true))
+        assertTrue(tracker.isPending)
+        assertEquals(3_599_500L, tracker.resolveReportedPosition(3_599_500L, nowMs = 21_200L, isPlayerReady = true))
+        assertFalse(tracker.isPending)
+
+        // 5. Safety timeout fallback (15s) prevents permanent lock on broken streams
+        tracker.beginSeek(targetMs = 2_000_000L, originMs = 50_000L, nowMs = 30_000L)
+        assertEquals(2_000_000L, tracker.resolveReportedPosition(50_000L, nowMs = 44_999L, isPlayerReady = false))
+        assertTrue(tracker.isPending)
+        assertEquals(50_000L, tracker.resolveReportedPosition(50_000L, nowMs = 45_000L, isPlayerReady = false))
+        assertFalse(tracker.isPending)
+    }
+
+    @Test
+    fun bandwidthMeterSamplerAndBufferingHudFormatting() {
+        val sampler = BandwidthMeterSampler(windowMs = 1_200L, staleTimeoutMs = 2_000L)
+
+        // Unsupported TrafficStats (-1) returns 0 cleanly
+        assertEquals(0L, sampler.recordSample(-1L, 1_000L))
+
+        // Baseline sample establishes anchor -> 0 B/s
+        assertEquals(0L, sampler.recordSample(10_000_000L, 1_000L))
+
+        // +9.2 MiB over 500 ms -> ~18.4 MiB/s
+        val ninePointTwoMib = (9.2 * 1024.0 * 1024.0).toLong()
+        val bps1 = sampler.recordSample(10_000_000L + ninePointTwoMib, 1_500L)
+        assertTrue("Expected ~18.4 MiB/s, got $bps1", bps1 in 19_000_000L..19_600_000L)
+        assertEquals("18.4 MB/s", formatBandwidthSpeedCompact(bps1))
+
+        // Counter wrap/reset gracefully resets without negative spikes
+        assertEquals(0L, sampler.recordSample(500L, 2_000L))
+        // +320 KiB over 500 ms -> 640 KiB/s
+        val bps2 = sampler.recordSample(500L + 320L * 1024L, 2_500L)
+        assertEquals("640 KB/s", formatBandwidthSpeedCompact(bps2))
+
+        // Zero / sub-1KiB/s omits speed text instead of awkward "0 KB/s"
+        assertEquals("", formatBandwidthSpeedCompact(0L))
+        assertEquals("", formatBandwidthSpeedCompact(512L))
+
+        // Stalled traffic decays to 0 after staleTimeoutMs
+        sampler.recordSample(500L + 320L * 1024L, 3_800L)
+        assertEquals(0L, sampler.recordSample(500L + 320L * 1024L, 4_600L))
+
+        // Buffering HUD label formatting: network vs local vs retry
+        assertEquals(
+            "正在定位 · 18.4 MB/s",
+            formatBufferingHudLabel(BufferingHudKind.SEEKING, bps1, isLocalPlayback = false),
+        )
+        assertEquals(
+            "正在缓冲 · 640 KB/s",
+            formatBufferingHudLabel(BufferingHudKind.BUFFERING, bps2, isLocalPlayback = false),
+        )
+        assertEquals(
+            "正在定位",
+            formatBufferingHudLabel(BufferingHudKind.SEEKING, bps1, isLocalPlayback = true),
+        )
+        assertEquals(
+            "正在缓冲",
+            formatBufferingHudLabel(BufferingHudKind.BUFFERING, 0L, isLocalPlayback = false),
+        )
+        assertEquals(
+            "重连 2/3",
+            formatBufferingHudLabel(BufferingHudKind.RETRYING, 0L, isLocalPlayback = false, retryStatus = "重连 2/3"),
+        )
+
+        // 350 ms anti-flicker debounce tracker
+        val debounce = BufferingHudDebounceTracker(delayMs = 350L)
+        assertFalse(debounce.update(isWaiting = true, nowMs = 1_000L))
+        assertFalse(debounce.update(isWaiting = true, nowMs = 1_349L))
+        assertTrue(debounce.update(isWaiting = true, nowMs = 1_350L))
+        // Ends immediately upon completion
+        assertFalse(debounce.update(isWaiting = false, nowMs = 1_400L))
+        // Sub-350ms local seek never flashes
+        assertFalse(debounce.update(isWaiting = true, nowMs = 2_000L))
+        assertFalse(debounce.update(isWaiting = true, nowMs = 2_250L))
+        assertFalse(debounce.update(isWaiting = false, nowMs = 2_260L))
+        // Immediate mode (retrying) shows right away
+        assertTrue(debounce.update(isWaiting = true, nowMs = 3_000L, immediate = true))
+    }
+
+    @Test
+    fun frameRequestGateAndStableSlotKeysPreventStaleOverwriteAndReuse() {
+        val gate = FrameRequestGate()
+        val req1 = gate.beginPrimaryRequest()
+        assertTrue(gate.isPrimaryCurrent(req1))
+
+        val moreAnchor1 = gate.beginLoadMore()
+        assertTrue(gate.isLoadMoreCurrent(moreAnchor1))
+
+        // User switches sort or hits refresh before req1 / moreAnchor1 returns
+        val req2 = gate.beginPrimaryRequest()
+        assertFalse(gate.isPrimaryCurrent(req1))
+        assertFalse(gate.isLoadMoreCurrent(moreAnchor1))
+        assertTrue(gate.isPrimaryCurrent(req2))
+
+        val e1 = Entry(id = "BV1aaa", name = "A", art = "https://img/a.jpg")
+        val e2 = Entry(id = "BV1bbb", name = "B", art = "https://img/b.jpg")
+        val e1Dup = Entry(id = "BV1aaa", name = "A dup", art = "https://img/a.jpg")
+
+        val keysOriginal = buildStableEntrySlotKeys(0, "", listOf(e1, e2, e1Dup))
+        val keysSorted = buildStableEntrySlotKeys(0, "", listOf(e2, e1))
+
+        // Duplicate entries receive unique keys so Compose never crashes
+        assertEquals(3, keysOriginal.distinct().size)
+        // Re-ordered entries keep identity-based keys instead of positional indices
+        assertEquals(keysOriginal[1], keysSorted[0])
+        assertEquals(keysOriginal[0], keysSorted[1])
+        assertNotEquals(
+            buildStableEntryRowKey(0, "", keysOriginal.take(2)),
+            buildStableEntryRowKey(0, "", keysSorted),
+        )
+    }
+
+    @Test
+    fun sliderDragArbiterSeparatesHorizontalDragVerticalScrollAndTap() {
+        // 1. Vertical scroll gesture immediately yields to parent scroll container
+        val vArbiter = SliderDragArbiter(downX = 100f, downY = 200f, touchSlopPx = 12f)
+        assertEquals(SliderDragDecision.UNDECIDED, vArbiter.onMove(104f, 206f))
+        assertEquals(SliderDragDecision.VERTICAL_SCROLL, vArbiter.onMove(105f, 222f))
+        assertFalse(vArbiter.shouldCommitTapOnRelease(wasConsumed = false))
+        // Decision stays locked even if finger subsequently drifts horizontally
+        assertEquals(SliderDragDecision.VERTICAL_SCROLL, vArbiter.onMove(180f, 224f))
+
+        // 2. Explicit horizontal drag captures slider
+        val hArbiter = SliderDragArbiter(downX = 100f, downY = 200f, touchSlopPx = 12f)
+        assertEquals(SliderDragDecision.UNDECIDED, hArbiter.onMove(108f, 202f))
+        assertEquals(SliderDragDecision.HORIZONTAL_SLIDER, hArbiter.onMove(120f, 204f))
+        assertFalse(hArbiter.shouldCommitTapOnRelease(wasConsumed = false))
+
+        // 3. Clean tap within touchSlop commits on release unless already consumed
+        val tapArbiter = SliderDragArbiter(downX = 100f, downY = 200f, touchSlopPx = 12f)
+        assertEquals(SliderDragDecision.UNDECIDED, tapArbiter.onMove(104f, 203f))
+        assertTrue(tapArbiter.shouldCommitTapOnRelease(wasConsumed = false))
+        assertFalse(tapArbiter.shouldCommitTapOnRelease(wasConsumed = true))
     }
 }

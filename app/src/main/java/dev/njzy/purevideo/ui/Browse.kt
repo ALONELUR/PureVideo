@@ -292,8 +292,14 @@ private fun BlurredHeroArt(
     val ctx = LocalContext.current
     val key = remember(s.id, url) { historyKey(s.id, url) }
     val blurred by
-        produceState<ImageBitmap?>(heroBlurCache.get(key), key, url) {
-            if (value == null && url.isNotBlank()) {
+        produceState<ImageBitmap?>(if (url.isNotBlank()) heroBlurCache.get(key) else null, key, url) {
+            if (url.isBlank()) {
+                value = null
+                return@produceState
+            }
+            val cached = heroBlurCache.get(key)
+            value = cached
+            if (cached == null) {
                 val bmp = loadArtBitmap(ctx, s, url, key)
                 if (bmp != null) {
                     val processed =
@@ -334,10 +340,12 @@ private fun rememberHeroAtmosphereColor(s: SourceInstance, url: String): Color {
                 value = Color.Transparent
                 return@produceState
             }
-            heroTintCache[key]?.let {
-                value = it
+            val cached = heroTintCache[key]
+            if (cached != null) {
+                value = cached
                 return@produceState
             }
+            value = Color.Transparent
             val bmp = loadArtBitmap(ctx, s, url, key)
             if (bmp != null) {
                 val extracted =
@@ -481,8 +489,14 @@ fun Art(
     val ctx = LocalContext.current
     val key = remember(s.id, url) { historyKey(s.id, url) }
     val image by
-        produceState<ImageBitmap?>(artMemCache.get(key), key, url) {
-            if (value == null && url.isNotBlank()) {
+        produceState<ImageBitmap?>(if (url.isNotBlank()) artMemCache.get(key) else null, key, url) {
+            if (url.isBlank()) {
+                value = null
+                return@produceState
+            }
+            val cached = artMemCache.get(key)
+            value = cached
+            if (cached == null) {
                 value = loadArtBitmap(ctx, s, url, key)
             }
         }
@@ -895,8 +909,18 @@ private fun ExtendedHomeHeroBackdrop(
             val bannerUrl = cur.banner.ifBlank { cur.art }
             val bannerKey = remember(l.s.id, bannerUrl) { historyKey(l.s.id, bannerUrl) }
             val loadedBmp by
-                produceState<ImageBitmap?>(artMemCache.get(bannerKey), bannerKey, bannerUrl) {
-                    if (value == null && bannerUrl.isNotBlank()) {
+                produceState<ImageBitmap?>(
+                    if (bannerUrl.isNotBlank()) artMemCache.get(bannerKey) else null,
+                    bannerKey,
+                    bannerUrl,
+                ) {
+                    if (bannerUrl.isBlank()) {
+                        value = null
+                        return@produceState
+                    }
+                    val cached = artMemCache.get(bannerKey)
+                    value = cached
+                    if (cached == null) {
                         value = loadArtBitmap(ctx, l.s, bannerUrl, bannerKey)
                     }
                 }
@@ -972,7 +996,13 @@ private fun HeroArtTitle(
             key,
             logoUrl,
         ) {
-            if (value == null && logoUrl.isNotBlank()) {
+            if (logoUrl.isBlank()) {
+                value = null
+                return@produceState
+            }
+            val cached = artMemCache.get(key)
+            value = cached
+            if (cached == null) {
                 value = loadArtBitmap(ctx, s, logoUrl, key)
             }
         }
@@ -1230,8 +1260,18 @@ fun Hero(
     val bannerUrl = e.banner.ifBlank { e.art }
     val bannerKey = remember(l.s.id, bannerUrl) { historyKey(l.s.id, bannerUrl) }
     val bannerBmp by
-        produceState<ImageBitmap?>(artMemCache.get(bannerKey), bannerKey, bannerUrl) {
-            if (value == null && bannerUrl.isNotBlank()) {
+        produceState<ImageBitmap?>(
+            if (bannerUrl.isNotBlank()) artMemCache.get(bannerKey) else null,
+            bannerKey,
+            bannerUrl,
+        ) {
+            if (bannerUrl.isBlank()) {
+                value = null
+                return@produceState
+            }
+            val cached = artMemCache.get(bannerKey)
+            value = cached
+            if (cached == null) {
                 value = loadArtBitmap(ctx, l.s, bannerUrl, bannerKey)
             }
         }
@@ -1698,8 +1738,18 @@ fun Hero(
                 val curBannerUrl = cur.banner.ifBlank { cur.art }
                 val curBannerKey = remember(l.s.id, curBannerUrl) { historyKey(l.s.id, curBannerUrl) }
                 val curBmp by
-                    produceState<ImageBitmap?>(artMemCache.get(curBannerKey), curBannerKey, curBannerUrl) {
-                        if (value == null && curBannerUrl.isNotBlank()) {
+                    produceState<ImageBitmap?>(
+                        if (curBannerUrl.isNotBlank()) artMemCache.get(curBannerKey) else null,
+                        curBannerKey,
+                        curBannerUrl,
+                    ) {
+                        if (curBannerUrl.isBlank()) {
+                            value = null
+                            return@produceState
+                        }
+                        val cached = artMemCache.get(curBannerKey)
+                        value = cached
+                        if (cached == null) {
                             value = loadArtBitmap(ctx, l.s, curBannerUrl, curBannerKey)
                         }
                     }
@@ -3066,10 +3116,7 @@ fun Browse(l: Library) {
                             ObsidianSegmentedControl(
                                 options = listOf("名称", "时间", "大小"),
                                 selectedIndex = l.shelf.sort,
-                                onSelect = { i ->
-                                    l.shelf.sort = i
-                                    l.load()
-                                },
+                                onSelect = { i -> l.setSort(i) },
                                 modifier = Modifier.width(190.dp),
                             )
                             FileViewModeToggle(
@@ -3109,10 +3156,7 @@ fun Browse(l: Library) {
                                 ObsidianSegmentedControl(
                                     options = listOf("最近添加", "按名称", "评分"),
                                     selectedIndex = l.shelf.sort.coerceIn(0, 2),
-                                    onSelect = { i ->
-                                        l.shelf.sort = i
-                                        l.load()
-                                    },
+                                    onSelect = { i -> l.setSort(i) },
                                     modifier = Modifier.width(236.dp),
                                 )
                             }
@@ -3124,7 +3168,7 @@ fun Browse(l: Library) {
                             iconSize = 17.dp,
                             subtle = true,
                         ) {
-                            if (isBiliFeed) l.refresh() else l.load()
+                            l.refresh()
                         }
                     }
                 }
@@ -3143,7 +3187,7 @@ fun Browse(l: Library) {
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            items(p.filters) { filter ->
+                            items(p.filters, key = { it.id }) { filter ->
                                 val selected = filter.id == p.selectedFilterId
                                 ObsidianNavTab(
                                     label = filter.name,
@@ -3161,7 +3205,7 @@ fun Browse(l: Library) {
                             icon = icons.Refresh,
                             compact = true,
                         ) {
-                            if (isBiliFeed) l.refresh() else l.load()
+                            l.refresh()
                         }
                     }
                 }
@@ -3374,40 +3418,50 @@ fun Browse(l: Library) {
                             }
                         }
 
+                        val slotKeys = buildStableEntrySlotKeys(idx, sec.name, sec.entries)
+                        val keyedEntries = sec.entries.zip(slotKeys)
+
                         when {
                             files && l.fileViewMode == FileViewMode.GRID -> {
                                 val fileCols = computeFileGridColumns(winW.value)
                                 val canOfflineFile = l.s.kind == Kind.SMB || l.s.kind == Kind.DAV
-                                items(sec.entries.chunked(fileCols)) { row ->
+                                items(
+                                    items = keyedEntries.chunked(fileCols),
+                                    key = { row ->
+                                        buildStableEntryRowKey(idx, sec.name, row.map { it.second })
+                                    },
+                                ) { row ->
                                     Row(
                                         Modifier.fillMaxWidth()
                                             .padding(horizontal = 32.dp, vertical = 7.dp),
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
-                                        row.forEach { entry ->
-                                            val fileTask =
-                                                if (canOfflineFile && !entry.folder) {
-                                                    offlineTasks.firstOrNull {
-                                                        it.sourceId == l.s.id && it.itemId == entry.id
-                                                    }
-                                                } else null
-                                            FileGridCard(
-                                                e = entry,
-                                                modifier = Modifier.weight(1f),
-                                                offlineTask = fileTask,
-                                                onDownload =
+                                        row.forEach { (entry, slotKey) ->
+                                            key(slotKey) {
+                                                val fileTask =
                                                     if (canOfflineFile && !entry.folder) {
-                                                        {
-                                                            when (fileTask?.status) {
-                                                                null -> l.enqueueFileDownload(entry)
-                                                                OfflineStatus.PAUSED,
-                                                                OfflineStatus.FAILED -> l.offline.resume(fileTask.taskId)
-                                                                else -> l.openOfflineDownloads(fileTask.taskId)
-                                                            }
+                                                        offlineTasks.firstOrNull {
+                                                            it.sourceId == l.s.id && it.itemId == entry.id
                                                         }
-                                                    } else null,
-                                                onClick = { l.open(entry, "play") },
-                                            )
+                                                    } else null
+                                                FileGridCard(
+                                                    e = entry,
+                                                    modifier = Modifier.weight(1f),
+                                                    offlineTask = fileTask,
+                                                    onDownload =
+                                                        if (canOfflineFile && !entry.folder) {
+                                                            {
+                                                                when (fileTask?.status) {
+                                                                    null -> l.enqueueFileDownload(entry)
+                                                                    OfflineStatus.PAUSED,
+                                                                    OfflineStatus.FAILED -> l.offline.resume(fileTask.taskId)
+                                                                    else -> l.openOfflineDownloads(fileTask.taskId)
+                                                                }
+                                                            }
+                                                        } else null,
+                                                    onClick = { l.open(entry, "play") },
+                                                )
+                                            }
                                         }
                                         repeat(fileCols - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
@@ -3416,7 +3470,10 @@ fun Browse(l: Library) {
 
                             files -> {
                                 val canOfflineFile = l.s.kind == Kind.SMB || l.s.kind == Kind.DAV
-                                itemsIndexed(sec.entries) { fileIdx, e ->
+                                itemsIndexed(
+                                    items = keyedEntries,
+                                    key = { _, item -> item.second },
+                                ) { fileIdx, (e, _) ->
                                     val fileTask =
                                         if (canOfflineFile && !e.folder) {
                                             offlineTasks.firstOrNull {
@@ -3444,13 +3501,16 @@ fun Browse(l: Library) {
                             }
 
                             isDetailParts -> {
-                                item {
+                                item(key = "parts_row:$idx:${sec.name}") {
                                     LazyRow(
                                         state = f.horizontal.getOrPut(idx) { LazyListState() },
                                         contentPadding = PaddingValues(horizontal = 42.dp),
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
-                                        itemsIndexed(sec.entries) { epIdx, entry ->
+                                        itemsIndexed(
+                                            items = keyedEntries,
+                                            key = { _, item -> item.second },
+                                        ) { epIdx, (entry, _) ->
                                             EpisodeCard(l, entry, epIdx, sec.action)
                                         }
                                     }
@@ -3458,13 +3518,16 @@ fun Browse(l: Library) {
                             }
 
                             sec.name.isNotEmpty() && !sec.grid -> {
-                                item {
+                                item(key = "shelf_row:$idx:${sec.name}") {
                                     LazyRow(
                                         state = f.horizontal.getOrPut(idx) { LazyListState() },
                                         contentPadding = PaddingValues(horizontal = 38.dp),
                                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     ) {
-                                        items(sec.entries) { entry ->
+                                        items(
+                                            items = keyedEntries,
+                                            key = { it.second },
+                                        ) { (entry, _) ->
                                             MediaCard(
                                                 l,
                                                 entry,
@@ -3503,13 +3566,22 @@ fun Browse(l: Library) {
                                                 else -> 4
                                             }
                                     }
-                                items(sec.entries.chunked(cols)) { row ->
+                                items(
+                                    items = keyedEntries.chunked(cols),
+                                    key = { row ->
+                                        buildStableEntryRowKey(idx, sec.name, row.map { it.second })
+                                    },
+                                ) { row ->
                                     Row(
                                         Modifier.fillMaxWidth()
                                             .padding(horizontal = 32.dp, vertical = 9.dp),
                                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     ) {
-                                        row.forEach { MediaCard(l, it, sec, Modifier.weight(1f)) }
+                                        row.forEach { (entry, slotKey) ->
+                                            key(slotKey) {
+                                                MediaCard(l, entry, sec, Modifier.weight(1f))
+                                            }
+                                        }
                                         repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }

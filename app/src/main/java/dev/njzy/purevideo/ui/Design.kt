@@ -234,13 +234,36 @@ fun ObsidianBufferingCapsule(
     modifier: Modifier = Modifier,
     frosted: Boolean = false,
 ) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    if (label.isNotBlank()) {
+        Row(
+            modifier =
+                modifier
+                    .let {
+                        if (frosted) it.frostedGlassIsland(CircleShape, PVColors.navIslandGradient)
+                        else it.obsidianGlass(CircleShape, PVColors.hudCapsuleGradient)
+                    }
+                    .padding(horizontal = 18.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CometSpinner(size = 18.dp, strokeWidth = 2.1.dp)
+            PVText(
+                text = label,
+                style =
+                    PicoTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                color = Color.White.copy(alpha = 0.94f),
+                maxLines = 1,
+                textAlign = TextAlign.Center,
+            )
+        }
+    } else {
         Box(
-            Modifier.size(56.dp)
+            modifier
+                .size(56.dp)
                 .let {
                     if (frosted) it.frostedGlassIsland(CircleShape, PVColors.navIslandGradient)
                     else it.obsidianGlass(CircleShape, PVColors.hudCapsuleGradient)
@@ -248,28 +271,6 @@ fun ObsidianBufferingCapsule(
             contentAlignment = Alignment.Center,
         ) {
             CometSpinner(size = 26.dp, strokeWidth = 2.4.dp)
-        }
-        if (label.isNotBlank()) {
-            Box(
-                Modifier.clip(CircleShape)
-                    .background(Color(0x8A08090B))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 3.5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                PVText(
-                    text = label,
-                    style =
-                        PicoTheme.typography.labelMedium.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum",
-                        ),
-                    color = Color.White.copy(alpha = 0.90f),
-                    maxLines = 1,
-                    textAlign = TextAlign.Center,
-                )
-            }
         }
     }
 }
@@ -314,22 +315,24 @@ fun ObsidianDrawerTab(
     val group = remember { SpatialHoverEffectGroup.obtain() }
     val shape = RoundedCornerShape(10.dp)
     Box(
-        Modifier.spatialHoverEffectGroup(group)
+        Modifier.heightIn(min = 38.dp)
+            .spatialHoverEffectGroup(group)
             .silentClick(label, onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier.matchParentSize()
                 .spatialHoverEffect {
-                    animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
                         alpha(if (it.isActive) 1f else 0f)
                     }
                 }
                 .clip(shape)
-                .background(Color.White.copy(alpha = 0.11f))
+                .background(Color.White.copy(alpha = 0.16f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.28f), shape)
         )
         Column(
-            Modifier.padding(horizontal = horizontalPad, vertical = 5.dp),
+            Modifier.padding(horizontal = horizontalPad, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -337,8 +340,8 @@ fun ObsidianDrawerTab(
                 label,
                 modifier =
                     Modifier.spatialHoverEffect {
-                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
-                            alpha(if (selected || it.isActive) 1f else 0.48f)
+                        animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                            alpha(if (selected || it.isActive) 1f else 0.56f)
                         }
                     },
                 style =
@@ -710,12 +713,13 @@ fun GlassIconButton(
             Box(
                 Modifier.matchParentSize()
                     .spatialHoverEffect {
-                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                        animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
                             alpha(if (it.isActive) 1f else 0f)
                         }
                     }
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.13f))
+                    .background(Color.White.copy(alpha = 0.17f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.28f), CircleShape)
             )
         }
         Glyph(icon, label, fg, iconSize)
@@ -752,10 +756,10 @@ fun ObsidianSegmentedControl(
     Row(
         modifier
             .fillMaxWidth()
-            .height(36.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .height(38.dp)
+            .clip(RoundedCornerShape(11.dp))
             .background(Color.White.copy(alpha = 0.06f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            .border(0.5.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(11.dp))
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -777,29 +781,32 @@ fun ObsidianSegmentedControl(
                         .background(if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent)
                         .let {
                             if (selected)
-                                it.border(0.5.dp, Color.White.copy(alpha = 0.20f), segShape)
+                                it.border(0.75.dp, Color.White.copy(alpha = 0.24f), segShape)
                             else it
                         }
                 )
-                if (!selected) {
-                    Box(
-                        Modifier.matchParentSize()
-                            .spatialHoverEffect {
-                                animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
-                                    alpha(if (it.isActive) 1f else 0f)
-                                }
+                Box(
+                    Modifier.matchParentSize()
+                        .spatialHoverEffect {
+                            animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                                alpha(if (it.isActive) 1f else 0f)
                             }
-                            .clip(segShape)
-                            .background(Color.White.copy(alpha = 0.10f))
-                    )
-                }
+                        }
+                        .clip(segShape)
+                        .background(Color.White.copy(alpha = if (selected) 0.10f else 0.16f))
+                        .border(
+                            0.75.dp,
+                            Color.White.copy(alpha = if (selected) 0.34f else 0.28f),
+                            segShape,
+                        )
+                )
                 PVText(
                     label,
                     modifier =
                         Modifier.padding(horizontal = 4.dp)
                             .spatialHoverEffect {
-                                animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
-                                    alpha(if (selected || it.isActive) 1f else 0.62f)
+                                animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                                    alpha(if (selected || it.isActive) 1f else 0.66f)
                                 }
                             },
                     style =
@@ -824,34 +831,36 @@ fun ObsidianOptionRow(
     leading: String? = null,
     onClick: () -> Unit,
 ) {
-    val rowShape = RoundedCornerShape(10.dp)
+    val rowShape = RoundedCornerShape(12.dp)
     val group = remember { SpatialHoverEffectGroup.obtain() }
     Box(
         Modifier.fillMaxWidth()
+            .heightIn(min = 46.dp)
             .spatialHoverEffectGroup(group)
-            .silentClick(title, onClick)
+            .silentClick(title, onClick),
+        contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             Modifier.matchParentSize()
                 .clip(rowShape)
-                .background(if (selected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                .background(if (selected) Color.White.copy(alpha = 0.13f) else Color.Transparent)
                 .let {
-                    if (selected) it.border(0.5.dp, Color.White.copy(alpha = 0.14f), rowShape)
+                    if (selected) it.border(0.75.dp, Color.White.copy(alpha = 0.22f), rowShape)
                     else it
                 }
         )
-        if (!selected) {
-            Box(
-                Modifier.matchParentSize()
-                    .spatialHoverEffect {
-                        animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
-                            alpha(if (it.isActive) 1f else 0f)
-                        }
+        // Consistent eye-gaze lock-on highlight regardless of selected state
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
                     }
-                    .clip(rowShape)
-                    .background(Color.White.copy(alpha = 0.10f))
-            )
-        }
+                }
+                .clip(rowShape)
+                .background(Color.White.copy(alpha = if (selected) 0.09f else 0.17f))
+                .border(1.dp, Color.White.copy(alpha = 0.34f), rowShape)
+        )
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -878,7 +887,7 @@ fun ObsidianOptionRow(
                             fontSize = 14.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         ),
-                    color = if (selected) Color.White else PVColors.textPrimary.copy(alpha = 0.86f),
+                    color = if (selected) Color.White else PVColors.textPrimary.copy(alpha = 0.90f),
                     maxLines = 2,
                 )
                 if (!subtitle.isNullOrBlank()) {
@@ -904,39 +913,96 @@ fun SettingToggleRow(
     subtitle: String? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+    val rowShape = RoundedCornerShape(12.dp)
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick(null) { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Column(Modifier.weight(1f).padding(end = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            PVText(
-                title,
-                style = PicoTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                color = PVColors.textPrimary,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                PVText(
-                    subtitle,
-                    style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                    color = PVColors.textTertiary,
-                    maxLines = 2,
-                )
-            }
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.semantics { contentDescription = title },
-            colors =
-                SwitchDefaults.switchColors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = Color(0xFF3E9EE8),
-                    uncheckedThumbColor = Color.White.copy(alpha = 0.88f),
-                    uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
-                ),
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(rowShape)
+                .background(Color.White.copy(alpha = 0.16f))
+                .border(1.dp, Color.White.copy(alpha = 0.30f), rowShape)
         )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                PVText(
+                    title,
+                    style = PicoTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                    color = PVColors.textPrimary,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    PVText(
+                        subtitle,
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = PVColors.textTertiary,
+                        maxLines = 2,
+                    )
+                }
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                modifier = Modifier.semantics { contentDescription = title },
+                colors =
+                    SwitchDefaults.switchColors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Color(0xFF3E9EE8),
+                        uncheckedThumbColor = Color.White.copy(alpha = 0.88f),
+                        uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                    ),
+            )
+        }
     }
+}
+
+/** Pure JVM directional gesture arbiter separating horizontal slider drags from vertical parent scrolling. */
+enum class SliderDragDecision {
+    UNDECIDED,
+    HORIZONTAL_SLIDER,
+    VERTICAL_SCROLL,
+}
+
+class SliderDragArbiter(
+    private val downX: Float,
+    private val downY: Float,
+    touchSlopPx: Float,
+) {
+    private val slopPx: Float = touchSlopPx.coerceAtLeast(1f)
+    var decision: SliderDragDecision = SliderDragDecision.UNDECIDED
+        private set
+    var isTapValid: Boolean = true
+        private set
+
+    fun onMove(x: Float, y: Float): SliderDragDecision {
+        if (decision != SliderDragDecision.UNDECIDED) return decision
+        if (!x.isFinite() || !y.isFinite()) return decision
+        val dx = kotlin.math.abs(x - downX)
+        val dy = kotlin.math.abs(y - downY)
+        if (dx > slopPx || dy > slopPx) {
+            isTapValid = false
+            decision =
+                if (dx > dy) SliderDragDecision.HORIZONTAL_SLIDER
+                else SliderDragDecision.VERTICAL_SCROLL
+        }
+        return decision
+    }
+
+    fun shouldCommitTapOnRelease(wasConsumed: Boolean): Boolean =
+        !wasConsumed && decision == SliderDragDecision.UNDECIDED && isTapValid
 }
 
 /** Pure pixel-to-value mapper shared by all eye-tracking-friendly spatial slider rails. */
@@ -957,8 +1023,9 @@ fun mapRailXToRangeValue(
  * Eye-tracking-friendly spatial interactive slider rail (used by BOTH the Volume popover and
  * every SettingSliderRow in the right settings drawer):
  * - Generous 38–44dp vertical gaze target with unified `spatialHoverEffect` brightening feedback
- * - Tap ANYWHERE along the rail to jump immediately to that value
- * - Smooth press-and-drag with release-frame jitter immunity (never reads pointer-up coordinates)
+ * - Tap ANYWHERE along the rail to jump immediately on release (immune to release-frame jitter)
+ * - Directional drag arbitration: only explicit horizontal drags (`|dx| > |dy|` past `touchSlop`)
+ *   capture pointer events; vertical drags yield immediately to parent `verticalScroll`/`LazyColumn`.
  */
 @Composable
 fun SpatialEyeSliderRail(
@@ -1001,17 +1068,17 @@ fun SpatialEyeSliderRail(
         val thumbLeft = (thumbX - grabRadiusPx).roundToInt().coerceIn(0, widthPx)
         val thumbRight = (thumbX + grabRadiusPx).roundToInt().coerceIn(thumbLeft, widthPx)
 
-        // Luminous whole-rail hover capsule so eye-gaze lock-on is immediate & unmistakable
+        // Luminous whole-rail hover capsule aligned with ObsidianOptionRow & SettingToggleRow
         Box(
             Modifier.matchParentSize()
                 .spatialHoverEffect { ctx ->
-                    animation(tween(durationMillis = 120, easing = FastOutSlowInEasing)) {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
                         alpha(if (ctx.isActive || dragging) 1f else 0f)
                     }
                 }
                 .clip(railShape)
-                .background(Color.White.copy(alpha = 0.10f))
-                .border(0.75.dp, Color.White.copy(alpha = 0.22f), railShape)
+                .background(Color.White.copy(alpha = 0.16f))
+                .border(1.dp, Color.White.copy(alpha = 0.30f), railShape)
         )
 
         // Interactive rail gesture + slim optical track & independent eye-tracked thumb
@@ -1020,42 +1087,62 @@ fun SpatialEyeSliderRail(
                 .height(hitHeight)
                 .pointerInput(widthPx, padPx) {
                     awaitEachGesture {
-                        val down = awaitFirstDown()
-                        down.consume()
-                        dragging = true
-                        var lastVal =
-                            mapRailXToRangeValue(
-                                down.position.x,
-                                widthPx,
-                                padPx,
-                                liveStart,
-                                liveEnd,
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        val arbiter =
+                            SliderDragArbiter(
+                                downX = down.position.x,
+                                downY = down.position.y,
+                                touchSlopPx = viewConfiguration.touchSlop,
                             )
-                        liveOnChange(lastVal)
+                        var lastVal = Float.NaN
                         try {
                             while (true) {
                                 val ch =
                                     awaitPointerEvent().changes.firstOrNull { it.id == down.id }
                                         ?: break
-                                if (ch.isConsumed) break
-                                ch.consume()
                                 if (!ch.pressed) {
-                                    // Never read release-frame coordinates (immune to PICO pinch-release snap)
+                                    // Tap commit: use down.position.x (immune to PICO pinch-release snap)
+                                    if (arbiter.shouldCommitTapOnRelease(ch.isConsumed)) {
+                                        ch.consume()
+                                        val tapVal =
+                                            mapRailXToRangeValue(
+                                                down.position.x,
+                                                widthPx,
+                                                padPx,
+                                                liveStart,
+                                                liveEnd,
+                                            )
+                                        liveOnChange(tapVal)
+                                    } else if (arbiter.decision == SliderDragDecision.HORIZONTAL_SLIDER) {
+                                        ch.consume()
+                                    }
                                     break
                                 }
-                                if (ch.position.x.isFinite()) {
-                                    val nextVal =
-                                        mapRailXToRangeValue(
-                                            ch.position.x,
-                                            widthPx,
-                                            padPx,
-                                            liveStart,
-                                            liveEnd,
-                                        )
-                                    if (kotlin.math.abs(nextVal - lastVal) > 1e-4f) {
-                                        lastVal = nextVal
-                                        liveOnChange(nextVal)
+                                if (ch.isConsumed) break
+                                when (arbiter.onMove(ch.position.x, ch.position.y)) {
+                                    SliderDragDecision.VERTICAL_SCROLL -> {
+                                        // Yield immediately to parent verticalScroll / LazyColumn
+                                        break
                                     }
+                                    SliderDragDecision.HORIZONTAL_SLIDER -> {
+                                        ch.consume()
+                                        dragging = true
+                                        if (ch.position.x.isFinite()) {
+                                            val nextVal =
+                                                mapRailXToRangeValue(
+                                                    ch.position.x,
+                                                    widthPx,
+                                                    padPx,
+                                                    liveStart,
+                                                    liveEnd,
+                                                )
+                                            if (lastVal.isNaN() || kotlin.math.abs(nextVal - lastVal) > 1e-4f) {
+                                                lastVal = nextVal
+                                                liveOnChange(nextVal)
+                                            }
+                                        }
+                                    }
+                                    SliderDragDecision.UNDECIDED -> Unit
                                 }
                             }
                         } finally {

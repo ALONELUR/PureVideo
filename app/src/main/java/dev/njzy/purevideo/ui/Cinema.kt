@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.media.AudioManager
+import android.net.TrafficStats
+import android.os.Process
 import android.os.SystemClock.elapsedRealtime
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -175,6 +177,14 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     var retrying by mutableStateOf(false)
     var retryStatus by mutableStateOf("")
     var speedBps by mutableLongStateOf(0L)
+    val pendingSeek = PendingSeekTracker()
+    var pendingSeekActive by mutableStateOf(false)
+    val uidBandwidthSampler = BandwidthMeterSampler()
+    private var lastUidBandwidthSampleAtMs = 0L
+    private var cachedUidSpeedBps = 0L
+    val bufferingHudTracker = BufferingHudDebounceTracker()
+    var bufferingHudVisible by mutableStateOf(false)
+    var bufferingHudKind by mutableStateOf(BufferingHudKind.NONE)
     var danmakuList by mutableStateOf(listOf<Dan>())
     var danmakuLoading by mutableStateOf(false)
     var replyMode by mutableIntStateOf(3)
@@ -431,17 +441,39 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     val isLocalPlayback: Boolean
         get() =
             t.source.kind == Kind.LOCAL ||
+                t.source.kind == Kind.OFFLINE ||
                 t.url.startsWith("content:", ignoreCase = true) ||
                 t.url.startsWith("file:", ignoreCase = true) ||
                 t.url.startsWith("/")
 
-    fun sampleCurrentSpeedBps(): Long =
-        when {
-            isLocalPlayback -> 0L
-            mvc != null -> mvc?.currentBytesPerSec() ?: 0L
-            t.title != null -> activeDiscRef.get()?.bytesPerSec() ?: 0L
-            else -> speedMeter.bytesPerSec()
+    fun sampleCurrentSpeedBps(nowMs: Long = elapsedRealtime()): Long {
+        if (isLocalPlayback) return 0L
+        if (lastUidBandwidthSampleAtMs == 0L || nowMs - lastUidBandwidthSampleAtMs >= 450L) {
+            lastUidBandwidthSampleAtMs = nowMs
+            val rxBytes = runCatching { TrafficStats.getUidRxBytes(Process.myUid()) }.getOrDefault(-1L)
+            cachedUidSpeedBps = uidBandwidthSampler.recordSample(rxBytes, nowMs)
         }
+        val transportBps =
+            when {
+                mvc != null -> mvc?.currentBytesPerSec() ?: 0L
+                t.title != null -> activeDiscRef.get()?.bytesPerSec() ?: 0L
+                else -> speedMeter.bytesPerSec()
+            }
+        return maxOf(cachedUidSpeedBps, transportBps)
+    }
+
+    fun resetNetworkAndSeekState() {
+        pendingSeek.cancel()
+        pendingSeekActive = false
+        speedMeter.reset()
+        uidBandwidthSampler.reset()
+        lastUidBandwidthSampleAtMs = 0L
+        cachedUidSpeedBps = 0L
+        speedBps = 0L
+        bufferingHudTracker.reset()
+        bufferingHudVisible = false
+        bufferingHudKind = BufferingHudKind.NONE
+    }
 
     fun cancelRetry() {
         retryJob?.cancel()
@@ -950,23 +982,53 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
 
     fun seek(ms: Long) {
         autoNextCountdownSec = 0
-        time = ms.coerceIn(0, duration.coerceAtLeast(0))
-        retryController.setSeekPosition(time)
+        val now = elapsedRealtime()
+        val target = ms.coerceIn(0, duration.coerceAtLeast(0))
+        val origin =
+            when {
+                exo != null -> exo?.currentPosition?.takeIf { it >= 0L } ?: time
+                mvc != null -> mvc?.currentPositionMs()?.takeIf { it >= 0L } ?: time
+                else -> time
+            }
+        pendingSeek.beginSeek(
+            targetMs = target,
+            originMs = origin,
+            nowMs = now,
+            mvcRenderedPairs = mvcStats?.renderedPairs ?: -1L,
+        )
+        pendingSeekActive = pendingSeek.isPending
+        time = target
+        retryController.setSeekPosition(target)
         ended = false
-        pgsCache.onSeekStarted(time, elapsedRealtime())
-        exo?.seekTo(time)
-        mvc?.seekToMs(time)
+        pgsCache.onSeekStarted(target, now)
+        exo?.seekTo(target)
+        mvc?.seekToMs(target)
         touch()
     }
 
     fun seekChapter(chapterIndex: Int, atMs: Long) {
         autoNextCountdownSec = 0
-        time = atMs.coerceIn(0, duration.coerceAtLeast(0))
-        retryController.setSeekPosition(time)
+        val now = elapsedRealtime()
+        val target = atMs.coerceIn(0, duration.coerceAtLeast(0))
+        val origin =
+            when {
+                exo != null -> exo?.currentPosition?.takeIf { it >= 0L } ?: time
+                mvc != null -> mvc?.currentPositionMs()?.takeIf { it >= 0L } ?: time
+                else -> time
+            }
+        pendingSeek.beginSeek(
+            targetMs = target,
+            originMs = origin,
+            nowMs = now,
+            mvcRenderedPairs = mvcStats?.renderedPairs ?: -1L,
+        )
+        pendingSeekActive = pendingSeek.isPending
+        time = target
+        retryController.setSeekPosition(target)
         ended = false
-        pgsCache.onSeekStarted(time, elapsedRealtime())
+        pgsCache.onSeekStarted(target, now)
         val m = mvc
-        if (m != null) m.seekToChapter(chapterIndex) else exo?.seekTo(time)
+        if (m != null) m.seekToChapter(chapterIndex) else exo?.seekTo(target)
         touch()
     }
 
@@ -1366,7 +1428,32 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                 override fun onRenderedFirstFrame() {
                     loading = false
                     retryStatus = ""
-                    retryController.onFirstFrame(elapsedRealtime())
+                    pendingSeek.onFirstFrameRendered()
+                    val now = elapsedRealtime()
+                    retryController.onFirstFrame(now)
+                    if (pendingSeek.isPending) {
+                        val pos =
+                            pendingSeek.resolveReportedPosition(
+                                reportedMs = player.currentPosition,
+                                nowMs = now,
+                                isPlayerReady = player.playbackState == Player.STATE_READY,
+                            )
+                        pendingSeekActive = pendingSeek.isPending
+                        if (candidate == null) time = pos
+                    }
+                }
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (
+                        reason == Player.DISCONTINUITY_REASON_SEEK ||
+                            reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                    ) {
+                        pendingSeek.onSeekDiscontinuity()
+                    }
                 }
 
                 override fun onCues(cues: CueGroup) {
@@ -1424,8 +1511,20 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                     if (!retrying) {
                         loading = state == Player.STATE_BUFFERING
                     }
+                    if (state == Player.STATE_READY && pendingSeek.isPending) {
+                        val pos =
+                            pendingSeek.resolveReportedPosition(
+                                reportedMs = player.currentPosition,
+                                nowMs = elapsedRealtime(),
+                                isPlayerReady = true,
+                            )
+                        pendingSeekActive = pendingSeek.isPending
+                        if (candidate == null) time = pos
+                    }
                     ended = state == Player.STATE_ENDED
                     if (ended) {
+                        pendingSeek.cancel()
+                        pendingSeekActive = false
                         playing = false
                         touch()
                     }
@@ -1447,7 +1546,7 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                 }
             }
         )
-        speedMeter.reset()
+        resetNetworkAndSeekState()
         activeDiscRef.set(null)
         loading = true
         pgsCache.reset()
@@ -1486,6 +1585,7 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     fun createMvc(out: Output): () -> Unit {
         val title = checkNotNull(t.title) { "缺少 3D 原盘标题" }
         resetVideoStreamMetrics()
+        resetNetworkAndSeekState()
         loading = true
         vd = "edge264-mvc (多核 NEON · 三缓冲)"
         ad = "准备音频管线…"
@@ -1553,9 +1653,19 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                     mvcAudioPid = snap.selectedAudioPid
                     mvcPgsPid = snap.selectedPgsPid
                     if (snap.durationMs > 0L) duration = snap.durationMs
-                    if (candidate == null) time = snap.positionMs
+                    val effectivePos =
+                        pendingSeek.resolveReportedPosition(
+                            reportedMs = snap.positionMs,
+                            nowMs = elapsedRealtime(),
+                            isPlayerReady = !loading,
+                            mvcRenderedPairs = s.renderedPairs,
+                        )
+                    pendingSeekActive = pendingSeek.isPending
+                    if (candidate == null) time = effectivePos
                     ended = snap.ended
                     if (snap.ended && playing) {
+                        pendingSeek.cancel()
+                        pendingSeekActive = false
                         playing = false
                         touch()
                     }
@@ -1564,6 +1674,7 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
                 onFirstFrame = {
                     loading = false
                     retryStatus = ""
+                    pendingSeek.onFirstFrameRendered()
                     retryController.onFirstFrame(elapsedRealtime())
                     if (!started) {
                         started = true
@@ -1780,17 +1891,65 @@ fun Cinema(l: Library, t: PlaybackTarget) {
             val now = elapsedRealtime()
             val exoPlayer = a.exo
             val mvcPlayer = a.mvc
-            a.speedBps = a.sampleCurrentSpeedBps()
+            a.speedBps = a.sampleCurrentSpeedBps(now)
             if (exoPlayer != null) {
                 if (exoPlayer.duration > 0) a.duration = exoPlayer.duration
-                if (exoPlayer.playbackState == Player.STATE_READY) {
-                    val pos = exoPlayer.currentPosition
-                    a.time = pos
-                    a.retryController.notePosition(pos)
+                val isReady = exoPlayer.playbackState == Player.STATE_READY
+                if (isReady || a.pendingSeek.isPending) {
+                    val pos =
+                        a.pendingSeek.resolveReportedPosition(
+                            reportedMs = exoPlayer.currentPosition,
+                            nowMs = now,
+                            isPlayerReady = isReady,
+                        )
+                    a.pendingSeekActive = a.pendingSeek.isPending
+                    if (a.candidate == null) {
+                        a.time = pos
+                    }
+                    if (isReady && !a.pendingSeek.isPending) {
+                        a.retryController.notePosition(pos)
+                    }
                 }
-            } else if (mvcPlayer != null && a.time > 0L) {
-                a.retryController.notePosition(a.time)
+            } else if (mvcPlayer != null) {
+                if (a.pendingSeek.isPending) {
+                    val pos =
+                        a.pendingSeek.resolveReportedPosition(
+                            reportedMs = mvcPlayer.currentPositionMs(),
+                            nowMs = now,
+                            isPlayerReady = !a.loading,
+                            mvcRenderedPairs = a.mvcStats?.renderedPairs ?: -1L,
+                        )
+                    a.pendingSeekActive = a.pendingSeek.isPending
+                    if (a.candidate == null) {
+                        a.time = pos
+                    }
+                } else if (a.time > 0L) {
+                    a.retryController.notePosition(a.time)
+                }
             }
+            val mvcQueueStarved =
+                mvcPlayer != null &&
+                    !a.loading &&
+                    a.started &&
+                    a.playing &&
+                    !a.ended &&
+                    (a.mvcStats?.let { it.auQueueDepth == 0 && it.readyFrameQueueDepth == 0 } == true)
+            val hudKind =
+                when {
+                    a.error.isNotEmpty() -> BufferingHudKind.NONE
+                    a.retrying -> BufferingHudKind.RETRYING
+                    a.pendingSeekActive -> BufferingHudKind.SEEKING
+                    a.loading || mvcQueueStarved -> BufferingHudKind.BUFFERING
+                    else -> BufferingHudKind.NONE
+                }
+            val hudVisibleNow =
+                a.bufferingHudTracker.update(
+                    isWaiting = hudKind != BufferingHudKind.NONE,
+                    nowMs = now,
+                    immediate = hudKind == BufferingHudKind.RETRYING,
+                )
+            a.bufferingHudKind = hudKind
+            a.bufferingHudVisible = hudVisibleNow
             if (exoPlayer != null || mvcPlayer != null) {
                 a.timeline.tick(now)?.let {
                     a.seek(a.time + it)
@@ -1804,8 +1963,8 @@ fun Cinema(l: Library, t: PlaybackTarget) {
                 }
                 val activePlaying =
                     if (mvcPlayer != null)
-                        a.playing && !a.ended && !a.loading && !a.retrying && a.error.isEmpty()
-                    else exoPlayer?.isPlaying == true && !a.loading && !a.retrying
+                        a.playing && !a.ended && !a.loading && !a.pendingSeekActive && !a.retrying && a.error.isEmpty()
+                    else exoPlayer?.isPlaying == true && !a.loading && !a.pendingSeekActive && !a.retrying
                 a.retryController.onPlaybackTick(now, activePlaying)
                 if (
                     now - a.last > 3_500 &&
@@ -2237,17 +2396,36 @@ fun Cinema(l: Library, t: PlaybackTarget) {
                 }
             }
         }
-        if ((a.loading || a.retrying) && a.error.isEmpty()) {
-            val hudLabel =
-                when {
-                    a.retrying && a.retryStatus.isNotBlank() -> a.retryStatus
-                    !a.isLocalPlayback && a.speedBps >= 1024L -> formatSpeed(a.speedBps)
-                    else -> ""
-                }
+        val liveHudLabel =
+            formatBufferingHudLabel(
+                kind = a.bufferingHudKind,
+                bytesPerSec = a.speedBps,
+                isLocalPlayback = a.isLocalPlayback,
+                retryStatus = a.retryStatus,
+            )
+        var lastVisibleHudLabel by remember(a.t.key) { mutableStateOf("") }
+        if (a.bufferingHudVisible && liveHudLabel.isNotBlank()) {
+            lastVisibleHudLabel = liveHudLabel
+        }
+        val showBufferingHud = a.bufferingHudVisible && a.error.isEmpty() && a.skip == 0L
+        val bufferingHudAlpha by
+            animateFloatAsState(
+                targetValue = if (showBufferingHud) 1f else 0f,
+                animationSpec =
+                    composeTween(
+                        durationMillis = if (showBufferingHud) 200 else 160,
+                        easing = FastOutSlowInEasing,
+                    ),
+                label = "bufferingHudAlpha",
+            )
+        if (bufferingHudAlpha > 0.01f) {
             ObsidianBufferingCapsule(
-                label = hudLabel,
+                label = liveHudLabel.ifBlank { lastVisibleHudLabel },
                 frosted = true,
-                modifier = Modifier.align(Alignment.Center).zOffset { 16.dp.toPx() },
+                modifier =
+                    Modifier.align(Alignment.Center)
+                        .zOffset { 16.dp.toPx() }
+                        .graphicsLayer { alpha = bufferingHudAlpha },
             )
         }
         if (a.skip != 0L) {

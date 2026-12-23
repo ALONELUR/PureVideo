@@ -1,7 +1,27 @@
-# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.39`）
+# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.40`）
 
-> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.39` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
+> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.40` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
 > 最新正式版交付概要请见根目录 [REPORT.md](../REPORT.md)。
+
+---
+
+## `v1.0.40` 媒体库刷新封面与槽位根修 + 右侧抽屉眼动与滑块滚动统一 + ISO 乐观 Seek 防弹回与缓冲实时网速胶囊
+
+> 正式版 `v1.0.40` (`versionCode = 140`) · 针对用户 B3110 真机实测集中修复 4 项高频体验痛点。
+
+1. **B 站刷新 / Emby 媒体库刷新与排序后封面滞留与旧卡片串槽位根修（`ui/Browse.kt` / `ui/Library.kt` / `core/source/Bili.kt`）**
+   - 根修 `Art()`、`BlurredHeroArt()`、`HeroArtTitle()`、`rememberHeroAtmosphereColor()` 及 Hero 背景全部 `produceState` 图像组件：在 `key`/`url` 变更入口立即同步重置为对应新图内存缓存（未命中或空 URL 立即清空并触发异步拉取），彻底杜绝旧槽位 `value != null` 跳过加载导致封面不更新。
+   - 为片库网格、横向海报行、文件列表/网格、剧集分 P 行及过滤条统一注入位置无关的稳定条目 Key（`buildStableEntrySlotKeys()` / `buildStableEntryRowKey()` + 行内 `key(slotKey)`），刷新与排序后卡片封面、`SpatialHoverEffectGroup` 与点击闭包 100% 与最新 `Entry` 一致。
+   - 新增单调并发序号守卫 `FrameRequestGate` 与抢占式 `setSort()`/`refresh()`：快速切换排序（最近添加 / 按名称 / 评分 / 名称 / 时间 / 大小）或刷新时自动取消在途旧请求与旧翻页任务，杜绝旧响应晚到回写，并在数据更新后自动平滑滚回顶部；B 站分区刷新同步递增 `display_id`。
+2. **播放器右侧设置面板眼动高亮统一 + 根治「字幕」Tab 滑块吞噬纵向滚动（`ui/Design.kt` / `ui/Controls.kt` / `ui/BiliWings.kt`）**
+   - 升级 `ObsidianOptionRow`（最小高度 `46.dp`，不论 `selected` 状态均具备 `135 ms` 统一银白玻璃亮底 + `1.dp` 描边）、`SettingToggleRow`（整行 `46.dp` 眼动高亮与点击切换）、`ObsidianSegmentedControl`、`ObsidianDrawerTab` 与 `GlassIconButton`，使右侧全部 Tab（银幕 / 字幕 / 音轨 / 弹幕 / 画质 / 章节 / 评论 / 诊断）空间眼动反馈完全一致且底部留白充裕。
+   - 引入纯逻辑方向仲裁器 `SliderDragArbiter` 重构 `SpatialEyeSliderRail`：取消按下即消费事件，仅在单击点按（沿用按下坐标防 PICO 松手抖动）或明确横向拖拽（`|dx| > |dy|` 超 `touchSlop`）时消费指针；纵向滑动立即零延迟放行给父容器 `verticalScroll`，彻底解决「字幕」等含滑块面板滚不动或误触滑块问题。
+3. **2D / 3D MVC 蓝光原盘 ISO 乐观 Seek 锚定防弹回（`player/PlaybackResilience.kt` / `ui/Cinema.kt` / `ui/DanmakuEngine.kt`）**
+   - 新增纯逻辑状态机 `PendingSeekTracker` 接入 `Session.seek()`、`Session.seekChapter()`、ExoPlayer `onPositionDiscontinuity(DISCONTINUITY_REASON_SEEK)` + 65 ms 轮询及 3D MVC `onSnapshot` 回调。
+   - 拖动/点击进度条、快捷键跳进或切章节后，进度条滑块、当前时间与剩余时间立即稳停在目标位置，拦截底层未落点前的旧 PTS/原点回弹；支持精准落点解锁、Discontinuity+READY 解锁、蓝光大 GOP 关键帧偏移推进/MVC 新帧渲染解锁、连拖覆盖与 `15s` 超时兜底。
+4. **长 Seek 等待与缓冲状态克制胶囊 + 全协议实时网速测算（`player/PlaybackResilience.kt` / `ui/Design.kt` / `ui/Cinema.kt`）**
+   - 新增基于进程累计接收流量（`TrafficStats.getUidRxBytes`）的滑动窗口采样器 `BandwidthMeterSampler`（天然覆盖 Emby / Jellyfin / SMB / WebDAV / B 站 / 3D MVC ISO 全部网络协议）与 `350 ms` 防闪去抖 `BufferingHudDebounceTracker`。
+   - 瞬时 Seek 与本地秒开零闪烁；超过 `350 ms` 后在银幕中央平滑淡入纯黑通透烟熏毛玻璃状态胶囊（`CometSpinner` + `正在定位 · 18.4 MB/s` / `正在缓冲 · 640 KB/s`），本地/离线片源或零流量自动省略网速仅显示状态，首帧/目标帧落地后立即淡出。
 
 ---
 

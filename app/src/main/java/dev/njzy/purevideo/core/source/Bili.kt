@@ -933,7 +933,7 @@ class Bili(val s: SourceInstance) {
                             web + "region/feed/rcmd",
                             mapOf(
                                 "from_region" to effectiveNode.substringAfter(':'),
-                                "display_id" to page,
+                                "display_id" to (page + refreshSeq).coerceAtLeast(1),
                                 "request_cnt" to 12,
                             ),
                         )

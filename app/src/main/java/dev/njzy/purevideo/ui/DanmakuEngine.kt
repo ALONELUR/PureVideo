@@ -686,7 +686,7 @@ fun BiliDanmakuOverlay(
     LaunchedEffect(a) {
         var lastSyncedPos = -1L
         snapshotFlow {
-            val activePlay = a.playing && !a.ended && !a.loading && !a.retrying && a.error.isEmpty()
+            val activePlay = a.playing && !a.ended && !a.loading && !a.pendingSeekActive && !a.retrying && a.error.isEmpty()
             Triple(a.time, activePlay, sanitizePlaybackSpeed(a.p.playSpeed))
         }
             .distinctUntilChanged()
@@ -706,7 +706,7 @@ fun BiliDanmakuOverlay(
     }
 
     // VSync 90 Hz draw loop: runs ONLY while actively playing; idles at 0% CPU when paused
-    val activePlaying = a.playing && !a.ended && !a.loading && !a.retrying && a.error.isEmpty()
+    val activePlaying = a.playing && !a.ended && !a.loading && !a.pendingSeekActive && !a.retrying && a.error.isEmpty()
     LaunchedEffect(activePlaying) {
         if (!activePlaying) {
             frameNanos = SystemClock.elapsedRealtimeNanos()

@@ -706,7 +706,7 @@ fun BiliQualityContent(a: Session) {
             color = PVColors.textTertiary,
         )
     } else {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             vOpts.forEach { opt ->
                 val selected = opt.qn == t.selectedVideoQn
                 ObsidianOptionRow(
@@ -723,7 +723,7 @@ fun BiliQualityContent(a: Session) {
     if (aOpts.isNotEmpty()) {
         HairlineHorizontalDivider()
         ObsidianSectionHeader("高品音质（Hi-Res / 杜比 / AAC）")
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             aOpts.forEach { opt ->
                 val selected = opt.id == t.selectedAudioId
                 ObsidianOptionRow(

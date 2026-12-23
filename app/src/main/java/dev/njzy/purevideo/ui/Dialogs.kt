@@ -454,14 +454,14 @@ fun Dialogs(l: Library, local: () -> Unit) {
                                     }
                                     .getOrNull()
                                     ?.takeIf { it.isNotBlank() }
-                                    ?: "1.0.39"
+                                    ?: "1.0.40"
                             }
                         // Quick Tools (frameless hairline rows)
                         ObsidianSectionHeader("快捷工具")
                         Column(Modifier.fillMaxWidth()) {
                             SheetRowItem("刷新当前页面", "重新获取当前视图最新内容", icons.Refresh) {
                                 l.cancel()
-                                l.load()
+                                l.refresh()
                             }
                             SheetRowItem("打开本机目录", "浏览本机视频与蓝光原盘 ISO", icons.Folder, showTopDivider = true, onClick = local)
                             SheetRowItem("打开网络链接", "输入 HTTP(S) 直链、原盘 ISO 或 B 站 BV 号", icons.Link, showTopDivider = true) {
