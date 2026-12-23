@@ -619,7 +619,7 @@ fun BiliPgcFollowButton(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         BiliInteractionPill(
-            icon = if (followed) icons.Favorite else icons.FavoriteBorder,
+            icon = if (followed) icons.Check else icons.FavoriteBorder,
             label = if (followed) "已追番" else "追番",
             active = followed,
             height = 44.dp,
@@ -641,6 +641,11 @@ fun BiliPgcFollowButton(
                     }
                 if (!res.ok) {
                     followed = prev
+                } else {
+                    val hero = l.frame.page.hero
+                    if (hero != null && (hero.seriesId == cleanSid || hero.id == "ss:$cleanSid")) {
+                        l.frame.page = l.frame.page.copy(hero = hero.copy(fav = next))
+                    }
                 }
                 feedback = res.message.ifBlank { if (res.ok) (if (next) "已加入追番" else "已取消追番") else "操作失败" }
                 busy = false

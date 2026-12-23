@@ -87,6 +87,16 @@ fun buildStableEntryRowKey(
     rowSlotKeys: List<String>,
 ): String = "row:$sectionIndex:$sectionName:${rowSlotKeys.joinToString("|")}"
 
+/**
+ * Pure JVM policy deciding whether a failed page load should render cleanly inline inside the
+ * page's own empty state instead of stacking a redundant blocking modal dialog over an empty screen.
+ */
+fun shouldUseInlineEmptyPageError(
+    sourceKind: Kind,
+    isDetail: Boolean,
+    hasPageContent: Boolean,
+): Boolean = sourceKind == Kind.BILI && !isDetail && !hasPageContent
+
 class Frame(val node: NavigationNode, val detail: Entry? = null) {
     var page by mutableStateOf(Page(emptyList()))
     var number = 1
@@ -96,6 +106,7 @@ class Frame(val node: NavigationNode, val detail: Entry? = null) {
     var loadingMore by mutableStateOf(false)
     var refreshing by mutableStateOf(false)
     var loadMoreError by mutableStateOf(false)
+    var loadError by mutableStateOf("")
     var refreshSeq = 0
     var lastAutoLoadAtMs = 0L
     var consecutiveEmptyLoads = 0
@@ -460,12 +471,24 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         sheet = name
     }
 
-    fun <T> task(work: () -> T, done: (T) -> Unit) {
+    private fun formatTaskError(e: Exception): String =
+        (e as? Failure)?.label
+            ?: when (e) {
+                is SecurityException -> "目录授权失效，请重新选择"
+                is java.net.UnknownHostException -> "无法解析地址，请检查网络"
+                else -> "读取失败，请检查地址、权限和网络"
+            }
+
+    fun <T> task(
+        work: () -> T,
+        onError: ((String) -> Boolean)? = null,
+        done: (T) -> Unit,
+    ) {
         job?.cancel()
         val n = generation.next()
         busy = true
         error = ""
-        retry = { task(work, done) }
+        retry = { task(work, onError, done) }
         job =
             scope.launch {
                 try {
@@ -480,13 +503,13 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                 } catch (e: Exception) {
                     if (generation.valid(n)) {
                         busy = false
-                        error =
-                            (e as? Failure)?.label
-                                ?: when (e) {
-                                    is SecurityException -> "目录授权失效，请重新选择"
-                                    is java.net.UnknownHostException -> "无法解析地址，请检查网络"
-                                    else -> "读取失败，请检查地址、权限和网络"
-                                }
+                        val message = formatTaskError(e)
+                        if (onError?.invoke(message) == true) {
+                            error = ""
+                            retry = null
+                        } else {
+                            error = message
+                        }
                     }
                 }
             }
@@ -645,6 +668,7 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         f.moreJob = null
         f.loadingMore = false
         f.loadMoreError = false
+        f.loadError = ""
         f.consecutiveEmptyLoads = 0
         f.refreshing = true
         f.refreshSeq++
@@ -693,6 +717,7 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                         if (page.nodes.isNotEmpty()) sh.nodes = page.nodes
                         f.number = 1
                         f.cursor = page.cursor
+                        f.loadError = ""
                         if (page.selectedSeasonId.isNotBlank()) f.seasonId = page.selectedSeasonId
                         if (page.selectedFilterId.isNotBlank()) f.filterId = page.selectedFilterId
                         f.page = page
@@ -700,8 +725,17 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    // Keep existing items visible if pull-to-refresh encounters a transient network hiccup
+                } catch (e: Exception) {
+                    // Keep existing items visible if pull-to-refresh encounters a transient network hiccup;
+                    // if the page is currently empty, surface the error cleanly inside the empty state.
+                    if (
+                        frame === f &&
+                            f.requestGate.isPrimaryCurrent(reqSeq) &&
+                            f.page.hero == null &&
+                            f.page.sections.all { it.entries.isEmpty() }
+                    ) {
+                        f.loadError = formatTaskError(e)
+                    }
                 } finally {
                     if (f.requestGate.isPrimaryCurrent(reqSeq)) {
                         f.refreshing = false
@@ -798,41 +832,56 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         f.moreJob = null
         f.loadingMore = false
         f.loadMoreError = false
+        f.loadError = ""
         f.consecutiveEmptyLoads = 0
         val reqSeq = f.requestGate.beginPrimaryRequest()
-        task({
-            when (src.kind) {
-                Kind.BILI ->
-                    f.detail?.let { sh.bili.detail(it, f.seasonId) }
-                        ?: sh.bili.feed(
-                            id,
-                            1,
-                            previous,
-                            cursor = "",
-                            filterId = f.filterId,
-                            refreshSeq = f.refreshSeq,
+        task(
+            work = {
+                when (src.kind) {
+                    Kind.BILI ->
+                        f.detail?.let { sh.bili.detail(it, f.seasonId) }
+                            ?: sh.bili.feed(
+                                id,
+                                1,
+                                previous,
+                                cursor = "",
+                                filterId = f.filterId,
+                                refreshSeq = f.refreshSeq,
+                            )
+                    Kind.EMBY,
+                    Kind.JELLYFIN ->
+                        f.detail?.let { Emby(src).detail(it, f.seasonId) }
+                            ?: Emby(src).page(id, 1, f.node.type, sortSnapshot)
+                    else -> {
+                        val dir = if (id == "home") src.root else id
+                        files(
+                            when (src.kind) {
+                                Kind.DAV -> dav(src, dir)
+                                Kind.SMB -> smbListDir(src, dir)
+                                else -> local(ctx, src, dir)
+                            },
+                            sortSnapshot,
                         )
-                Kind.EMBY,
-                Kind.JELLYFIN ->
-                    f.detail?.let { Emby(src).detail(it, f.seasonId) }
-                        ?: Emby(src).page(id, 1, f.node.type, sortSnapshot)
-                else -> {
-                    val dir = if (id == "home") src.root else id
-                    files(
-                        when (src.kind) {
-                            Kind.DAV -> dav(src, dir)
-                            Kind.SMB -> smbListDir(src, dir)
-                            else -> local(ctx, src, dir)
-                        },
-                        sortSnapshot,
-                    )
+                    }
                 }
-            }
-        }) { page ->
+            },
+            onError = { message ->
+                if (frame !== f || !f.requestGate.isPrimaryCurrent(reqSeq)) return@task true
+                val hasContent =
+                    f.page.hero != null || f.page.sections.any { it.entries.isNotEmpty() }
+                if (shouldUseInlineEmptyPageError(src.kind, f.detail != null, hasContent)) {
+                    f.loadError = message
+                    true
+                } else {
+                    false
+                }
+            },
+        ) { page ->
             if (frame !== f || !f.requestGate.isPrimaryCurrent(reqSeq)) return@task
             if (page.nodes.isNotEmpty()) sh.nodes = page.nodes
             f.number = 1
             f.cursor = page.cursor
+            f.loadError = ""
             if (page.selectedSeasonId.isNotBlank()) f.seasonId = page.selectedSeasonId
             if (page.selectedFilterId.isNotBlank()) f.filterId = page.selectedFilterId
             val nextIds = page.sections.firstOrNull()?.entries.orEmpty().map { it.id }

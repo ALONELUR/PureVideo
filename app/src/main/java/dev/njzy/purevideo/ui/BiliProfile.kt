@@ -166,27 +166,223 @@ internal object BiliSpatialIcons {
         }
     }
 
+    val AnimeTv: ImageVector by lazy {
+        strokeIcon("BiliAnimeTv") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(8.2f, 4.2f); lineTo(10.8f, 7.2f)
+                moveTo(15.8f, 4.2f); lineTo(13.2f, 7.2f)
+                moveTo(5.5f, 7.2f); lineTo(18.5f, 7.2f); quadTo(20.5f, 7.2f, 20.5f, 9.2f)
+                lineTo(20.5f, 17.5f); quadTo(20.5f, 19.5f, 18.5f, 19.5f)
+                lineTo(5.5f, 19.5f); quadTo(3.5f, 19.5f, 3.5f, 17.5f)
+                lineTo(3.5f, 9.2f); quadTo(3.5f, 7.2f, 5.5f, 7.2f); close()
+                moveTo(9f, 12.6f); lineTo(9f, 14.4f)
+                moveTo(15f, 12.6f); lineTo(15f, 14.4f)
+            }
+        }
+    }
+
+    val MonitorPlay: ImageVector by lazy {
+        strokeIcon("BiliMonitorPlay") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(5f, 5.5f); lineTo(19f, 5.5f); quadTo(20.8f, 5.5f, 20.8f, 7.3f)
+                lineTo(20.8f, 15.2f); quadTo(20.8f, 17f, 19f, 17f)
+                lineTo(5f, 17f); quadTo(3.2f, 17f, 3.2f, 15.2f)
+                lineTo(3.2f, 7.3f); quadTo(3.2f, 5.5f, 5f, 5.5f); close()
+                moveTo(8.5f, 20f); lineTo(15.5f, 20f)
+                moveTo(10.4f, 9.3f); lineTo(14.8f, 11.3f); lineTo(10.4f, 13.3f); close()
+            }
+        }
+    }
+
+    val FilmFrame: ImageVector by lazy {
+        strokeIcon("BiliFilmFrame") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4.5f, 5.5f); lineTo(19.5f, 5.5f); quadTo(20.8f, 5.5f, 20.8f, 6.8f)
+                lineTo(20.8f, 17.2f); quadTo(20.8f, 18.5f, 19.5f, 18.5f)
+                lineTo(4.5f, 18.5f); quadTo(3.2f, 18.5f, 3.2f, 17.2f)
+                lineTo(3.2f, 6.8f); quadTo(3.2f, 5.5f, 4.5f, 5.5f); close()
+                moveTo(7.2f, 5.5f); lineTo(7.2f, 18.5f)
+                moveTo(16.8f, 5.5f); lineTo(16.8f, 18.5f)
+                moveTo(3.2f, 9.8f); lineTo(7.2f, 9.8f)
+                moveTo(3.2f, 14.2f); lineTo(7.2f, 14.2f)
+                moveTo(16.8f, 9.8f); lineTo(20.8f, 9.8f)
+                moveTo(16.8f, 14.2f); lineTo(20.8f, 14.2f)
+            }
+        }
+    }
+
+    val PenNib: ImageVector by lazy {
+        strokeIcon("BiliPenNib") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 3.5f); lineTo(18.2f, 13.2f); lineTo(15.2f, 19.5f); lineTo(8.8f, 19.5f); lineTo(5.8f, 13.2f); close()
+                moveTo(12f, 3.5f); lineTo(12f, 11.4f)
+                moveTo(13.4f, 12.8f); arcTo(1.4f, 1.4f, 0f, true, true, 10.6f, 12.8f)
+                arcTo(1.4f, 1.4f, 0f, true, true, 13.4f, 12.8f)
+            }
+        }
+    }
+
+    val Lantern: ImageVector by lazy {
+        strokeIcon("BiliLantern") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(9.5f, 4f); lineTo(14.5f, 4f)
+                moveTo(9.5f, 18.5f); lineTo(14.5f, 18.5f)
+                moveTo(12f, 18.5f); lineTo(12f, 21f)
+                moveTo(9.5f, 6.2f); lineTo(14.5f, 6.2f)
+                quadTo(19f, 8.2f, 19f, 12.3f); quadTo(19f, 16.4f, 14.5f, 18.5f)
+                lineTo(9.5f, 18.5f); quadTo(5f, 16.4f, 5f, 12.3f); quadTo(5f, 8.2f, 9.5f, 6.2f); close()
+                moveTo(12f, 6.2f); lineTo(12f, 18.5f)
+            }
+        }
+    }
+
+    val Trophy: ImageVector by lazy {
+        strokeIcon("BiliTrophy") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(7.5f, 4.8f); lineTo(16.5f, 4.8f); lineTo(16.5f, 10.5f)
+                quadTo(16.5f, 15f, 12f, 15f); quadTo(7.5f, 15f, 7.5f, 10.5f); close()
+                moveTo(7.5f, 6.8f); lineTo(4.5f, 6.8f); quadTo(4.5f, 11.2f, 7.5f, 11.5f)
+                moveTo(16.5f, 6.8f); lineTo(19.5f, 6.8f); quadTo(19.5f, 11.2f, 16.5f, 11.5f)
+                moveTo(12f, 15f); lineTo(12f, 19.2f)
+                moveTo(8.2f, 19.2f); lineTo(15.8f, 19.2f)
+            }
+        }
+    }
+
+    val CarFront: ImageVector by lazy {
+        strokeIcon("BiliCarFront") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(5.8f, 11.2f); lineTo(7.5f, 6.8f); quadTo(8.1f, 5.5f, 9.5f, 5.5f)
+                lineTo(14.5f, 5.5f); quadTo(15.9f, 5.5f, 16.5f, 6.8f); lineTo(18.2f, 11.2f)
+                moveTo(4.2f, 11.2f); lineTo(19.8f, 11.2f); quadTo(20.6f, 11.2f, 20.6f, 12.2f)
+                lineTo(20.6f, 16.5f); quadTo(20.6f, 17.5f, 19.6f, 17.5f)
+                lineTo(4.4f, 17.5f); quadTo(3.4f, 17.5f, 3.4f, 16.5f)
+                lineTo(3.4f, 12.2f); quadTo(3.4f, 11.2f, 4.2f, 11.2f); close()
+                moveTo(6.2f, 17.5f); lineTo(6.2f, 19.6f)
+                moveTo(17.8f, 17.5f); lineTo(17.8f, 19.6f)
+                moveTo(7.2f, 14.3f); lineTo(8.6f, 14.3f)
+                moveTo(15.4f, 14.3f); lineTo(16.8f, 14.3f)
+            }
+        }
+    }
+
+    val CoffeeCup: ImageVector by lazy {
+        strokeIcon("BiliCoffeeCup") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4.5f, 9.2f); lineTo(16.5f, 9.2f); lineTo(16.5f, 15.2f)
+                quadTo(16.5f, 19f, 12.5f, 19f); lineTo(8.5f, 19f)
+                quadTo(4.5f, 19f, 4.5f, 15.2f); close()
+                moveTo(16.5f, 10.6f); lineTo(18.4f, 10.6f); quadTo(20.5f, 10.6f, 20.5f, 12.8f)
+                quadTo(20.5f, 15f, 18.4f, 15f); lineTo(16.5f, 15f)
+                moveTo(8.2f, 4.8f); quadTo(9.2f, 6f, 8.2f, 7f)
+                moveTo(12.2f, 4.8f); quadTo(13.2f, 6f, 12.2f, 7f)
+            }
+        }
+    }
+
+    val Utensils: ImageVector by lazy {
+        strokeIcon("BiliUtensils") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(6.5f, 4.5f); lineTo(6.5f, 10f); quadTo(6.5f, 11.8f, 8.5f, 11.8f)
+                quadTo(10.5f, 11.8f, 10.5f, 10f); lineTo(10.5f, 4.5f)
+                moveTo(8.5f, 4.5f); lineTo(8.5f, 19.5f)
+                moveTo(16.2f, 19.5f); lineTo(16.2f, 4.5f)
+                quadTo(19f, 6.2f, 19f, 10.5f); lineTo(19f, 13.5f); lineTo(16.2f, 13.5f)
+            }
+        }
+    }
+
+    val Lightning: ImageVector by lazy {
+        strokeIcon("BiliLightning") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(13.5f, 3.5f); lineTo(5.8f, 13.2f); lineTo(11.6f, 13.2f)
+                lineTo(10.5f, 20.5f); lineTo(18.2f, 10.8f); lineTo(12.4f, 10.8f); close()
+            }
+        }
+    }
+
+    val Diamond: ImageVector by lazy {
+        strokeIcon("BiliDiamond") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(7.2f, 5.2f); lineTo(16.8f, 5.2f); lineTo(20.5f, 10f)
+                lineTo(12f, 19.5f); lineTo(3.5f, 10f); close()
+                moveTo(3.5f, 10f); lineTo(20.5f, 10f)
+                moveTo(9.2f, 5.2f); lineTo(12f, 19.5f); lineTo(14.8f, 5.2f)
+            }
+        }
+    }
+
+    val Microphone: ImageVector by lazy {
+        strokeIcon("BiliMicrophone") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(9.2f, 6.8f); quadTo(9.2f, 4f, 12f, 4f); quadTo(14.8f, 4f, 14.8f, 6.8f)
+                lineTo(14.8f, 11.4f); quadTo(14.8f, 14.2f, 12f, 14.2f); quadTo(9.2f, 14.2f, 9.2f, 11.4f); close()
+                moveTo(6.2f, 11.4f); quadTo(6.2f, 17f, 12f, 17f); quadTo(17.8f, 17f, 17.8f, 11.4f)
+                moveTo(12f, 17f); lineTo(12f, 20.2f)
+                moveTo(8.8f, 20.2f); lineTo(15.2f, 20.2f)
+            }
+        }
+    }
+
+    val Globe: ImageVector by lazy {
+        strokeIcon("BiliGlobe") {
+            path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(20.5f, 12f); arcTo(8.5f, 8.5f, 0f, true, true, 3.5f, 12f)
+                arcTo(8.5f, 8.5f, 0f, true, true, 20.5f, 12f); close()
+                moveTo(3.8f, 12f); lineTo(20.2f, 12f)
+                moveTo(12f, 3.5f); quadTo(16.2f, 7.6f, 16.2f, 12f); quadTo(16.2f, 16.4f, 12f, 20.5f)
+                moveTo(12f, 3.5f); quadTo(7.8f, 7.6f, 7.8f, 12f); quadTo(7.8f, 16.4f, 12f, 20.5f)
+            }
+        }
+    }
+
     fun iconForZone(key: String): ImageVector =
         when (key) {
             "featured" -> Sparkle
-            "bangumi", "anime" -> icons.Tv
-            "cinema", "movie" -> icons.Movie
+            "bangumi", "anime" -> AnimeTv
+            "cinema", "movie" -> FilmFrame
             "toview" -> Clock
-            "tv" -> icons.Tv
-            "doc" -> Compass
-            "guochuang", "animation" -> Sparkle
+            "tv" -> MonitorPlay
+            "doc" -> Globe
+            "animation" -> PenNib
+            "guochuang" -> Lantern
             "music" -> Music
             "game" -> Gamepad
             "knowledge" -> Book
             "tech" -> Cpu
-            "sports" -> icons.Whatshot
-            "car" -> Compass
-            "life" -> icons.FavoriteBorder
-            "food" -> Sparkle
-            "kichiku" -> icons.Whatshot
-            "fashion" -> Sparkle
-            "ent" -> icons.PlayCircle
-            else -> icons.VideoLibrary
+            "sports" -> Trophy
+            "car" -> CarFront
+            "life" -> CoffeeCup
+            "food" -> Utensils
+            "kichiku" -> Lightning
+            "fashion" -> Diamond
+            "ent" -> Microphone
+            else -> Compass
+        }
+
+    /** Restrained low-saturation dark ambient accent tints for Discover cards (Apple TV / visionOS dark aesthetic). */
+    fun accentForZone(key: String): Color =
+        when (key) {
+            "featured" -> Color(0xFFD6AE68)
+            "bangumi", "anime" -> Color(0xFF7C72E8)
+            "cinema", "movie" -> Color(0xFFD66A78)
+            "toview" -> Color(0xFF5FA3D4)
+            "tv" -> Color(0xFF6B8DE0)
+            "animation" -> Color(0xFF54B2C2)
+            "guochuang" -> Color(0xFFD47B5A)
+            "music" -> Color(0xFFC074D6)
+            "game" -> Color(0xFF5E96F0)
+            "knowledge" -> Color(0xFF62B58A)
+            "tech" -> Color(0xFF4CA4D6)
+            "sports" -> Color(0xFFDC9B4C)
+            "car" -> Color(0xFF7B93AB)
+            "life" -> Color(0xFFC4946E)
+            "food" -> Color(0xFFD9865B)
+            "kichiku" -> Color(0xFFD9B24C)
+            "fashion" -> Color(0xFFD47AA4)
+            "ent" -> Color(0xFF9F7AE0)
+            "doc" -> Color(0xFF4EB0A4)
+            else -> Color(0xFF7B8CA6)
         }
 }
 
@@ -218,14 +414,14 @@ fun BiliVideoCard(
             .spatialHoverEffectGroup(hoverGroup)
             .silentClick(e.name) { l.open(e, action) }
             .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
             Modifier.fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .spatialHoverEffect {
                     animation(tween(durationMillis = 160, easing = FastOutSlowInEasing)) {
-                        scale(if (it.isActive) 1.04f else 1f)
+                        scale(if (it.isActive) 1.025f else 1f)
                     }
                 }
         ) {
@@ -359,11 +555,13 @@ fun BiliVideoCard(
             )
         }
 
-        // Below cover: 24dp UP circular avatar + 2-line title + UP name
+        // Below cover: 24dp UP circular avatar + natural 1~2-line title + UP name right underneath.
+        // Reserve row alignment height on the whole metadata block (below UP name), never between title & author.
         val authorLabel =
             e.authorName.ifBlank { e.note.substringBefore(" · ").trim() }
         Row(
             Modifier.fillMaxWidth()
+                .heightIn(min = 58.dp)
                 .padding(horizontal = 2.dp)
                 .spatialHoverEffect {
                     animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
@@ -386,7 +584,7 @@ fun BiliVideoCard(
             }
             Column(
                 Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = e.name,
@@ -398,7 +596,6 @@ fun BiliVideoCard(
                             fontWeight = FontWeight.Medium,
                             letterSpacing = (-0.1).sp,
                         ),
-                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -439,14 +636,14 @@ fun BiliLiveRoomCard(
             .spatialHoverEffectGroup(hoverGroup)
             .silentClick(e.name) { l.play(e) }
             .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         Box(
             Modifier.fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .spatialHoverEffect {
                     animation(tween(durationMillis = 160, easing = FastOutSlowInEasing)) {
-                        scale(if (it.isActive) 1.04f else 1f)
+                        scale(if (it.isActive) 1.025f else 1f)
                     }
                 }
         ) {
@@ -646,14 +843,14 @@ private fun BiliPosterCard(
             .spatialHoverEffectGroup(hoverGroup)
             .silentClick(e.name) { l.open(e, "detail") }
             .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         Box(
             Modifier.fillMaxWidth()
                 .aspectRatio(2f / 3f)
                 .spatialHoverEffect {
                     animation(tween(durationMillis = 160, easing = FastOutSlowInEasing)) {
-                        scale(if (it.isActive) 1.04f else 1f)
+                        scale(if (it.isActive) 1.025f else 1f)
                     }
                 }
         ) {
@@ -709,30 +906,46 @@ private fun BiliPosterCard(
 }
 
 // ---------------------------------------------------------------------------
-// 3. Discover View (`发现`: 常用 4 胶囊 / 索引 5 胶囊 / 分区 5 列 16 卡)
+// 3. Discover View (`发现`: 常用 4 胶囊 / 索引 5 胶囊 / 分区 4×4 = 16 零孤项空间卡片)
 // ---------------------------------------------------------------------------
+
+private val discoverTopSheenRim =
+    Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = 0.16f),
+        0.45f to Color.White.copy(alpha = 0.03f),
+        1.0f to Color.Transparent,
+    )
+
+private val discoverHoverSheenRim =
+    Brush.verticalGradient(
+        0.0f to Color.White.copy(alpha = 0.34f),
+        0.60f to Color.White.copy(alpha = 0.10f),
+        1.0f to Color.White.copy(alpha = 0.04f),
+    )
 
 @Composable
 fun BiliDiscoverView(l: Library, winW: Dp) {
-    val zoneCols = if (winW >= 1020.dp) 5 else 4
+    // Strictly 4x4 = 16 zone cards -> zero orphan tile on the final row across all standard widths
+    val zoneCols = 4
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 42.dp, vertical = 26.dp),
-        verticalArrangement = Arrangement.spacedBy(28.dp),
+            .padding(horizontal = 44.dp, vertical = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(32.dp),
     ) {
-        // Group 1: 常用 (4 wide smoked-glass capsules)
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Group 1: 常用 (4 wide plush smoked-glass capsules)
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             BiliGroupTitle("常用")
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 BILI_DISCOVER_COMMON_ITEMS.forEach { item ->
                     DiscoverWideCapsule(
                         title = item.name,
                         subtitle = item.subtitle,
                         icon = BiliSpatialIcons.iconForZone(item.iconKey),
+                        accent = BiliSpatialIcons.accentForZone(item.iconKey),
                         modifier = Modifier.weight(1f),
                     ) {
                         if (item.id.startsWith("me:") && !l.s.isLoggedInBili) {
@@ -745,17 +958,18 @@ fun BiliDiscoverView(l: Library, winW: Dp) {
             }
         }
 
-        // Group 2: 索引 (5 smoked-glass capsules -> PGC 2:3 vertical index wall)
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Group 2: 索引 (5 centered plush full-capsule pills -> PGC 2:3 vertical index wall)
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             BiliGroupTitle("索引")
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 BILI_DISCOVER_INDEX_ITEMS.forEach { item ->
                     DiscoverIndexPill(
                         title = item.name,
                         icon = BiliSpatialIcons.iconForZone(item.iconKey),
+                        accent = BiliSpatialIcons.accentForZone(item.iconKey),
                         modifier = Modifier.weight(1f),
                     ) {
                         l.visit(NavigationNode(item.id, "${item.name}索引"))
@@ -764,19 +978,20 @@ fun BiliDiscoverView(l: Library, winW: Dp) {
             }
         }
 
-        // Group 3: 分区 (5-column rounded smoked-glass cards with linear icons)
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Group 3: 分区 (4x4 = 16 editorial dark-glow smoked-glass tiles, zero duplicate icons, zero orphans)
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             BiliGroupTitle("分区")
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 BILI_DISCOVER_ZONE_ITEMS.chunked(zoneCols).forEach { row ->
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         row.forEach { zone ->
                             DiscoverZoneCard(
                                 title = zone.name,
                                 icon = BiliSpatialIcons.iconForZone(zone.iconKey),
+                                accent = BiliSpatialIcons.accentForZone(zone.iconKey),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 l.visit(NavigationNode(zone.id, zone.name))
@@ -788,7 +1003,7 @@ fun BiliDiscoverView(l: Library, winW: Dp) {
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
     }
 }
 
@@ -798,11 +1013,11 @@ private fun BiliGroupTitle(title: String) {
         title,
         style =
             PicoTheme.typography.headlineMedium.copy(
-                fontSize = 18.sp,
+                fontSize = 18.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.2).sp,
+                letterSpacing = (-0.25).sp,
             ),
-        color = PVColors.textPrimary,
+        color = Color.White.copy(alpha = 0.92f),
     )
 }
 
@@ -811,63 +1026,88 @@ private fun DiscoverWideCapsule(
     title: String,
     subtitle: String,
     icon: ImageVector,
+    accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val group = remember { SpatialHoverEffectGroup.obtain() }
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(22.dp)
+    val baseFill =
+        remember(accent) {
+            Brush.linearGradient(
+                0.0f to accent.copy(alpha = 0.16f),
+                0.55f to Color.White.copy(alpha = 0.068f),
+                1.0f to Color.White.copy(alpha = 0.036f),
+            )
+        }
     Box(
         modifier
-            .height(68.dp)
+            .height(78.dp)
             .spatialHoverEffectGroup(group)
             .silentClick(title, onClick)
             .spatialHoverEffect {
-                animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
-                    scale(if (it.isActive) 1.03f else 1f)
+                animation(tween(durationMillis = 160, easing = FastOutSlowInEasing)) {
+                    scale(if (it.isActive) 1.032f else 1f)
                 }
             }
     ) {
+        // Soft frameless smoked glass with whisper top-lit sheen (no rigid grey wireframe box)
         Box(
             Modifier.matchParentSize()
                 .clip(shape)
-                .background(Color.White.copy(alpha = 0.065f))
-                .border(0.75.dp, Color.White.copy(alpha = 0.14f), shape)
+                .background(Color(0xFF12151C).copy(alpha = 0.56f))
+                .background(baseFill)
+                .border(0.6.dp, discoverTopSheenRim, shape)
         )
         Box(
             Modifier.matchParentSize()
                 .spatialHoverEffect {
-                    animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                    animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
                         alpha(if (it.isActive) 1f else 0f)
                     }
                 }
                 .clip(shape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .border(1.dp, Color.White.copy(alpha = 0.34f), shape)
+                .background(
+                    Brush.linearGradient(
+                        0.0f to accent.copy(alpha = 0.22f),
+                        1.0f to Color.White.copy(alpha = 0.10f),
+                    )
+                )
+                .border(0.9.dp, discoverHoverSheenRim, shape)
         )
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 18.dp),
+            Modifier.fillMaxSize().padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Box(
-                Modifier.size(38.dp)
+                Modifier.size(42.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.09f))
-                    .border(0.5.dp, Color.White.copy(alpha = 0.16f), CircleShape),
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(accent.copy(alpha = 0.28f), accent.copy(alpha = 0.12f))
+                        )
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Glyph(icon, color = Color.White.copy(alpha = 0.92f), size = 19.dp)
+                Glyph(icon, color = Color.White.copy(alpha = 0.95f), size = 20.dp)
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 PVText(
                     title,
-                    style = PicoTheme.typography.titleSmall.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                    style =
+                        PicoTheme.typography.titleSmall.copy(
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.15).sp,
+                        ),
+                    color = Color.White,
                 )
                 if (subtitle.isNotBlank()) {
                     PVText(
                         subtitle,
-                        style = PicoTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                        color = PVColors.textTertiary,
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = Color.White.copy(alpha = 0.56f),
                     )
                 }
             }
@@ -879,19 +1119,27 @@ private fun DiscoverWideCapsule(
 private fun DiscoverIndexPill(
     title: String,
     icon: ImageVector,
+    accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val group = remember { SpatialHoverEffectGroup.obtain() }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = CircleShape
+    val baseFill =
+        remember(accent) {
+            Brush.verticalGradient(
+                0.0f to Color.White.copy(alpha = 0.095f),
+                1.0f to Color.White.copy(alpha = 0.042f),
+            )
+        }
     Box(
         modifier
-            .height(52.dp)
+            .height(54.dp)
             .spatialHoverEffectGroup(group)
             .silentClick(title, onClick)
             .spatialHoverEffect {
-                animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
-                    scale(if (it.isActive) 1.03f else 1f)
+                animation(tween(durationMillis = 160, easing = FastOutSlowInEasing)) {
+                    scale(if (it.isActive) 1.035f else 1f)
                 }
             },
         contentAlignment = Alignment.Center,
@@ -899,29 +1147,41 @@ private fun DiscoverIndexPill(
         Box(
             Modifier.matchParentSize()
                 .clip(shape)
-                .background(Color.White.copy(alpha = 0.06f))
-                .border(0.75.dp, Color.White.copy(alpha = 0.13f), shape)
+                .background(Color(0xFF13161E).copy(alpha = 0.52f))
+                .background(baseFill)
+                .border(0.6.dp, discoverTopSheenRim, shape)
         )
         Box(
             Modifier.matchParentSize()
                 .spatialHoverEffect {
-                    animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                    animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
                         alpha(if (it.isActive) 1f else 0f)
                     }
                 }
                 .clip(shape)
-                .background(Color.White.copy(alpha = 0.12f))
-                .border(1.dp, Color.White.copy(alpha = 0.32f), shape)
+                .background(
+                    Brush.linearGradient(
+                        0.0f to accent.copy(alpha = 0.22f),
+                        1.0f to Color.White.copy(alpha = 0.11f),
+                    )
+                )
+                .border(0.9.dp, discoverHoverSheenRim, shape)
         )
         Row(
-            Modifier.padding(horizontal = 16.dp),
+            Modifier.padding(horizontal = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            Glyph(icon, color = Color.White.copy(alpha = 0.88f), size = 18.dp)
+            Glyph(icon, color = Color.White.copy(alpha = 0.90f), size = 18.dp)
             PVText(
                 title,
-                style = PicoTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                style =
+                    PicoTheme.typography.titleSmall.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.1).sp,
+                    ),
+                color = Color.White.copy(alpha = 0.95f),
             )
         }
     }
@@ -931,49 +1191,81 @@ private fun DiscoverIndexPill(
 private fun DiscoverZoneCard(
     title: String,
     icon: ImageVector,
+    accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val group = remember { SpatialHoverEffectGroup.obtain() }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(20.dp)
+    val ambientFill =
+        remember(accent) {
+            Brush.linearGradient(
+                0.0f to accent.copy(alpha = 0.15f),
+                0.52f to accent.copy(alpha = 0.045f),
+                1.0f to Color.White.copy(alpha = 0.025f),
+            )
+        }
     Box(
         modifier
-            .height(74.dp)
+            .height(80.dp)
             .spatialHoverEffectGroup(group)
             .silentClick(title, onClick)
             .spatialHoverEffect {
-                animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
-                    scale(if (it.isActive) 1.035f else 1f)
+                animation(tween(durationMillis = 160, easing = FastOutSlowInEasing)) {
+                    scale(if (it.isActive) 1.032f else 1f)
                 }
             },
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             Modifier.matchParentSize()
                 .clip(shape)
-                .background(Color.White.copy(alpha = 0.052f))
-                .border(0.65.dp, Color.White.copy(alpha = 0.11f), shape)
+                .background(Color(0xFF11141B).copy(alpha = 0.58f))
+                .background(ambientFill)
+                .border(0.6.dp, discoverTopSheenRim, shape)
         )
         Box(
             Modifier.matchParentSize()
                 .spatialHoverEffect {
-                    animation(tween(durationMillis = 140, easing = FastOutSlowInEasing)) {
+                    animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
                         alpha(if (it.isActive) 1f else 0f)
                     }
                 }
                 .clip(shape)
-                .background(Color.White.copy(alpha = 0.11f))
-                .border(1.dp, Color.White.copy(alpha = 0.30f), shape)
+                .background(
+                    Brush.linearGradient(
+                        0.0f to accent.copy(alpha = 0.25f),
+                        1.0f to Color.White.copy(alpha = 0.09f),
+                    )
+                )
+                .border(0.9.dp, discoverHoverSheenRim, shape)
         )
         Row(
-            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            Modifier.fillMaxSize().padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Glyph(icon, color = Color.White.copy(alpha = 0.86f), size = 20.dp)
+            Box(
+                Modifier.size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(accent.copy(alpha = 0.26f), accent.copy(alpha = 0.11f))
+                        )
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(icon, color = Color.White.copy(alpha = 0.94f), size = 19.dp)
+            }
             PVText(
                 title,
-                style = PicoTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                style =
+                    PicoTheme.typography.titleSmall.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.15).sp,
+                    ),
+                color = Color.White.copy(alpha = 0.94f),
             )
         }
     }
@@ -1218,11 +1510,29 @@ fun BiliLiveView(l: Library, winW: Dp) {
             }
         } else if (rooms.isEmpty() && !l.busy) {
             item {
-                Box(Modifier.fillMaxWidth().padding(vertical = 72.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Glyph(BiliSpatialIcons.LiveBroadcast, color = PVColors.textTertiary, size = 36.dp)
-                        PVText("当前分区暂无开播房间", color = PVColors.textSecondary)
-                        Pill("重新加载", icons.Refresh, compact = true) { l.refresh() }
+                val hasInlineErr = f.loadError.isNotBlank()
+                Box(Modifier.fillMaxWidth().padding(vertical = 72.dp, horizontal = 36.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Glyph(
+                            if (hasInlineErr) icons.Info else BiliSpatialIcons.LiveBroadcast,
+                            color = PVColors.textTertiary,
+                            size = 38.dp,
+                        )
+                        PVText(
+                            if (hasInlineErr) f.loadError else "当前分区暂无开播房间",
+                            style = PicoTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                            color = PVColors.textSecondary,
+                            maxLines = 3,
+                            textAlign = TextAlign.Center,
+                        )
+                        Pill(
+                            name = if (hasInlineErr) "重试" else "重新加载",
+                            icon = icons.Refresh,
+                            white = hasInlineErr,
+                            compact = !hasInlineErr,
+                        ) {
+                            l.load()
+                        }
                     }
                 }
             }
@@ -1290,6 +1600,35 @@ fun BiliPopularView(l: Library, winW: Dp) {
             if (l.busy && entries.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ObsidianBufferingCapsule()
+                }
+            } else if (entries.isEmpty()) {
+                val hasInlineErr = f.loadError.isNotBlank()
+                Box(Modifier.fillMaxSize().padding(horizontal = 36.dp), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Glyph(
+                            if (hasInlineErr) icons.Info else icons.Whatshot,
+                            color = PVColors.textTertiary,
+                            size = 38.dp,
+                        )
+                        PVText(
+                            if (hasInlineErr) f.loadError else "暂无热门内容",
+                            style = PicoTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                            color = PVColors.textSecondary,
+                            maxLines = 3,
+                            textAlign = TextAlign.Center,
+                        )
+                        Pill(
+                            name = if (hasInlineErr) "重试" else "重新加载",
+                            icon = icons.Refresh,
+                            white = hasInlineErr,
+                            compact = !hasInlineErr,
+                        ) {
+                            l.load()
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
@@ -1951,15 +2290,26 @@ fun BiliPersonalView(l: Library, winW: Dp) {
 
                     if (entries.isEmpty()) {
                         item {
+                            val hasInlineErr = f.loadError.isNotBlank()
                             Box(
-                                Modifier.fillMaxWidth().padding(vertical = 80.dp),
+                                Modifier.fillMaxWidth().padding(vertical = 80.dp, horizontal = 24.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                PVText(
-                                    "这里暂时还是空的",
-                                    style = PicoTheme.typography.titleMedium,
-                                    color = PVColors.textTertiary,
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    PVText(
+                                        if (hasInlineErr) f.loadError else "这里暂时还是空的",
+                                        style = PicoTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                                        color = if (hasInlineErr) PVColors.textSecondary else PVColors.textTertiary,
+                                        maxLines = 3,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    if (hasInlineErr) {
+                                        Pill("重试", icons.Refresh, white = true) { l.load() }
+                                    }
+                                }
                             }
                         }
                     } else {

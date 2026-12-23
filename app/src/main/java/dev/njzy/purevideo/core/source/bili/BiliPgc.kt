@@ -92,7 +92,8 @@ fun parsePgcSeasonDetail(result: JSONObject, focusEpId: String = ""): BiliPgcDet
         }
 
     val userStatus = result.child("user_status")
-    val followed = userStatus.optInt("follow", 0) == 1
+    val followed =
+        userStatus.optInt("follow", 0) == 1 || userStatus.optBoolean("follow", false)
     val progressObj = userStatus.child("progress")
     val lastEpId = progressObj.optLong("last_ep_id", 0L).takeIf { it > 0L }?.toString().orEmpty()
     val lastTimeMs = progressObj.optLong("last_time", 0L).coerceAtLeast(0L) * 1000L
@@ -137,6 +138,56 @@ fun parsePgcSeasonDetail(result: JSONObject, focusEpId: String = ""): BiliPgcDet
     )
 }
 
+/**
+ * Pure JVM merger for `GET /pgc/view/web/season/user/status?season_id=<sid>` (`result` object).
+ * Because `/pgc/view/web/season` is CDN-cached and frequently omits per-user `follow`/`progress`,
+ * this authoritative overlay reconciles `followed`, `lastProgressMs`, `focusEpisodeId`, and
+ * episode resume timestamps for logged-in accounts.
+ */
+fun mergePgcUserStatus(
+    detail: BiliPgcDetail,
+    userStatus: JSONObject,
+    explicitFocusEpId: String = "",
+): BiliPgcDetail {
+    val followRaw = userStatus.opt("follow")
+    val followed =
+        when (followRaw) {
+            is Number -> followRaw.toInt() == 1
+            is Boolean -> followRaw
+            is String -> followRaw == "1" || followRaw.equals("true", ignoreCase = true)
+            else -> detail.followed
+        }
+    val progressObj = userStatus.child("progress")
+    val lastEpId = progressObj.optLong("last_ep_id", 0L).takeIf { it > 0L }?.toString().orEmpty()
+    val lastTimeSec = progressObj.optLong("last_time", -1L)
+    val lastTimeMs = if (lastTimeSec > 0L) lastTimeSec * 1000L else detail.lastProgressMs
+
+    val updatedEpisodes =
+        if (lastEpId.isNotBlank() && lastTimeMs > 0L) {
+            detail.episodes.map { ep ->
+                if (ep.id == "ep:$lastEpId") ep.copy(progress = lastTimeMs) else ep
+            }
+        } else {
+            detail.episodes
+        }
+
+    val updatedFocus =
+        when {
+            explicitFocusEpId.isNotBlank() && updatedEpisodes.any { it.id == "ep:$explicitFocusEpId" } ->
+                "ep:$explicitFocusEpId"
+            lastEpId.isNotBlank() && updatedEpisodes.any { it.id == "ep:$lastEpId" } ->
+                "ep:$lastEpId"
+            else -> detail.focusEpisodeId
+        }
+
+    return detail.copy(
+        followed = followed,
+        episodes = updatedEpisodes,
+        focusEpisodeId = updatedFocus,
+        lastProgressMs = lastTimeMs,
+    )
+}
+
 fun buildPgcDetailPage(detail: BiliPgcDetail): Page {
     val hero =
         Entry(
@@ -171,10 +222,18 @@ class BiliPgc(private val client: BiliClient) {
     fun seasonTypeFor(seasonId: String): Int =
         seasonCache[seasonId]?.second?.seasonType ?: 1
 
+    fun invalidateSeasonCache(seasonId: String) {
+        val cleanSid = seasonId.removePrefix("ss:").trim()
+        if (cleanSid.isNotBlank()) {
+            seasonCache.remove(cleanSid)
+        }
+    }
+
     fun fetchSeasonDetail(
         seasonId: String = "",
         epId: String = "",
         useCache: Boolean = true,
+        fallbackFollowed: Boolean = false,
     ): BiliPgcDetail {
         val cleanSid = seasonId.removePrefix("ss:").trim()
         val cleanEpId = epId.removePrefix("ep:").trim()
@@ -201,7 +260,31 @@ class BiliPgc(private val client: BiliClient) {
             else "${BILI_HOME}bangumi/play/ss$cleanSid"
         val raw = client.pgcRaw("view/web/season", params, ref)
         val result = raw.optJSONObject("result") ?: throw Failure("未能读取番剧详情")
-        val detail = parsePgcSeasonDetail(result, focusEpId = cleanEpId)
+        var detail = parsePgcSeasonDetail(result, focusEpId = cleanEpId)
+
+        // `/pgc/view/web/season` is CDN-cached and omits per-user follow/progress; query authoritative
+        // `/pgc/view/web/season/user/status` for logged-in accounts.
+        var mergedUserStatus = false
+        if (client.isLoggedIn && detail.seasonId.isNotBlank()) {
+            val statusResult =
+                runCatching {
+                    client
+                        .pgcRaw(
+                            "view/web/season/user/status",
+                            mapOf("season_id" to detail.seasonId),
+                            ref,
+                        )
+                        .optJSONObject("result")
+                }.getOrNull()
+            if (statusResult != null && statusResult.optInt("login", 0) == 1) {
+                detail = mergePgcUserStatus(detail, statusResult, explicitFocusEpId = cleanEpId)
+                mergedUserStatus = true
+            }
+        }
+        if (!mergedUserStatus && fallbackFollowed && !detail.followed) {
+            detail = detail.copy(followed = true)
+        }
+
         if (detail.seasonId.isNotBlank()) {
             seasonCache[detail.seasonId] = now to detail
             detail.episodes.forEach { ep ->
@@ -222,7 +305,13 @@ class BiliPgc(private val client: BiliClient) {
                 if (e.id.startsWith("ss:")) e.id.removePrefix("ss:") else ""
             }
         val targetEpId = if (e.id.startsWith("ep:")) e.id.removePrefix("ep:") else ""
-        val detail = fetchSeasonDetail(seasonId = targetSid, epId = targetEpId, useCache = false)
+        val detail =
+            fetchSeasonDetail(
+                seasonId = targetSid,
+                epId = targetEpId,
+                useCache = false,
+                fallbackFollowed = e.fav,
+            )
         return buildPgcDetailPage(detail)
     }
 

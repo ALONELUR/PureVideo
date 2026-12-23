@@ -520,6 +520,14 @@ fun Art(
     }
 }
 
+/**
+ * Clean source title shown inside the top-left frosted-glass switcher capsule.
+ * Keeps Bilibili consistent with Emby/Jellyfin (`B 站`) without leaking account nicknames in the top bar;
+ * multi-account differentiation stays inside the "切换来源" sheet subtitle.
+ */
+fun sourcePillTitle(source: SourceInstance): String =
+    if (source.kind == Kind.BILI) "B 站" else source.name
+
 private fun sourceIcon(kind: Kind): ImageVector =
     when (kind) {
         Kind.BILI -> PVIcons.BrandBilibili
@@ -621,7 +629,7 @@ fun TopNavBar(l: Library, local: () -> Unit) {
                 ) {
                     Glyph(sourceIcon(s.kind), color = PVColors.textPrimary, size = 16.dp)
                     PVText(
-                        s.name,
+                        sourcePillTitle(s),
                         style =
                             PicoTheme.typography.titleSmall.copy(
                                 fontSize = 13.5.sp,
@@ -2225,19 +2233,19 @@ fun MediaCard(l: Library, e: Entry, sec: Section, m: Modifier) {
 
     // Apple visionOS / Infuse-grade card hover:
     // Outer container NEVER uses default .spatialHoverEffect() — zero white box wrapping artwork + text!
-    // Cover subtly lifts (scale 1.045) with a luminous 1.5.dp glass rim; text gently brightens (0.86 -> 1.0).
+    // Cover subtly lifts (scale 1.025 with 12.dp clearance) with a luminous 1.5.dp glass rim; text gently brightens.
     Column(
         m.spatialHoverEffectGroup(hoverGroup)
             .silentClick(e.name) { l.open(e, sec.action) }
             .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
             Modifier.fillMaxWidth()
                 .aspectRatio(aspect)
                 .spatialHoverEffect {
                     animation(tween(durationMillis = 160, easing = FastOutSlowInEasing)) {
-                        scale(if (it.isActive) 1.045f else 1f)
+                        scale(if (it.isActive) 1.025f else 1f)
                     }
                 }
         ) {
@@ -2370,6 +2378,7 @@ fun MediaCard(l: Library, e: Entry, sec: Section, m: Modifier) {
 
         Column(
             Modifier.fillMaxWidth()
+                .let { base -> if (isBiliCard) base.heightIn(min = 58.dp) else base }
                 .padding(horizontal = 3.dp)
                 .spatialHoverEffect {
                     animation(tween(durationMillis = 150, easing = FastOutSlowInEasing)) {
@@ -2388,7 +2397,6 @@ fun MediaCard(l: Library, e: Entry, sec: Section, m: Modifier) {
                         fontWeight = FontWeight.Medium,
                         letterSpacing = (-0.1).sp,
                     ),
-                minLines = if (isBiliCard) 2 else 1,
                 maxLines = if (isEmbyEpisodeCard) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -3290,12 +3298,14 @@ fun Browse(l: Library) {
                                 }
                             }
                         }
-                        Pill(
-                            name = biliRefreshLabel,
-                            icon = icons.Refresh,
-                            compact = true,
-                        ) {
-                            l.refresh()
+                        if (!showUtilityHeader) {
+                            Pill(
+                                name = biliRefreshLabel,
+                                icon = icons.Refresh,
+                                compact = true,
+                            ) {
+                                l.refresh()
+                            }
                         }
                     }
                 }
@@ -3316,12 +3326,14 @@ fun Browse(l: Library) {
                                 ),
                             color = PVColors.textSecondary,
                         )
-                        Pill(
-                            name = biliRefreshLabel,
-                            icon = icons.Refresh,
-                            compact = true,
-                        ) {
-                            l.refresh()
+                        if (!showUtilityHeader) {
+                            Pill(
+                                name = biliRefreshLabel,
+                                icon = icons.Refresh,
+                                compact = true,
+                            ) {
+                                l.refresh()
+                            }
                         }
                     }
                 }
@@ -3730,18 +3742,32 @@ fun Browse(l: Library) {
 
             if (p.hero == null && p.sections.all { it.entries.isEmpty() } && !l.busy && !(l.s.kind == Kind.BILI && f.node.id == "dynamic" && p.profileHeader?.isLoggedIn == false)) {
                 item {
+                    val hasInlineErr = f.loadError.isNotBlank()
                     Column(
-                        Modifier.fillMaxWidth().padding(vertical = 84.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 84.dp, horizontal = 36.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Glyph(icons.Movie, color = PVColors.textTertiary, size = 42.dp)
-                        PVText(
-                            "暂无可浏览内容",
-                            style = PicoTheme.typography.titleMedium,
-                            color = PVColors.textSecondary,
+                        Glyph(
+                            if (hasInlineErr) icons.Info else icons.Movie,
+                            color = PVColors.textTertiary,
+                            size = 40.dp,
                         )
-                        Pill("重新加载", icons.Refresh, compact = true) { l.load() }
+                        PVText(
+                            if (hasInlineErr) f.loadError else "暂无可浏览内容",
+                            style = PicoTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                            color = PVColors.textSecondary,
+                            maxLines = 3,
+                            textAlign = TextAlign.Center,
+                        )
+                        Pill(
+                            name = if (hasInlineErr) "重试" else "重新加载",
+                            icon = icons.Refresh,
+                            white = hasInlineErr,
+                            compact = !hasInlineErr,
+                        ) {
+                            l.load()
+                        }
                     }
                 }
             }

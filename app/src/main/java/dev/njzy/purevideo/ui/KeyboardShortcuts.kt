@@ -410,15 +410,11 @@ fun buildAllBrowseNavTabs(
         )
     )
     if (source.kind == Kind.BILI) {
-        if (source.isLoggedInBili) {
-            add(NavigationNode("dynamic", "动态"))
-            add(NavigationNode("hot", "热门"))
-            add(NavigationNode("history", "历史"))
-            add(NavigationNode("fav", "收藏"))
-        } else {
-            add(NavigationNode("hot", "热门"))
-            add(NavigationNode("zone:1012", "分区"))
-        }
+        add(NavigationNode("discover", "发现"))
+        add(NavigationNode("live", "直播"))
+        add(NavigationNode("hot", "热门"))
+        add(NavigationNode("dynamic", "动态"))
+        add(NavigationNode("me", "我的"))
     }
     libraryNodes.forEach { add(it) }
     if (source.isMediaServer) {

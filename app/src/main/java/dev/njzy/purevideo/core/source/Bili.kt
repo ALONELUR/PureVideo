@@ -151,7 +151,9 @@ class Bili(
         actions.modifyRelation(mid, follow)
 
     fun followPgcSeason(seasonId: String, follow: Boolean): BiliActionResult =
-        actions.followPgcSeason(seasonId, follow)
+        actions.followPgcSeason(seasonId, follow).also { res ->
+            if (res.ok) pgc.invalidateSeasonCache(seasonId)
+        }
 
     fun likeReply(aid: String, bvid: String, rpid: Long, like: Boolean): BiliActionResult =
         actions.likeReply(aid, bvid, rpid, like)

@@ -75,11 +75,15 @@ class BiliClient(
         return mergeCookies(c.fingerprintCookie(), c.cookie)
     }
 
-    fun buildHeaders(referer: String = BILI_HOME, includeOrigin: Boolean = false): Map<String, String> {
+    fun buildHeaders(
+        referer: String = BILI_HOME,
+        includeOrigin: Boolean = false,
+        origin: String = BILI_ORIGIN,
+    ): Map<String, String> {
         val out = LinkedHashMap<String, String>(6)
         out.putAll(BILI_BROWSER_HEADERS)
         out["Referer"] = referer
-        if (includeOrigin) out["Origin"] = BILI_ORIGIN
+        if (includeOrigin) out["Origin"] = origin
         val cookie = currentCookieHeader()
         if (cookie.isNotBlank()) out["Cookie"] = cookie
         return out
@@ -105,6 +109,7 @@ class BiliClient(
         targetUrl: String,
         headers: Map<String, String>,
         form: Map<String, String>,
+        origin: String = BILI_ORIGIN,
     ): Pair<Int, String> {
         val encoded =
             form.entries.joinToString("&") { (k, v) ->
@@ -113,7 +118,7 @@ class BiliClient(
         val b = Request.Builder().url(safe(targetUrl)).post(encoded.toRequestBody())
         headers.forEach { (k, v) -> b.header(k, v) }
         b.header("Content-Type", "application/x-www-form-urlencoded")
-        b.header("Origin", BILI_ORIGIN)
+        b.header("Origin", origin)
         client.newCall(b.build()).execute().use { r ->
             return r.code to (r.body?.string().orEmpty())
         }
@@ -238,7 +243,8 @@ class BiliClient(
         referer: String = BILI_HOME,
         base: String = BILI_API,
         useWbi: Boolean = "wbi/" in path,
-        includeOrigin: Boolean = useWbi || base == BILI_PGC_API,
+        includeOrigin: Boolean = useWbi || base == BILI_PGC_API || base == BILI_LIVE_API,
+        origin: String = if (base == BILI_LIVE_API) BILI_LIVE_ORIGIN else BILI_ORIGIN,
     ): JSONObject =
         apiRawInternal(
             path = path,
@@ -247,6 +253,7 @@ class BiliClient(
             base = base,
             useWbi = useWbi,
             includeOrigin = includeOrigin,
+            origin = origin,
             allowHeal = true,
         )
 
@@ -257,21 +264,22 @@ class BiliClient(
         base: String,
         useWbi: Boolean,
         includeOrigin: Boolean,
+        origin: String,
         allowHeal: Boolean,
     ): JSONObject {
         val wbiKey = if (useWbi) ensureWbiKey() else { ensureFingerprint(); "" }
         val targetUrl =
             if (useWbi) {
-                base + path + "?" + signWbi(params, wbiKey, includeDmParams = true)
+                base + path + "?" + signWbi(params, wbiKey, includeDmParams = base != BILI_LIVE_API)
             } else if (params.isEmpty()) {
                 base + path
             } else {
                 url(base + path, *params.toList().toTypedArray())
             }
-        val (httpCode, bodyText) = executeGet(targetUrl, buildHeaders(referer, includeOrigin))
+        val (httpCode, bodyText) = executeGet(targetUrl, buildHeaders(referer, includeOrigin, origin))
         if (httpCode == 412) {
             if (allowHeal && attemptSelfHeal()) {
-                return apiRawInternal(path, params, referer, base, useWbi, includeOrigin, allowHeal = false)
+                return apiRawInternal(path, params, referer, base, useWbi, includeOrigin, origin, allowHeal = false)
             }
             throw BiliApiException(-412, "HTTP 412", translateBiliError(-412, isLoggedIn = isLoggedIn))
         }
@@ -283,10 +291,10 @@ class BiliClient(
         if (code == 0) return j
         val msg = j.optString("message").ifBlank { j.optString("msg") }
         if ((code == -352 || code == -412) && allowHeal && attemptSelfHeal()) {
-            return apiRawInternal(path, params, referer, base, useWbi, includeOrigin, allowHeal = false)
+            return apiRawInternal(path, params, referer, base, useWbi, includeOrigin, origin, allowHeal = false)
         }
         if (code == -101 && allowHeal && tryAutoRefreshCookie(force = true)) {
-            return apiRawInternal(path, params, referer, base, useWbi, includeOrigin, allowHeal = false)
+            return apiRawInternal(path, params, referer, base, useWbi, includeOrigin, origin, allowHeal = false)
         }
         throw BiliApiException(code, msg, translateBiliError(code, msg, isLoggedIn = isLoggedIn))
     }
@@ -324,6 +332,7 @@ class BiliClient(
             base = BILI_LIVE_API,
             useWbi = useWbi,
             includeOrigin = true,
+            origin = BILI_LIVE_ORIGIN,
         )
 
     fun liveData(
@@ -339,7 +348,14 @@ class BiliClient(
         referer: String = BILI_HOME,
     ): JSONObject {
         ensureFingerprint()
-        val (httpCode, bodyText) = executePostForm(fullUrl, buildHeaders(referer, includeOrigin = true), form)
+        val effectiveOrigin = if (fullUrl.startsWith(BILI_LIVE_API)) BILI_LIVE_ORIGIN else BILI_ORIGIN
+        val (httpCode, bodyText) =
+            executePostForm(
+                fullUrl,
+                buildHeaders(referer, includeOrigin = true, origin = effectiveOrigin),
+                form,
+                origin = effectiveOrigin,
+            )
         if (httpCode !in 200..299) {
             throw Failure("B 站提交失败 · HTTP $httpCode")
         }

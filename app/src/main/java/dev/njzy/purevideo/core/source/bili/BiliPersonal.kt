@@ -165,6 +165,7 @@ fun parseBiliBangumiFollowList(data: JSONObject): Pair<List<Entry>, Boolean> {
                 badge = badge,
                 seriesId = seasonId.toString(),
                 itemType = "bili_pgc_season",
+                fav = true,
             )
         }
     val pn = data.optInt("pn", 1)

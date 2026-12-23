@@ -13,10 +13,15 @@ import dev.njzy.purevideo.core.source.*
 import dev.njzy.purevideo.core.source.bili.BILI_DISCOVER_COMMON_ITEMS
 import dev.njzy.purevideo.core.source.bili.BILI_DISCOVER_INDEX_ITEMS
 import dev.njzy.purevideo.core.source.bili.BILI_DISCOVER_ZONE_ITEMS
+import dev.njzy.purevideo.core.source.bili.BILI_HOME
+import dev.njzy.purevideo.core.source.bili.BILI_LIVE_HOME
+import dev.njzy.purevideo.core.source.bili.BILI_LIVE_ORIGIN
 import dev.njzy.purevideo.core.source.bili.BILI_POPULAR_NAV_ITEMS
 import dev.njzy.purevideo.core.source.bili.BILI_SEARCH_FILTERS
 import dev.njzy.purevideo.core.source.bili.BiliActionResult
+import dev.njzy.purevideo.core.source.bili.BiliClient
 import dev.njzy.purevideo.core.source.bili.BiliCredentials
+import dev.njzy.purevideo.core.source.bili.mergePgcUserStatus
 import dev.njzy.purevideo.core.source.bili.BiliWbiKeyCache
 import dev.njzy.purevideo.core.source.bili.applyOptimisticInteraction
 import dev.njzy.purevideo.core.source.bili.applyOptimisticReplyLike
@@ -120,11 +125,14 @@ import dev.njzy.purevideo.player.formatBandwidthSpeedCompact
 import dev.njzy.purevideo.player.formatBufferingHudLabel
 import dev.njzy.purevideo.player.RetryDecision
 import dev.njzy.purevideo.player.RetryPhase
+import dev.njzy.purevideo.ui.BiliSpatialIcons
 import dev.njzy.purevideo.ui.FrameRequestGate
 import dev.njzy.purevideo.ui.SliderDragArbiter
 import dev.njzy.purevideo.ui.SliderDragDecision
 import dev.njzy.purevideo.ui.buildStableEntryRowKey
 import dev.njzy.purevideo.ui.buildStableEntrySlotKeys
+import dev.njzy.purevideo.ui.shouldUseInlineEmptyPageError
+import dev.njzy.purevideo.ui.sourcePillTitle
 import dev.njzy.purevideo.player.SeiStereoParser
 import dev.njzy.purevideo.player.ShaderTransfer
 import dev.njzy.purevideo.player.SmbBlockCache
@@ -8664,5 +8672,135 @@ class CoreTest {
         assertTrue(translateBiliActionError(34005, "", InteractionAction.COIN).contains("投币上限"))
         assertTrue(translateBiliActionError(65006, "", InteractionAction.LIKE).contains("点过赞"))
         assertTrue(translateBiliActionError(12002, "", InteractionAction.LIKE_COMMENT).contains("不支持点赞"))
+    }
+
+    @Test
+    fun biliLiveHeadersUseLiveOriginAndAreaRoomListParsesShowCover() {
+        val client = BiliClient(SourceInstance(Kind.BILI, "B 站", id = "public"))
+        val liveHeaders =
+            client.buildHeaders(
+                referer = BILI_LIVE_HOME,
+                includeOrigin = true,
+                origin = BILI_LIVE_ORIGIN,
+            )
+        assertEquals("https://live.bilibili.com/", liveHeaders["Referer"])
+        assertEquals("https://live.bilibili.com", liveHeaders["Origin"])
+
+        val mainHeaders = client.buildHeaders(referer = BILI_HOME, includeOrigin = true)
+        assertEquals("https://www.bilibili.com", mainHeaders["Origin"])
+
+        val areaPayload =
+            JSONObject(
+                """{
+                    "count": 1727,
+                    "list": [
+                        {
+                            "roomid": 545068,
+                            "uid": 8739477,
+                            "title": "英雄联盟训练赛",
+                            "uname": "测试主播",
+                            "online": 576357,
+                            "show_cover": "//i0.hdslb.com/bfs/live/show.jpg",
+                            "face": "//i0.hdslb.com/bfs/face/u.jpg",
+                            "area_name": "英雄联盟"
+                        }
+                    ]
+                }"""
+            )
+        val (rooms, _) = parseBiliLiveRoomList(areaPayload)
+        assertEquals(1, rooms.size)
+        assertEquals("live:545068", rooms.first().id)
+        assertEquals("https://i0.hdslb.com/bfs/live/show.jpg", rooms.first().art)
+        assertEquals("LIVE", rooms.first().badge)
+        assertEquals("英雄联盟", rooms.first().areaName)
+    }
+
+    @Test
+    fun sourcePillTitleHidesBiliUsernameAndKeepsOtherSourcesIntact() {
+        val loggedInBili = SourceInstance(Kind.BILI, "B 站 · njzydark", secret = "SESSDATA=abc", accountScope = "123")
+        val guestBili = SourceInstance(Kind.BILI, "B 站", id = "public")
+        val emby = SourceInstance(Kind.EMBY, "Emby 影库", root = "http://192.168.1.2:8096")
+        val jellyfin = SourceInstance(Kind.JELLYFIN, "Jellyfin", root = "http://192.168.1.3:8096")
+
+        assertEquals("B 站", sourcePillTitle(loggedInBili))
+        assertEquals("B 站", sourcePillTitle(guestBili))
+        assertEquals("Emby 影库", sourcePillTitle(emby))
+        assertEquals("Jellyfin", sourcePillTitle(jellyfin))
+
+        val biliTabs = buildAllBrowseNavTabs(loggedInBili, emptyList())
+        assertEquals(listOf("home", "discover", "live", "hot", "dynamic", "me"), biliTabs.map { it.id })
+    }
+
+    @Test
+    fun discoverZonesFormZeroOrphan4x4GridWith16DistinctIcons() {
+        assertEquals(16, BILI_DISCOVER_ZONE_ITEMS.size)
+        assertEquals(0, BILI_DISCOVER_ZONE_ITEMS.size % 4)
+        val keys = BILI_DISCOVER_ZONE_ITEMS.map { it.iconKey }
+        assertEquals(16, keys.distinct().size)
+        val icons = keys.map { BiliSpatialIcons.iconForZone(it) }
+        assertEquals(16, icons.map { it.name }.distinct().size)
+    }
+
+    @Test
+    fun pgcUserStatusMergesFollowStateAndResumeProgressIntoDetailPage() {
+        val baseSeason =
+            parsePgcSeasonDetail(
+                JSONObject(
+                    """{
+                        "season_id": 28747,
+                        "type": 4,
+                        "title": "凡人修仙传",
+                        "cover": "//i0.hdslb.com/bfs/bangumi/cover.jpg",
+                        "evaluate": "修仙之旅",
+                        "user_status": {"follow": 0, "login": 0},
+                        "episodes": [
+                            {"id": 1001, "cid": 2001, "title": "1", "long_title": "七玄门", "duration": 1200000},
+                            {"id": 1002, "cid": 2002, "title": "2", "long_title": "墨大夫", "duration": 1200000}
+                        ]
+                    }"""
+                )
+            )
+        assertFalse(baseSeason.followed)
+
+        val merged =
+            mergePgcUserStatus(
+                baseSeason,
+                JSONObject(
+                    """{
+                        "follow": 1,
+                        "follow_status": 2,
+                        "login": 1,
+                        "progress": {"last_ep_id": 1002, "last_time": 420}
+                    }"""
+                ),
+            )
+        assertTrue(merged.followed)
+        assertEquals("ep:1002", merged.focusEpisodeId)
+        assertEquals(420_000L, merged.lastProgressMs)
+        assertEquals(420_000L, merged.episodes.first { it.id == "ep:1002" }.progress)
+
+        val page = buildPgcDetailPage(merged)
+        assertTrue(page.hero?.fav == true)
+        assertEquals("ep:1002", page.focusEpisodeId)
+
+        val followEntries =
+            parseBiliBangumiFollowList(
+                JSONObject(
+                    """{
+                        "pn": 1, "ps": 18, "total": 1,
+                        "list": [{"season_id": 28747, "title": "凡人修仙传", "cover": "//i0.hdslb.com/c.jpg"}]
+                    }"""
+                )
+            ).first
+        assertEquals(1, followEntries.size)
+        assertTrue(followEntries.first().fav)
+    }
+
+    @Test
+    fun inlineEmptyPageErrorPolicySuppressesModalOnlyOnEmptyBiliFeeds() {
+        assertTrue(shouldUseInlineEmptyPageError(Kind.BILI, isDetail = false, hasPageContent = false))
+        assertFalse(shouldUseInlineEmptyPageError(Kind.BILI, isDetail = true, hasPageContent = false))
+        assertFalse(shouldUseInlineEmptyPageError(Kind.BILI, isDetail = false, hasPageContent = true))
+        assertFalse(shouldUseInlineEmptyPageError(Kind.EMBY, isDetail = false, hasPageContent = false))
     }
 }

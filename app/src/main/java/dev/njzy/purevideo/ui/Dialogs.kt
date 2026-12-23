@@ -316,23 +316,25 @@ fun Dialogs(l: Library, local: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (l.error != "") {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.06f))
-                        .border(0.5.dp, PVColors.borderHairline, RoundedCornerShape(14.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    PVText(
-                        l.error,
-                        style = PicoTheme.typography.bodyMediumMultiline.copy(fontSize = 14.sp),
-                        color = PVColors.textPrimary,
-                        maxLines = 4,
-                    )
-                    if (what.isBlank()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (l.s.kind != Kind.OFFLINE && completedOfflineCount > 0) {
+                if (what.isBlank()) {
+                    // Single-layer clean spatial error card — zero nested inner grey box
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        PVText(
+                            l.error,
+                            style =
+                                PicoTheme.typography.bodyLarge.copy(
+                                    fontSize = 15.sp,
+                                    lineHeight = 22.sp,
+                                    fontWeight = FontWeight.Normal,
+                                ),
+                            color = PVColors.textSecondary,
+                            maxLines = 4,
+                        )
+                        if (l.s.kind != Kind.OFFLINE && completedOfflineCount > 0) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 Pill(
                                     "前往离线缓存（已缓存 $completedOfflineCount 部）",
                                     PVIcons.BrandOffline,
@@ -342,19 +344,41 @@ fun Dialogs(l: Library, local: () -> Unit) {
                                     l.openOfflineDownloads()
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                l.retry?.let {
-                                    Pill(
-                                        "重试",
-                                        icons.Refresh,
-                                        white = !(l.s.kind != Kind.OFFLINE && completedOfflineCount > 0),
-                                        compact = true,
-                                        go = it,
-                                    )
-                                }
-                                Pill("切换来源", icons.List, compact = true) { l.modal("切换来源") }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Pill("切换来源", icons.List) { l.modal("切换来源") }
+                            l.retry?.let {
+                                Pill(
+                                    "重试",
+                                    icons.Refresh,
+                                    white = !(l.s.kind != Kind.OFFLINE && completedOfflineCount > 0),
+                                    go = it,
+                                )
                             }
                         }
+                    }
+                } else {
+                    // Inline form error banner — clean frameless row without double-bordered inner box
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Glyph(icons.Info, color = PVColors.gold, size = 18.dp)
+                        PVText(
+                            l.error,
+                            style =
+                                PicoTheme.typography.bodyMediumMultiline.copy(
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 19.sp,
+                                ),
+                            color = PVColors.gold.copy(alpha = 0.94f),
+                            maxLines = 3,
+                        )
                     }
                 }
             }
@@ -381,9 +405,17 @@ fun Dialogs(l: Library, local: () -> Unit) {
                                         Kind.SMB -> PVIcons.SmbServer
                                         else -> icons.Folder
                                     }
+                                val rowTitle =
+                                    if (s.kind == Kind.BILI) "B 站" else s.name
                                 val sub =
                                     when (s.kind) {
-                                        Kind.BILI -> if (s.id == "public") "游客推荐" else "已登录账号"
+                                        Kind.BILI ->
+                                            if (s.id == "public") "游客推荐"
+                                            else {
+                                                val uname = s.name.removePrefix("B 站 · ").trim()
+                                                if (uname.isNotBlank() && uname != "B 站") "已登录 · $uname"
+                                                else "已登录账号"
+                                            }
                                         Kind.OFFLINE ->
                                             when {
                                                 activeOfflineCount > 0 && completedOfflineCount > 0 ->
@@ -399,7 +431,7 @@ fun Dialogs(l: Library, local: () -> Unit) {
                                         else -> "本机授权目录"
                                     }
                                 SheetRowItem(
-                                    title = s.name,
+                                    title = rowTitle,
                                     subtitle = sub,
                                     icon = icon,
                                     selected = s == l.s,

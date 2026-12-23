@@ -114,6 +114,7 @@ fun parseBiliLiveRoomList(data: JSONObject): Pair<List<Entry>, Boolean> {
                 normalizeBiliPic(
                     item.optString("cover")
                         .ifBlank { item.optString("user_cover") }
+                        .ifBlank { item.optString("show_cover") }
                         .ifBlank { item.optString("system_cover") }
                         .ifBlank { item.optString("keyframe") }
                 )
@@ -315,6 +316,14 @@ class BiliLive(private val client: BiliClient) {
     /**
      * Loads the Live channel page.
      * `filterId` format: `"<parentAreaId>:<subAreaId>"` (default `"0:0"` = 推荐).
+     *
+     * Endpoint selection is hardened against `-352` risk verification:
+     * - All live requests carry `Origin: https://live.bilibili.com` & `Referer: https://live.bilibili.com/`.
+     * - Recommended (`0:0`): WBI-signed `second/getUserRecommend` (`web_location=444.8`) ->
+     *   fallback `room/v3/area/getRoomList` (online hot list) -> fallback `webMain/getMoreRecList`.
+     * - Area / Sub-area (`parent > 0` or `sub > 0`): `room/v3/area/getRoomList` ->
+     *   fallback WBI-signed `second/getList` (`web_location=444.8`).
+     * - Followed live list (`GetWebList`) runs inside independent `runCatching` and never breaks the page.
      */
     fun livePage(page: Int, filterId: String = ""): Page {
         val parts = filterId.split(':')
@@ -326,45 +335,94 @@ class BiliLive(private val client: BiliClient) {
 
         val (rooms, hasMore) =
             if (parentAreaId == 0 && subAreaId == 0) {
-                val recData =
+                val recParsed =
                     runCatching {
-                        client.liveData(
-                            "xlive/web-interface/v1/second/getUserRecommend",
-                            mapOf("page" to page, "page_size" to 20, "platform" to "web"),
-                        )
+                        val recData =
+                            client.liveData(
+                                "xlive/web-interface/v1/second/getUserRecommend",
+                                mapOf(
+                                    "page" to page,
+                                    "page_size" to 20,
+                                    "platform" to "web",
+                                    "web_location" to "444.8",
+                                ),
+                                useWbi = true,
+                            )
+                        parseBiliLiveRoomList(recData)
                     }.getOrNull()
-                val recParsed = recData?.let { parseBiliLiveRoomList(it) }
+
                 if (recParsed != null && recParsed.first.isNotEmpty()) {
                     recParsed
+                } else {
+                    val hotParsed =
+                        runCatching {
+                            val hotData =
+                                client.liveData(
+                                    "room/v3/area/getRoomList",
+                                    mapOf(
+                                        "platform" to "web",
+                                        "parent_area_id" to 0,
+                                        "cate_id" to 0,
+                                        "area_id" to 0,
+                                        "sort_type" to "online",
+                                        "page" to page,
+                                        "page_size" to 20,
+                                    ),
+                                )
+                            parseBiliLiveRoomList(hotData)
+                        }.getOrNull()
+
+                    if (hotParsed != null && hotParsed.first.isNotEmpty()) {
+                        hotParsed
+                    } else if (page == 1) {
+                        val moreRecData =
+                            client.liveData(
+                                "xlive/web-interface/v1/webMain/getMoreRecList",
+                                mapOf("platform" to "web"),
+                            )
+                        parseBiliLiveRoomList(moreRecData)
+                    } else {
+                        hotParsed ?: (emptyList<Entry>() to false)
+                    }
+                }
+            } else {
+                val areaParsed =
+                    runCatching {
+                        val data =
+                            client.liveData(
+                                "room/v3/area/getRoomList",
+                                mapOf(
+                                    "platform" to "web",
+                                    "parent_area_id" to parentAreaId,
+                                    "cate_id" to 0,
+                                    "area_id" to subAreaId,
+                                    "sort_type" to "online",
+                                    "page" to page,
+                                    "page_size" to 20,
+                                ),
+                            )
+                        parseBiliLiveRoomList(data)
+                    }.getOrNull()
+
+                if (areaParsed != null) {
+                    areaParsed
                 } else {
                     val fallbackData =
                         client.liveData(
                             "xlive/web-interface/v1/second/getList",
                             mapOf(
                                 "platform" to "web",
-                                "parent_area_id" to 0,
-                                "area_id" to 0,
+                                "parent_area_id" to parentAreaId,
+                                "area_id" to subAreaId,
                                 "sort_type" to "online",
                                 "page" to page,
                                 "page_size" to 20,
+                                "web_location" to "444.8",
                             ),
+                            useWbi = true,
                         )
                     parseBiliLiveRoomList(fallbackData)
                 }
-            } else {
-                val data =
-                    client.liveData(
-                        "xlive/web-interface/v1/second/getList",
-                        mapOf(
-                            "platform" to "web",
-                            "parent_area_id" to parentAreaId,
-                            "area_id" to subAreaId,
-                            "sort_type" to "online",
-                            "page" to page,
-                            "page_size" to 20,
-                        ),
-                    )
-                parseBiliLiveRoomList(data)
             }
 
         return Page(
