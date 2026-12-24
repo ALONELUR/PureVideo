@@ -44,9 +44,12 @@ data class BiliCredentials(
     val refreshToken: String = "",
     val buvid3: String = "",
     val buvid4: String = "",
+    val buvidFp: String = "",
     val bNut: String = "",
     val bLsid: String = "",
     val uuid: String = "",
+    val biliTicket: String = "",
+    val biliTicketExpiresSec: Long = 0L,
     val lastCookieCheckMs: Long = 0L,
 ) {
     val isLoggedIn: Boolean
@@ -56,9 +59,12 @@ data class BiliCredentials(
         val parts = mutableListOf<String>()
         if (buvid3.isNotBlank()) parts += "buvid3=$buvid3"
         if (buvid4.isNotBlank()) parts += "buvid4=$buvid4"
+        if (buvidFp.isNotBlank()) parts += "buvid_fp=$buvidFp"
         if (bNut.isNotBlank()) parts += "b_nut=$bNut"
         if (bLsid.isNotBlank()) parts += "b_lsid=$bLsid"
         if (uuid.isNotBlank()) parts += "_uuid=$uuid"
+        if (biliTicket.isNotBlank()) parts += "bili_ticket=$biliTicket"
+        if (biliTicketExpiresSec > 0L) parts += "bili_ticket_expires=$biliTicketExpiresSec"
         return parts.joinToString("; ")
     }
 
@@ -67,9 +73,12 @@ data class BiliCredentials(
             refreshToken.isNotBlank() ||
                 buvid3.isNotBlank() ||
                 buvid4.isNotBlank() ||
+                buvidFp.isNotBlank() ||
                 bNut.isNotBlank() ||
                 bLsid.isNotBlank() ||
                 uuid.isNotBlank() ||
+                biliTicket.isNotBlank() ||
+                biliTicketExpiresSec > 0L ||
                 lastCookieCheckMs > 0L
         if (!hasExtra) return cookie
         return JSONObject()
@@ -79,9 +88,12 @@ data class BiliCredentials(
                 if (refreshToken.isNotBlank()) put("refresh_token", refreshToken)
                 if (buvid3.isNotBlank()) put("buvid3", buvid3)
                 if (buvid4.isNotBlank()) put("buvid4", buvid4)
+                if (buvidFp.isNotBlank()) put("buvid_fp", buvidFp)
                 if (bNut.isNotBlank()) put("b_nut", bNut)
                 if (bLsid.isNotBlank()) put("b_lsid", bLsid)
                 if (uuid.isNotBlank()) put("uuid", uuid)
+                if (biliTicket.isNotBlank()) put("bili_ticket", biliTicket)
+                if (biliTicketExpiresSec > 0L) put("bili_ticket_expires", biliTicketExpiresSec)
                 if (lastCookieCheckMs > 0L) put("last_check_ms", lastCookieCheckMs)
             }
             .toString()
@@ -99,9 +111,12 @@ data class BiliCredentials(
                         refreshToken = parsed.optString("refresh_token"),
                         buvid3 = parsed.optString("buvid3"),
                         buvid4 = parsed.optString("buvid4"),
+                        buvidFp = parsed.optString("buvid_fp"),
                         bNut = parsed.optString("b_nut"),
                         bLsid = parsed.optString("b_lsid"),
                         uuid = parsed.optString("uuid"),
+                        biliTicket = parsed.optString("bili_ticket"),
+                        biliTicketExpiresSec = parsed.optLong("bili_ticket_expires", 0L),
                         lastCookieCheckMs = parsed.optLong("last_check_ms", 0L),
                     )
                 }

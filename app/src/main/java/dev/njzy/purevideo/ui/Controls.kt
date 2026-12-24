@@ -1134,7 +1134,10 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                             fontSizeSp = if (compactTabs) 13f else 14f,
                         ) {
                             a.panel = name
-                            if (name == "评论" && t.source.kind == Kind.BILI) a.ensureRepliesLoaded()
+                            if (name == "评论" && t.source.kind == Kind.BILI) {
+                                a.ensureRepliesLoaded()
+                                a.ensureBiliInteractionLoaded()
+                            }
                             a.touch()
                         }
                     }

@@ -1,13 +1,13 @@
 package dev.njzy.purevideo.core.source.bili
 
+import android.util.Log
 import dev.njzy.purevideo.core.model.SourceInstance
 import dev.njzy.purevideo.core.source.Failure
 import dev.njzy.purevideo.core.source.client
 import dev.njzy.purevideo.core.source.safe
 import dev.njzy.purevideo.core.source.url
-import java.net.URLEncoder
+import okhttp3.FormBody
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 /**
@@ -30,6 +30,7 @@ class BiliClient(
     @Volatile private var resolvedMid: String = source.accountScope.takeIf { it != "guest" }.orEmpty()
     @Volatile private var resolvedVip: Boolean = false
     @Volatile private var fingerprintReady: Boolean = false
+    @Volatile private var buvidActivated: Boolean = false
     @Volatile private var lastHealAtMs: Long = 0L
 
     val isLoggedIn: Boolean
@@ -111,13 +112,14 @@ class BiliClient(
         form: Map<String, String>,
         origin: String = BILI_ORIGIN,
     ): Pair<Int, String> {
-        val encoded =
-            form.entries.joinToString("&") { (k, v) ->
-                "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
-            }
-        val b = Request.Builder().url(safe(targetUrl)).post(encoded.toRequestBody())
+        val body =
+            FormBody.Builder()
+                .apply {
+                    form.forEach { (k, v) -> add(k, v) }
+                }
+                .build()
+        val b = Request.Builder().url(safe(targetUrl)).post(body)
         headers.forEach { (k, v) -> b.header(k, v) }
-        b.header("Content-Type", "application/x-www-form-urlencoded")
         b.header("Origin", origin)
         client.newCall(b.build()).execute().use { r ->
             return r.code to (r.body?.string().orEmpty())
@@ -148,6 +150,7 @@ class BiliClient(
                 }
             }
             if (b3.isBlank()) b3 = generateFallbackBuvid3()
+            val bFp = if (forceRotate || credentials.buvidFp.isBlank()) generateBuvidFp(b3) else credentials.buvidFp
             val bNut = credentials.bNut.ifBlank { (now / 1000L).toString() }
             val bLsid = if (forceRotate || credentials.bLsid.isBlank()) generateBiliLsid(now) else credentials.bLsid
             val uuid = credentials.uuid.ifBlank { generateBiliUuid(now) }
@@ -155,12 +158,50 @@ class BiliClient(
                 credentials.copy(
                     buvid3 = b3,
                     buvid4 = b4,
+                    buvidFp = bFp,
                     bNut = bNut,
                     bLsid = bLsid,
                     uuid = uuid,
                 )
             fingerprintReady = true
+            if (forceRotate) buvidActivated = false
             persistCredentials(updated)
+        }
+    }
+
+    fun ensureBuvidActivated(force: Boolean = false) {
+        ensureWebTicket(force = force)
+        if (buvidActivated && !force) return
+        synchronized(sessionLock) {
+            if (buvidActivated && !force) return
+            if (BiliAuth.activateBuvid(currentCookieHeader())) {
+                buvidActivated = true
+            }
+        }
+    }
+
+    fun ensureWebTicket(force: Boolean = false) {
+        ensureFingerprint(forceRotate = false)
+        val nowSec = clockMs() / 1000L
+        val cur = credentials
+        // Reuse valid bili_ticket if it still has > 6 hours remaining
+        if (!force && cur.biliTicket.isNotBlank() && cur.biliTicketExpiresSec > nowSec + 21_600L) {
+            return
+        }
+        synchronized(sessionLock) {
+            val latest = credentials
+            if (!force && latest.biliTicket.isNotBlank() && latest.biliTicketExpiresSec > nowSec + 21_600L) {
+                return
+            }
+            val fetched = BiliAuth.fetchWebTicket(csrf = csrf, cookieHeader = currentCookieHeader(), nowSec = nowSec)
+            if (fetched != null) {
+                persistCredentials(
+                    latest.copy(
+                        biliTicket = fetched.first,
+                        biliTicketExpiresSec = fetched.second,
+                    )
+                )
+            }
         }
     }
 
@@ -346,8 +387,15 @@ class BiliClient(
         fullUrl: String,
         form: Map<String, String>,
         referer: String = BILI_HOME,
+    ): JSONObject = postFormInternal(fullUrl, form, referer, allowHeal = true)
+
+    private fun postFormInternal(
+        fullUrl: String,
+        form: Map<String, String>,
+        referer: String,
+        allowHeal: Boolean,
     ): JSONObject {
-        ensureFingerprint()
+        ensureBuvidActivated(force = false)
         val effectiveOrigin = if (fullUrl.startsWith(BILI_LIVE_API)) BILI_LIVE_ORIGIN else BILI_ORIGIN
         val (httpCode, bodyText) =
             executePostForm(
@@ -356,10 +404,33 @@ class BiliClient(
                 form,
                 origin = effectiveOrigin,
             )
+        if (httpCode == 412 && allowHeal && attemptSelfHeal()) {
+            ensureBuvidActivated(force = true)
+            return postFormInternal(fullUrl, form, referer, allowHeal = false)
+        }
         if (httpCode !in 200..299) {
+            runCatching { Log.w("PureVideoBili", "postForm HTTP $httpCode path=${fullUrl.substringAfter(".com")}") }
             throw Failure("B 站提交失败 · HTTP $httpCode")
         }
-        return runCatching { JSONObject(bodyText) }.getOrDefault(JSONObject())
+        val json = runCatching { JSONObject(bodyText) }.getOrDefault(JSONObject())
+        val code = json.optInt("code", 0)
+        if (code != 0) {
+            if ((code == -352 || code == -412 || code == -403) && allowHeal) {
+                attemptSelfHeal()
+                ensureBuvidActivated(force = true)
+                return postFormInternal(fullUrl, form, referer, allowHeal = false)
+            }
+            if ((code == -101 || code == -111) && allowHeal && tryAutoRefreshCookie(force = true)) {
+                ensureBuvidActivated(force = true)
+                val refreshedForm =
+                    if ("csrf" in form && csrf.isNotBlank()) form + ("csrf" to csrf)
+                    else form
+                return postFormInternal(fullUrl, refreshedForm, referer, allowHeal = false)
+            }
+            val msg = json.optString("message").ifBlank { json.optString("msg") }
+            runCatching { Log.w("PureVideoBili", "postForm code=$code msg=$msg path=${fullUrl.substringAfter(".com")}") }
+        }
+        return json
     }
 
     fun rawBytes(targetUrl: String, referer: String = BILI_HOME): ByteArray {

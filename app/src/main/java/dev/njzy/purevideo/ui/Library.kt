@@ -206,6 +206,35 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
     var autoPauseOnDoff by mutableStateOf(vault.readGlobalCinemaPrefs()?.autoPauseOnDoff ?: true)
         private set
 
+    /**
+     * Cross-screen Bilibili interaction cache (`"$sourceId:$bvid"` -> [EntryInteractionState])
+     * keeping Detail Page and Player Comment Wing 100% synchronized in both directions.
+     */
+    val biliInteractionCache = mutableStateMapOf<String, EntryInteractionState>()
+
+    fun cachedBiliInteraction(sourceId: String, bvid: String): EntryInteractionState? {
+        if (sourceId.isBlank() || !bvid.startsWith("BV")) return null
+        return biliInteractionCache["$sourceId:$bvid"]
+    }
+
+    fun updateCachedBiliInteraction(
+        sourceId: String,
+        bvid: String,
+        state: EntryInteractionState,
+    ) {
+        if (sourceId.isBlank() || !bvid.startsWith("BV")) return
+        val key = "$sourceId:$bvid"
+        val prev = biliInteractionCache[key]
+        biliInteractionCache[key] =
+            if (prev == null) state
+            else
+                state.copy(
+                    likeCount = if (state.likeCount > 0L) state.likeCount else prev.likeCount,
+                    coinCount = if (state.coinCount > 0L) state.coinCount else prev.coinCount,
+                    favCount = if (state.favCount > 0L) state.favCount else prev.favCount,
+                )
+    }
+
     fun updateAutoPauseOnDoff(enabled: Boolean) {
         if (autoPauseOnDoff == enabled) return
         autoPauseOnDoff = enabled

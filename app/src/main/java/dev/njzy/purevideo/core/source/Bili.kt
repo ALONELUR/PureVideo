@@ -125,17 +125,24 @@ class Bili(
 
     fun removeFromToView(bvid: String): Boolean = personal.removeFromToView(bvid)
 
-    fun fetchArchiveRelation(bvid: String): EntryInteractionState =
-        actions.fetchArchiveRelation(bvid)
+    fun fetchArchiveRelation(bvid: String, aid: String = ""): EntryInteractionState =
+        actions.fetchArchiveRelation(bvid, aid)
+
+    fun fetchArchiveRelationOrNull(bvid: String, aid: String = ""): EntryInteractionState? =
+        actions.fetchArchiveRelationOrNull(bvid, aid)
 
     fun fetchFavoriteFolders(aid: String): List<FavoriteFolderOption> =
         actions.fetchFavoriteFolders(aid)
 
-    fun likeArchive(bvid: String, like: Boolean): BiliActionResult =
-        actions.likeArchive(bvid, like)
+    fun likeArchive(bvid: String, like: Boolean, aid: String = ""): BiliActionResult =
+        actions.likeArchive(bvid, like, aid)
 
-    fun coinArchive(bvid: String, multiply: Int = 1, selectLike: Boolean = true): BiliActionResult =
-        actions.coinArchive(bvid, multiply, selectLike)
+    fun coinArchive(
+        bvid: String,
+        multiply: Int = 1,
+        selectLike: Boolean = true,
+        aid: String = "",
+    ): BiliActionResult = actions.coinArchive(bvid, multiply, selectLike, aid)
 
     fun dealFavorite(
         aid: String,

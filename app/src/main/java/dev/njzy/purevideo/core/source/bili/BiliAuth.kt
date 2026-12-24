@@ -7,6 +7,7 @@ import dev.njzy.purevideo.core.source.safe
 import dev.njzy.purevideo.core.source.url
 import java.net.URLEncoder
 import java.security.KeyFactory
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.spec.MGF1ParameterSpec
 import java.security.spec.X509EncodedKeySpec
@@ -14,8 +15,10 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
+import javax.crypto.spec.SecretKeySpec
 import okhttp3.Cookie
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -127,6 +130,23 @@ fun generateBiliUuid(nowMs: Long = System.currentTimeMillis()): String {
 }
 
 fun generateFallbackBuvid3(): String = "${UUID.randomUUID().toString().uppercase(Locale.US)}infoc"
+
+/**
+ * Computes Bilibili's official `GenWebTicket` HMAC-SHA256 `hexsign` (`key = "XgwSnGZ1p"`, `msg = "ts$tsSec"`).
+ */
+fun computeBiliTicketHexSign(timestampSec: Long): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec("XgwSnGZ1p".toByteArray(Charsets.UTF_8), "HmacSHA256"))
+    val digest = mac.doFinal("ts$timestampSec".toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }
+}
+
+/** Deterministic 32-char lowercase hex `buvid_fp` derived from `buvid3` + browser UA. */
+fun generateBuvidFp(buvid3: String): String {
+    val md = MessageDigest.getInstance("MD5")
+    val bytes = md.digest("$buvid3|$BILI_USER_AGENT".toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { "%02x".format(it) }
+}
 
 /**
  * Encrypts `"refresh_<timestampMs>"` with Bilibili's RSA-OAEP (SHA-256 + MGF1-SHA256) public key
@@ -341,5 +361,103 @@ object BiliAuth {
                 lastCookieCheckMs = nowMs,
             )
         return CookieRefreshOutcome.Refreshed(updated)
+    }
+
+    /**
+     * Activates the current `buvid3` device fingerprint on Bilibili's Gaia Gateway
+     * (`POST /x/internal/gaia-gateway/ExClimbWuzhi`) so sensitive Web write APIs
+     * (`coin/add`, `archive/like/triple`) pass risk control instead of returning `-403`.
+     */
+    fun activateBuvid(cookieHeader: String): Boolean {
+        if (cookieHeader.isBlank()) return false
+        val pngBytes = ByteArray(44)
+        SECURE_RANDOM.nextBytes(pngBytes)
+        // PNG IEND chunk marker (0, 0, 0, 0, 'I', 'E', 'N', 'D')
+        pngBytes[32] = 0
+        pngBytes[33] = 0
+        pngBytes[34] = 0
+        pngBytes[35] = 0
+        pngBytes[36] = 73
+        pngBytes[37] = 69
+        pngBytes[38] = 78
+        pngBytes[39] = 68
+        val b64 = Base64.getEncoder().encodeToString(pngBytes)
+        val bfe9 = if (b64.length > 50) b64.substring(b64.length - 50) else b64
+        val innerPayload =
+            JSONObject()
+                .put("3064", 1)
+                .put("39c8", "333.1387.fp.risk")
+                .put(
+                    "3c43",
+                    JSONObject()
+                        .put("adca", "Linux")
+                        .put("bfe9", bfe9),
+                )
+                .toString()
+        val bodyStr = JSONObject().put("payload", innerPayload).toString()
+        val req =
+            Request.Builder()
+                .url(safe(BILI_API + "internal/gaia-gateway/ExClimbWuzhi"))
+                .post(bodyStr.toRequestBody())
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("User-Agent", BILI_USER_AGENT)
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
+                .header("Referer", BILI_HOME)
+                .header("Origin", BILI_ORIGIN)
+                .header("Cookie", cookieHeader)
+                .build()
+        return runCatching {
+            client.newCall(req).execute().use { r ->
+                if (r.code !in 200..299) return@use false
+                val j = JSONObject(r.body?.string().orEmpty())
+                j.optInt("code", -1) == 0
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Fetches official Bilibili Web risk-control `bili_ticket` via
+     * `POST https://api.bilibili.com/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket`.
+     * Returns `(ticket, expiresAtSec)` on success or `null` on failure.
+     */
+    fun fetchWebTicket(
+        csrf: String,
+        cookieHeader: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ): Pair<String, Long>? {
+        val hexsign = computeBiliTicketHexSign(nowSec)
+        val ticketUrl =
+            url(
+                "https://api.bilibili.com/bapis/bilibili.api.ticket.v1.Ticket/GenWebTicket",
+                "key_id" to "ec02",
+                "hexsign" to hexsign,
+                "context[ts]" to nowSec,
+                "csrf" to csrf.trim(),
+            )
+        val req =
+            Request.Builder()
+                .url(safe(ticketUrl))
+                .post(ByteArray(0).toRequestBody())
+                .header("User-Agent", BILI_USER_AGENT)
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
+                .header("Referer", BILI_HOME)
+                .header("Origin", BILI_ORIGIN)
+                .apply {
+                    if (cookieHeader.isNotBlank()) header("Cookie", cookieHeader)
+                }
+                .build()
+        return runCatching {
+            client.newCall(req).execute().use { r ->
+                if (r.code !in 200..299) return@use null
+                val j = JSONObject(r.body?.string().orEmpty())
+                if (j.optInt("code", -1) != 0) return@use null
+                val d = j.optJSONObject("data") ?: return@use null
+                val ticket = d.optString("ticket").trim()
+                if (ticket.isBlank()) return@use null
+                val createdAt = d.optLong("created_at", nowSec).takeIf { it > 0L } ?: nowSec
+                val ttl = d.optLong("ttl", 259_200L).coerceAtLeast(3_600L)
+                ticket to (createdAt + ttl)
+            }
+        }.getOrNull()
     }
 }

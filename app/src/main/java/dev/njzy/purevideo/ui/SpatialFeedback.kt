@@ -5,6 +5,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween as composeTween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
@@ -350,8 +351,8 @@ fun SpatialActionBurstLayer(
 
     if (!active) return
     val p = anim.value
-    val canvasW = if (compact) 186.dp else 280.dp
-    val canvasH = if (compact) 156.dp else 240.dp
+    val canvasW = if (compact) 220.dp else 340.dp
+    val canvasH = if (compact) 190.dp else 340.dp
 
     if (anchorWindowCenterPx != null && anchorWindowCenterPx.x > 0f && anchorWindowCenterPx.y > 0f) {
         val cxDp = with(density) { anchorWindowCenterPx.x.toDp() }
@@ -391,6 +392,21 @@ fun SpatialActionBurstLayer(
     }
 }
 
+/**
+ * Pure JVM clearance check ensuring rising hero symbols and spinning coins remain strictly inside
+ * their full-canvas `zOffset` spatial surface bounds (preventing top/edge clipping on PICO OS 6).
+ */
+fun computeSpatialBurstTopClearanceDp(
+    canvasHeightDp: Float,
+    peakLiftYDp: Float,
+    elementBaseSizeDp: Float,
+    maxScale: Float,
+): Float {
+    val halfCanvas = canvasHeightDp * 0.5f
+    val topExtent = peakLiftYDp + (elementBaseSizeDp * maxScale * 0.5f)
+    return halfCanvas - topExtent
+}
+
 @Composable
 private fun SpatialBurstVisualStage(
     kind: SpatialActionKind,
@@ -422,7 +438,7 @@ private fun SpatialBurstVisualStage(
         ) {
             Canvas(Modifier.requiredSize(canvasW, canvasH)) {
                 val c = Offset(size.width * 0.5f, size.height * 0.5f)
-                val maxR = size.minDimension * 0.45f
+                val maxR = size.minDimension * 0.42f
                 val ringEase = 1f - (1f - p) * (1f - p) * (1f - p)
                 val ringR = maxR * (0.16f + 0.84f * ringEase)
                 val ringAlpha = ((1f - p) * 0.92f).coerceIn(0f, 1f)
@@ -493,7 +509,7 @@ private fun SpatialBurstVisualStage(
         ) {
             Canvas(Modifier.requiredSize(canvasW, canvasH)) {
                 val c = Offset(size.width * 0.5f, size.height * 0.5f)
-                val maxR = size.minDimension * 0.47f
+                val maxR = size.minDimension * 0.44f
                 for (idx in 0 until particleCount) {
                     val pose = computeSpatialParticlePose(p, idx, particleCount, maxR)
                     if (pose.alpha <= 0.02f) continue
@@ -533,11 +549,13 @@ private fun SpatialBurstVisualStage(
             }
         }
 
-        // Layer 3 (+28..42 dp forward): Hero floating 3D symbol launching out of the glass toward the viewer!
+        // Layer 3 (+28..42 dp forward): Hero floating 3D symbol inside a FULL-CANVAS zOffset layer
+        // (CRITICAL: never apply translationY after zOffset on a small box — PICO Spatial Compose
+        // clips zOffset layers to their own layout size!)
         if (heroIcon != null && kind != SpatialActionKind.COIN_GOLD) {
             val heroEase = sin(p.coerceIn(0f, 1f) * PI).toFloat()
-            val heroLiftY = -(if (compact) 34f else 54f) * (1f - (1f - p) * (1f - p))
-            val heroZ = (if (compact) 24f else 32f) * heroEase
+            val heroLiftY = -(if (compact) 30f else 54f) * (1f - (1f - p) * (1f - p))
+            val heroZ = (if (compact) 22f else 32f) * heroEase
             val heroScale =
                 when {
                     p < 0.22f -> 0.55f + 1.05f * (p / 0.22f)
@@ -563,24 +581,29 @@ private fun SpatialBurstVisualStage(
                 }
             val iconSize = if (compact) 28.dp else 38.dp
             Box(
-                Modifier.requiredSize(iconSize + 24.dp)
-                    .zOffset { (zBaseOffset + 22f + heroZ).dp.toPx() }
-                    .graphicsLayer {
-                        translationY = heroLiftY.dp.toPx()
-                        scaleX = heroScale
-                        scaleY = heroScale
-                        rotationY = heroRotY
-                        rotationZ = heroRotZ
-                        alpha = heroAlpha
-                        cameraDistance = 12f * density
-                    },
+                Modifier.requiredSize(canvasW, canvasH)
+                    .zOffset { (zBaseOffset + 22f + heroZ).dp.toPx() },
                 contentAlignment = Alignment.Center,
             ) {
-                Glyph(heroIcon, null, palette.primary, iconSize)
+                Box(
+                    Modifier.offset(y = heroLiftY.dp)
+                        .requiredSize(iconSize * 2)
+                        .graphicsLayer {
+                            scaleX = heroScale
+                            scaleY = heroScale
+                            rotationY = heroRotY
+                            rotationZ = heroRotZ
+                            alpha = heroAlpha
+                            cameraDistance = 12f * density
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(heroIcon, null, palette.primary, iconSize)
+                }
             }
         }
 
-        // Layer 4: Large gleaming 3D 720° Y-spinning golden coin toss for Coin / Triple Combo
+        // Layer 4: Large gleaming 3D 720° Y-spinning golden coin toss inside a FULL-CANVAS zOffset layer
         if (kind == SpatialActionKind.COIN_GOLD || kind == SpatialActionKind.TRIPLE_COMBO) {
             val coins = if (kind == SpatialActionKind.COIN_GOLD) coinCount.coerceIn(1, 2) else 2
             val coinDp = if (compact) 28.dp else 38.dp
@@ -591,58 +614,62 @@ private fun SpatialBurstVisualStage(
                 val coinPose =
                     computeSpatialCoinArc(
                         progress = subP,
-                        peakYDp = if (compact) 52f else 78f,
-                        peakZDp = if (compact) 36f else 48f,
+                        peakYDp = if (compact) 44f else 78f,
+                        peakZDp = if (compact) 30f else 48f,
                     )
                 val spreadXDp =
                     if (coins == 1) 0f
                     else (if (cIdx == 0) -24f else 24f) * sin(subP * PI * 0.85).toFloat()
                 Box(
-                    Modifier.requiredSize(coinDp + 16.dp)
-                        .zOffset { (zBaseOffset + 18f + coinPose.zDp).dp.toPx() }
-                        .graphicsLayer {
-                            translationX = spreadXDp.dp.toPx()
-                            translationY = coinPose.offsetYDp.dp.toPx()
-                            rotationY = coinPose.rotationYDeg
-                            scaleX = coinPose.scale
-                            scaleY = coinPose.scale
-                            alpha = coinPose.alpha
-                            cameraDistance = 12f * density
-                        },
+                    Modifier.requiredSize(canvasW, canvasH)
+                        .zOffset { (zBaseOffset + 18f + coinPose.zDp).dp.toPx() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Canvas(Modifier.requiredSize(coinDp)) {
-                        val r = size.minDimension * 0.46f
-                        val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                        drawCircle(
-                            brush =
-                                Brush.linearGradient(
-                                    colors = listOf(Color(0xFFFFF8CC), Color(0xFFFFCA3A), Color(0xFFD68600)),
-                                    start = Offset(0f, 0f),
-                                    end = Offset(size.width, size.height),
-                                ),
-                            radius = r,
-                            center = center,
-                        )
-                        drawCircle(
-                            color = Color(0xFFFFFCE6).copy(alpha = 0.92f),
-                            radius = r,
-                            center = center,
-                            style = Stroke(width = 2.2.dp.toPx()),
-                        )
-                        drawCircle(
-                            color = Color(0xFF9C5800).copy(alpha = 0.55f),
-                            radius = r * 0.64f,
-                            center = center,
-                            style = Stroke(width = 1.5.dp.toPx()),
-                        )
-                        drawLine(
-                            color = Color(0xFFFFFAD6),
-                            start = Offset(center.x, center.y - r * 0.36f),
-                            end = Offset(center.x, center.y + r * 0.36f),
-                            strokeWidth = 2.4.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
+                    Box(
+                        Modifier.offset(x = spreadXDp.dp, y = coinPose.offsetYDp.dp)
+                            .requiredSize(coinDp * 2)
+                            .graphicsLayer {
+                                rotationY = coinPose.rotationYDeg
+                                scaleX = coinPose.scale
+                                scaleY = coinPose.scale
+                                alpha = coinPose.alpha
+                                cameraDistance = 12f * density
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(Modifier.requiredSize(coinDp)) {
+                            val r = size.minDimension * 0.46f
+                            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                            drawCircle(
+                                brush =
+                                    Brush.linearGradient(
+                                        colors = listOf(Color(0xFFFFF8CC), Color(0xFFFFCA3A), Color(0xFFD68600)),
+                                        start = Offset(0f, 0f),
+                                        end = Offset(size.width, size.height),
+                                    ),
+                                radius = r,
+                                center = center,
+                            )
+                            drawCircle(
+                                color = Color(0xFFFFFCE6).copy(alpha = 0.92f),
+                                radius = r,
+                                center = center,
+                                style = Stroke(width = 2.2.dp.toPx()),
+                            )
+                            drawCircle(
+                                color = Color(0xFF9C5800).copy(alpha = 0.55f),
+                                radius = r * 0.64f,
+                                center = center,
+                                style = Stroke(width = 1.5.dp.toPx()),
+                            )
+                            drawLine(
+                                color = Color(0xFFFFFAD6),
+                                start = Offset(center.x, center.y - r * 0.36f),
+                                end = Offset(center.x, center.y + r * 0.36f),
+                                strokeWidth = 2.4.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
                     }
                 }
             }

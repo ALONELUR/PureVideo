@@ -8498,8 +8498,12 @@ class CoreTest {
 
     @Test
     fun biliTripleRelationPgcAndReplyLikeFormBuilders() {
-        val tripleForm = buildBiliTripleForm("BV1ab411c7mD", "jct1")
-        assertEquals(mapOf("bvid" to "BV1ab411c7mD", "csrf" to "jct1"), tripleForm)
+        val tripleForm = buildBiliTripleForm("BV1ab411c7mD", "jct1", aid = "998877")
+        assertEquals("BV1ab411c7mD", tripleForm["bvid"])
+        assertEquals("998877", tripleForm["aid"])
+        assertEquals("jct1", tripleForm["csrf"])
+        assertEquals("web_normal", tripleForm["source"])
+        assertEquals("333.788.0.0", tripleForm["spmid"])
 
         val followForm = buildBiliRelationForm("up:23333", follow = true, csrf = "jct2")
         assertEquals("23333", followForm["fid"])
@@ -8875,5 +8879,104 @@ class CoreTest {
             assertTrue("$sfx peak must be audible ($peak)", peak > 2500)
             assertTrue("$sfx peak must avoid digital clipping ($peak)", peak <= 31000)
         }
+
+        // Full-canvas zOffset headroom check: rising coins & hero icons must never clip top edge
+        val fullCoinClearance =
+            dev.njzy.purevideo.ui.computeSpatialBurstTopClearanceDp(
+                canvasHeightDp = 340f,
+                peakLiftYDp = 78f,
+                elementBaseSizeDp = 38f,
+                maxScale = 1.20f,
+            )
+        assertTrue("Full coin top clearance must exceed 50dp ($fullCoinClearance)", fullCoinClearance > 50f)
+        val fullHeroClearance =
+            dev.njzy.purevideo.ui.computeSpatialBurstTopClearanceDp(
+                canvasHeightDp = 340f,
+                peakLiftYDp = 54f,
+                elementBaseSizeDp = 38f,
+                maxScale = 1.60f,
+            )
+        assertTrue("Full hero top clearance must exceed 60dp ($fullHeroClearance)", fullHeroClearance > 60f)
+        val compactCoinClearance =
+            dev.njzy.purevideo.ui.computeSpatialBurstTopClearanceDp(
+                canvasHeightDp = 190f,
+                peakLiftYDp = 44f,
+                elementBaseSizeDp = 28f,
+                maxScale = 1.20f,
+            )
+        assertTrue("Compact coin top clearance must exceed 30dp ($compactCoinClearance)", compactCoinClearance > 30f)
+    }
+
+    @Test
+    fun biliCoinAidFormAndIdempotentServerStateReconciliation() {
+        val formWithAid =
+            buildBiliCoinForm(
+                bvid = "BV1xx411c7mD",
+                multiply = 2,
+                selectLike = true,
+                csrf = "jct_tok",
+                aid = "170001",
+            )
+        assertEquals("170001", formWithAid["aid"])
+        assertEquals("true", formWithAid["cross_domain"])
+        assertEquals("web_normal", formWithAid["source"])
+        assertEquals("2", formWithAid["multiply"])
+        assertEquals("1", formWithAid["select_like"])
+
+        // 34005 (already coined max) reconciles coins=2 instead of resetting to 0
+        val empty = EntryInteractionState(liked = false, coins = 0, favorited = false)
+        val optCoin = applyOptimisticInteraction(empty, InteractionAction.COIN, coinMultiply = 2, coinSelectLike = true)
+        val capSynced =
+            resolveInteractionOutcome(
+                previous = empty,
+                optimistic = optCoin,
+                result = BiliActionResult(ok = false, code = 34005, message = "已达到本视频投币上限"),
+                action = InteractionAction.COIN,
+            )
+        assertEquals(2, capSynced.coins)
+        assertTrue(capSynced.coined)
+
+        // 65006 (already liked) reconciles liked=true; 65004 (not liked) reconciles liked=false
+        val optLike = applyOptimisticInteraction(empty, InteractionAction.LIKE)
+        val alreadyLiked =
+            resolveInteractionOutcome(
+                previous = empty,
+                optimistic = optLike,
+                result = BiliActionResult(ok = false, code = 65006),
+                action = InteractionAction.LIKE,
+            )
+        assertTrue(alreadyLiked.liked)
+
+        val likedState = EntryInteractionState(liked = true)
+        val optUnlike = applyOptimisticInteraction(likedState, InteractionAction.UNLIKE)
+        val alreadyUnliked =
+            resolveInteractionOutcome(
+                previous = likedState,
+                optimistic = optUnlike,
+                result = BiliActionResult(ok = false, code = 65004),
+                action = InteractionAction.UNLIKE,
+            )
+        assertFalse(alreadyUnliked.liked)
+
+        // GenWebTicket HMAC-SHA256 hexsign & BiliCredentials bili_ticket round-trip
+        val hexSign = dev.njzy.purevideo.core.source.bili.computeBiliTicketHexSign(1700000000L)
+        assertEquals(64, hexSign.length)
+        assertTrue(hexSign.all { it in '0'..'9' || it in 'a'..'f' })
+        val fp = dev.njzy.purevideo.core.source.bili.generateBuvidFp("TEST-BUVID3")
+        assertEquals(32, fp.length)
+        val creds =
+            dev.njzy.purevideo.core.source.bili.BiliCredentials(
+                cookie = "SESSDATA=s; bili_jct=j",
+                buvid3 = "TEST-BUVID3",
+                buvidFp = fp,
+                biliTicket = "eyJhbGciOiJIUzI1NiJ9.test",
+                biliTicketExpiresSec = 1799999999L,
+            )
+        val decoded = dev.njzy.purevideo.core.source.bili.BiliCredentials.decodeSecret(creds.encodeSecret())
+        assertEquals(creds.biliTicket, decoded.biliTicket)
+        assertEquals(creds.biliTicketExpiresSec, decoded.biliTicketExpiresSec)
+        assertEquals(creds.buvidFp, decoded.buvidFp)
+        assertTrue(decoded.fingerprintCookie().contains("bili_ticket=${creds.biliTicket}"))
+        assertTrue(decoded.fingerprintCookie().contains("buvid_fp=$fp"))
     }
 }

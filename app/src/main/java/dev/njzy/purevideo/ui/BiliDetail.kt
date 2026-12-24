@@ -76,7 +76,24 @@ fun BiliUgcDetailView(
     val f = l.frame
     val heroTint = rememberHeroAtmosphereColor(l.s, hero.art.ifBlank { hero.banner })
 
-    var interaction by remember(hero.id, meta) { mutableStateOf(meta.toInteractionState()) }
+    val bvidKey = meta.bvid.ifBlank { hero.id }
+    val cachedRel = l.cachedBiliInteraction(l.s.id, bvidKey)
+    var interaction by
+        remember(hero.id, meta) {
+            val base = meta.toInteractionState()
+            mutableStateOf(
+                if (cachedRel != null) {
+                    base.copy(
+                        liked = cachedRel.liked,
+                        coins = cachedRel.coins,
+                        favorited = cachedRel.favorited,
+                        following = cachedRel.following || base.following,
+                    )
+                } else base
+            )
+        }
+    var interactionMutationGen by remember(hero.id) { mutableIntStateOf(0) }
+    var interactionActionSeq by remember(hero.id) { mutableIntStateOf(0) }
     var interactionBusy by remember(hero.id) { mutableStateOf(false) }
     var coinPickerOpen by remember(hero.id) { mutableStateOf(false) }
     var favSheetOpen by remember(hero.id) { mutableStateOf(false) }
@@ -84,18 +101,39 @@ fun BiliUgcDetailView(
     var feedbackToast by remember(hero.id) { mutableStateOf("") }
     var commentsOverlayOpen by remember(hero.id) { mutableStateOf(false) }
 
-    LaunchedEffect(hero.id, l.s.isLoggedInBili) {
+    // Immediately pull any interaction changes made inside Player right wing upon returning
+    LaunchedEffect(cachedRel) {
+        if (cachedRel != null && !interactionBusy) {
+            interaction =
+                interaction.copy(
+                    liked = cachedRel.liked,
+                    coins = cachedRel.coins,
+                    favorited = cachedRel.favorited,
+                    following = cachedRel.following || interaction.following,
+                )
+        }
+    }
+
+    LaunchedEffect(hero.id, l.s.isLoggedInBili, l.target == null) {
+        if (l.target != null) return@LaunchedEffect
         val bvid = meta.bvid.ifBlank { hero.id }
+        val aid = meta.aid.ifBlank { hero.aid }
         if (l.s.isLoggedInBili && bvid.startsWith("BV")) {
-            val fresh = withContext(Dispatchers.IO) { runCatching { l.shelf.bili.fetchArchiveRelation(bvid) }.getOrNull() }
-            if (fresh != null) {
-                interaction =
+            val startGen = interactionMutationGen
+            val fresh =
+                withContext(Dispatchers.IO) {
+                    runCatching { l.shelf.bili.fetchArchiveRelationOrNull(bvid, aid) }.getOrNull()
+                }
+            if (fresh != null && interactionMutationGen == startGen) {
+                val merged =
                     interaction.copy(
                         liked = fresh.liked,
                         coins = fresh.coins,
                         favorited = fresh.favorited,
                         following = fresh.following,
                     )
+                interaction = merged
+                l.updateCachedBiliInteraction(l.s.id, bvid, merged)
             }
         }
     }
@@ -111,15 +149,22 @@ fun BiliUgcDetailView(
     fun triggerLikeToggle() {
         if (!requireLoggedInOrToast() || interactionBusy) return
         val bvid = meta.bvid.ifBlank { hero.id }
+        val aid = meta.aid.ifBlank { hero.aid }
         val prev = interaction
         val nextLike = !prev.liked
         val action = if (nextLike) InteractionAction.LIKE else InteractionAction.UNLIKE
         val optimistic = applyOptimisticInteraction(prev, action)
+        interactionMutationGen++
+        interactionActionSeq++
         interaction = optimistic
         interactionBusy = true
         l.scope.launch {
-            val res = withContext(Dispatchers.IO) { l.shelf.bili.likeArchive(bvid, nextLike) }
-            interaction = resolveInteractionOutcome(prev, optimistic, res, action)
+            val res = withContext(Dispatchers.IO) { l.shelf.bili.likeArchive(bvid, nextLike, aid) }
+            val resolved = resolveInteractionOutcome(prev, optimistic, res, action)
+            interaction = resolved
+            if (res.ok || res.code == 65006 || res.code == 65004) {
+                l.updateCachedBiliInteraction(l.s.id, bvid, resolved)
+            }
             feedbackToast = res.message.ifBlank { if (res.ok) (if (nextLike) "已点赞" else "已取消点赞") else "点赞操作失败" }
             interactionBusy = false
         }
@@ -129,6 +174,7 @@ fun BiliUgcDetailView(
         coinPickerOpen = false
         if (!requireLoggedInOrToast() || interactionBusy) return
         val bvid = meta.bvid.ifBlank { hero.id }
+        val aid = meta.aid.ifBlank { hero.aid }
         val prev = interaction
         val optimistic =
             applyOptimisticInteraction(
@@ -137,11 +183,17 @@ fun BiliUgcDetailView(
                 coinMultiply = multiply,
                 coinSelectLike = selectLike,
             )
+        interactionMutationGen++
+        interactionActionSeq++
         interaction = optimistic
         interactionBusy = true
         l.scope.launch {
-            val res = withContext(Dispatchers.IO) { l.shelf.bili.coinArchive(bvid, multiply, selectLike) }
-            interaction = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.COIN)
+            val res = withContext(Dispatchers.IO) { l.shelf.bili.coinArchive(bvid, multiply, selectLike, aid) }
+            val resolved = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.COIN)
+            interaction = resolved
+            if (res.ok || res.code == 34005) {
+                l.updateCachedBiliInteraction(l.s.id, bvid, resolved)
+            }
             feedbackToast = res.message.ifBlank { if (res.ok) "投币成功" else "投币失败" }
             interactionBusy = false
         }
@@ -159,11 +211,17 @@ fun BiliUgcDetailView(
                 action = InteractionAction.FAVORITE,
                 favoriteTarget = nowFavorited,
             )
+        interactionMutationGen++
+        interactionActionSeq++
         interaction = optimistic
         interactionBusy = true
         l.scope.launch {
             val res = withContext(Dispatchers.IO) { l.shelf.bili.dealFavorite(aid, bvid, addIds, delIds) }
-            interaction = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.FAVORITE)
+            val resolved = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.FAVORITE)
+            interaction = resolved
+            if (res.ok) {
+                l.updateCachedBiliInteraction(l.s.id, bvid, resolved)
+            }
             feedbackToast = res.message.ifBlank { if (res.ok) "收藏夹已更新" else "收藏更新失败" }
             interactionBusy = false
         }
@@ -174,11 +232,17 @@ fun BiliUgcDetailView(
         val bvid = meta.bvid.ifBlank { hero.id }
         val prev = interaction
         val optimistic = applyOptimisticInteraction(prev, InteractionAction.TRIPLE)
+        interactionMutationGen++
+        interactionActionSeq++
         interaction = optimistic
         interactionBusy = true
         l.scope.launch {
             val res = withContext(Dispatchers.IO) { l.shelf.bili.tripleArchive(bvid) }
-            interaction = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.TRIPLE)
+            val resolved = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.TRIPLE)
+            interaction = resolved
+            if (res.ok) {
+                l.updateCachedBiliInteraction(l.s.id, bvid, resolved)
+            }
             feedbackToast = res.message.ifBlank { if (res.ok) "一键三连成功" else "一键三连失败" }
             interactionBusy = false
         }
@@ -444,6 +508,7 @@ fun BiliUgcDetailView(
                             state = interaction,
                             inToView = inToView,
                             busy = interactionBusy,
+                            actionSeq = interactionActionSeq,
                             onLikeClick = { triggerLikeToggle() },
                             onCoinClick = {
                                 if (!requireLoggedInOrToast()) return@BiliDetailInteractionPills

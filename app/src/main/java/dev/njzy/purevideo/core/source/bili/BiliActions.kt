@@ -120,25 +120,54 @@ fun validateBiliActionCsrf(isLoggedIn: Boolean, csrf: String): BiliActionResult?
 }
 
 /** Pure JVM form builders for every Phase 3 write endpoint. */
-fun buildBiliLikeForm(bvid: String, like: Boolean, csrf: String): Map<String, String> =
-    linkedMapOf(
-        "bvid" to bvid.trim(),
-        "like" to if (like) "1" else "2",
-        "csrf" to csrf.trim(),
-    )
+fun buildBiliLikeForm(
+    bvid: String,
+    like: Boolean,
+    csrf: String,
+    aid: String = "",
+): Map<String, String> =
+    linkedMapOf<String, String>().apply {
+        val cleanAid = aid.trim()
+        if (cleanAid.isNotBlank() && cleanAid.all { it.isDigit() }) {
+            put("aid", cleanAid)
+        }
+        val cleanBvid = bvid.trim()
+        if (cleanBvid.isNotBlank()) {
+            put("bvid", cleanBvid)
+        }
+        put("like", if (like) "1" else "2")
+        put("eab_x", "2")
+        put("ramval", "0")
+        put("source", "web_normal")
+        put("ga", "1")
+        put("csrf", csrf.trim())
+    }
 
 fun buildBiliCoinForm(
     bvid: String,
     multiply: Int,
     selectLike: Boolean,
     csrf: String,
+    aid: String = "",
 ): Map<String, String> =
-    linkedMapOf(
-        "bvid" to bvid.trim(),
-        "multiply" to multiply.coerceIn(1, 2).toString(),
-        "select_like" to if (selectLike) "1" else "0",
-        "csrf" to csrf.trim(),
-    )
+    linkedMapOf<String, String>().apply {
+        val cleanAid = aid.trim()
+        if (cleanAid.isNotBlank() && cleanAid.all { it.isDigit() }) {
+            put("aid", cleanAid)
+        }
+        val cleanBvid = bvid.trim()
+        if (cleanBvid.isNotBlank()) {
+            put("bvid", cleanBvid)
+        }
+        put("multiply", multiply.coerceIn(1, 2).toString())
+        put("select_like", if (selectLike) "1" else "0")
+        put("cross_domain", "true")
+        put("eab_x", "2")
+        put("ramval", "0")
+        put("source", "web_normal")
+        put("ga", "1")
+        put("csrf", csrf.trim())
+    }
 
 fun buildBiliFavoriteDealForm(
     aid: String,
@@ -154,11 +183,28 @@ fun buildBiliFavoriteDealForm(
         "csrf" to csrf.trim(),
     )
 
-fun buildBiliTripleForm(bvid: String, csrf: String): Map<String, String> =
-    linkedMapOf(
-        "bvid" to bvid.trim(),
-        "csrf" to csrf.trim(),
-    )
+fun buildBiliTripleForm(
+    bvid: String,
+    csrf: String,
+    aid: String = "",
+): Map<String, String> =
+    linkedMapOf<String, String>().apply {
+        val cleanAid = aid.trim()
+        if (cleanAid.isNotBlank() && cleanAid.all { it.isDigit() }) {
+            put("aid", cleanAid)
+        }
+        val cleanBvid = bvid.trim()
+        if (cleanBvid.isNotBlank()) {
+            put("bvid", cleanBvid)
+        }
+        put("eab_x", "2")
+        put("ramval", "0")
+        put("source", "web_normal")
+        put("ga", "1")
+        put("spmid", "333.788.0.0")
+        put("statistics", "{\"appId\":100,\"platform\":5}")
+        put("csrf", csrf.trim())
+    }
 
 fun buildBiliRelationForm(mid: String, follow: Boolean, csrf: String): Map<String, String> =
     linkedMapOf(
@@ -258,7 +304,9 @@ fun applyOptimisticInteraction(
 
 /**
  * Reconciles an optimistic state transition against the server [result]:
- * - On failure (`!result.ok`), rolls back deterministically to [previous].
+ * - On idempotent server state codes (`34005` coin cap reached, `65006` already liked, `65004` not liked),
+ *   synchronizes local state to match server truth instead of falsely resetting to empty.
+ * - On other failures (`!result.ok`), rolls back deterministically to [previous].
  * - On `TRIPLE` success, reconciles exact flags returned by `/x/web-interface/archive/like/triple`.
  */
 fun resolveInteractionOutcome(
@@ -267,7 +315,17 @@ fun resolveInteractionOutcome(
     result: BiliActionResult,
     action: InteractionAction,
 ): EntryInteractionState {
-    if (!result.ok) return previous
+    if (!result.ok) {
+        return when {
+            action == InteractionAction.COIN && result.code == 34005 ->
+                previous.copy(coins = maxOf(previous.coins, 2))
+            action == InteractionAction.LIKE && result.code == 65006 ->
+                previous.copy(liked = true)
+            action == InteractionAction.UNLIKE && result.code == 65004 ->
+                previous.copy(liked = false)
+            else -> previous
+        }
+    }
     if (action != InteractionAction.TRIPLE) return optimistic
 
     val finalLiked = previous.liked || result.tripleLike
@@ -311,6 +369,7 @@ fun translateBiliActionError(
         -101 -> "账号登录已失效，请重新扫码登录"
         -111 -> "安全校验失效，请刷新登录态后重试"
         -104 -> "硬币余额不足"
+        -403 -> "触发 B 站安全校验（-403），请稍后再试"
         34005 -> "已达到本视频投币上限（最多 2 枚）"
         34002, 34003 -> "暂不支持给该稿件投币"
         65006 -> "已经点过赞了"
@@ -377,18 +436,60 @@ class BiliActions(private val client: BiliClient) {
         )
     }
 
-    fun fetchArchiveRelation(bvid: String): EntryInteractionState {
+    fun fetchArchiveRelation(bvid: String, aid: String = ""): EntryInteractionState =
+        fetchArchiveRelationOrNull(bvid, aid) ?: EntryInteractionState()
+
+    fun fetchArchiveRelationOrNull(bvid: String, aid: String = ""): EntryInteractionState? {
         val cleanBvid = bvid.trim()
-        if (!client.isLoggedIn || !cleanBvid.startsWith("BV")) return EntryInteractionState()
-        val data =
+        if (!client.isLoggedIn || !cleanBvid.startsWith("BV")) return null
+        val ref = "${BILI_HOME}video/$cleanBvid"
+        val primary =
             runCatching {
-                client.apiData(
-                    "web-interface/archive/relation",
-                    mapOf("bvid" to cleanBvid),
-                    "${BILI_HOME}video/$cleanBvid",
-                )
+                val raw =
+                    client.apiRaw(
+                        "web-interface/archive/relation",
+                        mapOf("bvid" to cleanBvid),
+                        referer = ref,
+                        includeOrigin = true,
+                    )
+                raw.optJSONObject("data")
             }.getOrNull()
-        return parseBiliArchiveRelation(data)
+        if (primary != null && (primary.has("like") || primary.has("coin") || primary.has("favorite"))) {
+            return parseBiliArchiveRelation(primary)
+        }
+        // Fallback to Bilibili's 3 individual read endpoints if archive/relation is unavailable
+        val hasLikeRaw =
+            runCatching {
+                client.apiRaw("web-interface/archive/has/like", mapOf("bvid" to cleanBvid), referer = ref, includeOrigin = true)
+            }.getOrNull()
+        val coinsRaw =
+            runCatching {
+                client.apiRaw("web-interface/archive/coins", mapOf("bvid" to cleanBvid), referer = ref, includeOrigin = true)
+            }.getOrNull()
+        val cleanAid = aid.trim().takeIf { it.isNotBlank() && it.all { ch -> ch.isDigit() } }.orEmpty()
+        val favRaw =
+            if (cleanAid.isNotBlank()) {
+                runCatching {
+                    client.apiRaw("v2/fav/video/favoured", mapOf("aid" to cleanAid), referer = ref, includeOrigin = true)
+                }.getOrNull()
+            } else null
+        if (hasLikeRaw == null && coinsRaw == null && favRaw == null) return null
+        val liked = hasLikeRaw?.optInt("data", 0) == 1
+        val coins = coinsRaw?.optJSONObject("data")?.optInt("multiply", 0)?.coerceIn(0, 2) ?: 0
+        val favorited = favRaw?.optJSONObject("data")?.optBoolean("favoured", false) == true
+        return EntryInteractionState(liked = liked, coins = coins, favorited = favorited)
+    }
+
+    private fun resolveNumericAid(bvid: String, aid: String): String {
+        val cleanAid = aid.trim()
+        if (cleanAid.isNotBlank() && cleanAid.all { it.isDigit() }) return cleanAid
+        return runCatching {
+            client.apiData("web-interface/view", mapOf("bvid" to bvid), "${BILI_HOME}video/$bvid")
+                .optString("aid")
+                .trim()
+                .takeIf { it.isNotBlank() && it.all { ch -> ch.isDigit() } }
+                .orEmpty()
+        }.getOrDefault("")
     }
 
     fun fetchFavoriteFolders(aid: String): List<FavoriteFolderOption> {
@@ -409,7 +510,7 @@ class BiliActions(private val client: BiliClient) {
         return parseBiliFavFoldersForEntry(data)
     }
 
-    fun likeArchive(bvid: String, like: Boolean): BiliActionResult {
+    fun likeArchive(bvid: String, like: Boolean, aid: String = ""): BiliActionResult {
         val action = if (like) InteractionAction.LIKE else InteractionAction.UNLIKE
         val (csrf, err) = requireCsrf()
         if (err != null || csrf == null) return err!!
@@ -417,13 +518,27 @@ class BiliActions(private val client: BiliClient) {
         if (!cleanBvid.startsWith("BV")) {
             return BiliActionResult(ok = false, message = "无效的视频编号")
         }
+        val ref = "${BILI_HOME}video/$cleanBvid"
         return runCatching {
-            val resp =
+            val resolvedAid = resolveNumericAid(cleanBvid, aid)
+            var resp =
                 client.postForm(
                     BILI_API + "web-interface/archive/like",
-                    buildBiliLikeForm(cleanBvid, like, csrf),
-                    "${BILI_HOME}video/$cleanBvid",
+                    buildBiliLikeForm(cleanBvid, like, csrf, aid = resolvedAid),
+                    ref,
                 )
+            if (resp.optInt("code", -1) == -400) {
+                resp =
+                    client.postForm(
+                        BILI_API + "web-interface/archive/like",
+                        linkedMapOf(
+                            "bvid" to cleanBvid,
+                            "like" to if (like) "1" else "2",
+                            "csrf" to csrf.trim(),
+                        ),
+                        ref,
+                    )
+            }
             parsePostResult(resp, action, if (like) "已点赞" else "已取消点赞")
         }.getOrElse {
             BiliActionResult(ok = false, message = if (like) "点赞失败，请稍后重试" else "取消点赞失败，请稍后重试")
@@ -434,6 +549,7 @@ class BiliActions(private val client: BiliClient) {
         bvid: String,
         multiply: Int = 1,
         selectLike: Boolean = true,
+        aid: String = "",
     ): BiliActionResult {
         val (csrf, err) = requireCsrf()
         if (err != null || csrf == null) return err!!
@@ -442,18 +558,56 @@ class BiliActions(private val client: BiliClient) {
             return BiliActionResult(ok = false, message = "无效的视频编号")
         }
         val clamped = multiply.coerceIn(1, 2)
+        val ref = "${BILI_HOME}video/$cleanBvid/"
         return runCatching {
-            val resp =
-                client.postForm(
-                    BILI_API + "web-interface/coin/add",
-                    buildBiliCoinForm(cleanBvid, clamped, selectLike, csrf),
-                    "${BILI_HOME}video/$cleanBvid",
+            val resolvedAid = resolveNumericAid(cleanBvid, aid)
+            // Official Bilibili Web coin/add reliably expects numeric aid + cross_domain=true;
+            // fall back to bvid-only form if -400 is ever returned.
+            val primaryForm =
+                if (resolvedAid.isNotBlank()) {
+                    linkedMapOf(
+                        "aid" to resolvedAid,
+                        "multiply" to clamped.toString(),
+                        "select_like" to if (selectLike) "1" else "0",
+                        "cross_domain" to "true",
+                        "eab_x" to "2",
+                        "ramval" to "0",
+                        "source" to "web_normal",
+                        "ga" to "1",
+                        "spmid" to "333.788.0.0",
+                        "statistics" to "{\"appId\":100,\"platform\":5}",
+                        "csrf" to csrf.trim(),
+                    )
+                } else {
+                    buildBiliCoinForm(cleanBvid, clamped, selectLike, csrf)
+                }
+            var resp = client.postForm(BILI_API + "web-interface/coin/add", primaryForm, ref)
+            if (resp.optInt("code", -1) == -400) {
+                resp =
+                    client.postForm(
+                        BILI_API + "web-interface/coin/add",
+                        linkedMapOf(
+                            "bvid" to cleanBvid,
+                            "multiply" to clamped.toString(),
+                            "select_like" to if (selectLike) "1" else "0",
+                            "cross_domain" to "true",
+                            "csrf" to csrf.trim(),
+                        ),
+                        ref,
+                    )
+            }
+            val parsed =
+                parsePostResult(
+                    resp,
+                    InteractionAction.COIN,
+                    if (selectLike) "已投 $clamped 枚硬币并点赞" else "已投 $clamped 枚硬币",
                 )
-            parsePostResult(
-                resp,
-                InteractionAction.COIN,
-                if (selectLike) "已投 $clamped 枚硬币并点赞" else "已投 $clamped 枚硬币",
-            )
+            if (parsed.ok) {
+                val likedByCoin = resp.optJSONObject("data")?.optBoolean("like", selectLike) ?: selectLike
+                parsed.copy(tripleLike = likedByCoin, tripleCoin = true, tripleMultiply = clamped)
+            } else {
+                parsed
+            }
         }.getOrElse {
             BiliActionResult(ok = false, message = "投币失败，请稍后重试")
         }
@@ -496,19 +650,21 @@ class BiliActions(private val client: BiliClient) {
         }
     }
 
-    fun tripleArchive(bvid: String): BiliActionResult {
+    fun tripleArchive(bvid: String, aid: String = ""): BiliActionResult {
         val (csrf, err) = requireCsrf()
         if (err != null || csrf == null) return err!!
         val cleanBvid = bvid.trim()
         if (!cleanBvid.startsWith("BV")) {
             return BiliActionResult(ok = false, message = "无效的视频编号")
         }
+        val ref = "${BILI_HOME}video/$cleanBvid/"
         return runCatching {
+            val resolvedAid = resolveNumericAid(cleanBvid, aid)
             val resp =
                 client.postForm(
                     BILI_API + "web-interface/archive/like/triple",
-                    buildBiliTripleForm(cleanBvid, csrf),
-                    "${BILI_HOME}video/$cleanBvid",
+                    buildBiliTripleForm(cleanBvid, csrf, aid = resolvedAid),
+                    ref,
                 )
             val code = resp.optInt("code", -1)
             if (code != 0) {
