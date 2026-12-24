@@ -7,7 +7,7 @@
 
 ## `v1.0.41` 统一客户端标识与 7 条请求链路透传（`默认 / 兼容 / 自定义`）+ 原位编辑来源
 
-> 开发版 `v1.0.41` (`versionCode = 141`) · JVM 单测 `155 / 155 PASS` · 彻底消灭裸 `okhttp/4.12.0` 与硬编码旧版本号，为 Emby / Jellyfin 提供 per-来源三态客户端标识与原位编辑能力。
+> 正式版 `v1.0.41` (`versionCode = 141`) · 字节数 `25,100,715` B（`23.94 MiB`） · JVM 单测 `155 / 155 PASS` · 彻底消灭裸 `okhttp/4.12.0` 与硬编码旧版本号，为 Emby / Jellyfin 提供 per-来源三态客户端标识与原位编辑能力，并升级 PR 可共存测试包 CI。
 
 1. **统一客户端标识解析与 7 条请求链路收口（`core/model/Models.kt` / `core/source/Http.kt` / `probe/AuthReader.java` / `player/Media.kt` / `player/AssSubtitleEngine.kt` / `player/MvcSource.kt` / `ui/Browse.kt` / `core/offline/OfflineDownloadManager.kt`）**
    - **默认诚实上报**：消灭全链路裸 `okhttp/4.12.0` 与硬编码 `Version="1.0.36"`，运行时自动读取应用版本（Debug 版剥离 `-debug` 后缀），默认规范发出 `User-Agent: PureVideo/<ver> (Android; PICO Space Pro)`；WebDAV 同样统一发出规范 `PureVideo/<ver>` UA，B 站独立通道零改动零干扰。
