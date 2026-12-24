@@ -1299,16 +1299,26 @@ class CoreTest {
 
     @Test
     fun multichannelSpatialAudioPlanAndFallback() {
-        // 2.0 stereo + AUTO -> OBJECT -> AMBIENT -> CHANNEL -> PLAIN_PCM
+        // 2.0 stereo + AUTO -> AMBIENT cinema surround (matching PICO OS 6 system cinema without OBJECT distance swings)
         val stereoAuto = planSpatialAudio(channelCount = 2, hasScreenEntity = true, userSpatialPref = 0)
         assertEquals("2.0", stereoAuto.channelLayoutTag)
         assertEquals(
-            listOf(SpatialAudioTier.OBJECT, SpatialAudioTier.AMBIENT, SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM),
+            listOf(SpatialAudioTier.AMBIENT, SpatialAudioTier.OBJECT, SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM),
             stereoAuto.preferredTiers,
         )
         assertEquals(
+            "环绕声场 (AMBIENT · 2.0 · 已激活)",
+            stereoAuto.describeTier(SpatialAudioTier.AMBIENT, fellBack = false, spatializerActive = true),
+        )
+        // Explicit OBJECT ("跟随银幕", pref == 1) still routes OBJECT first when screen entity exists
+        val stereoObject = planSpatialAudio(channelCount = 2, hasScreenEntity = true, userSpatialPref = 1)
+        assertEquals(
+            listOf(SpatialAudioTier.OBJECT, SpatialAudioTier.AMBIENT, SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM),
+            stereoObject.preferredTiers,
+        )
+        assertEquals(
             "跟随银幕 (OBJECT · 2.0 · 已激活)",
-            stereoAuto.describeTier(SpatialAudioTier.OBJECT, fellBack = false, spatializerActive = true),
+            stereoObject.describeTier(SpatialAudioTier.OBJECT, fellBack = false, spatializerActive = true),
         )
 
         // 5.1 DTS-HD MA / E-AC-3 JOC + AUTO -> AMBIENT (head-tracked HRTF surround!) -> OBJECT -> CHANNEL -> PLAIN_PCM
@@ -9382,12 +9392,24 @@ class CoreTest {
 
         // Legacy GlobalCinemaPrefs JSON without dmPosition / dmDepth / dmTilt / dmAlpha / dmDim deserializes cleanly with crisp defaults
         val legacy = parseGlobalCinemaPrefsJson("""{"size":30,"depth":20}""")!!
+        assertEquals(30f, legacy.size, 0.001f) // custom size preserved!
+        assertEquals(DEFAULT_SUBTITLE_DIM, legacy.dim, 0.001f) // missing dim upgraded to 0.96!
         assertEquals(20f, legacy.depth, 0.001f)
         assertEquals(0f, legacy.dmDepth, 0.001f)
         assertEquals(0f, legacy.dmTilt, 0.001f)
         assertEquals(0.85f, legacy.dmAlpha, 0.001f)
         assertEquals(1.0f, legacy.dmDim, 0.001f)
         assertEquals(DanmakuPosition.ON_SCREEN, DanmakuPosition.fromPref(legacy.dmPosition))
+
+        // Untouched legacy v1.0.42 defaults (size=28, dim=0.7) seamlessly upgrade to crisp cinema defaults (34sp, 0.96)
+        val untouchedLegacy = parseGlobalCinemaPrefsJson("""{"size":28.0,"dim":0.7,"spatial":0}""")!!
+        assertEquals(DEFAULT_SUBTITLE_SIZE_SP, untouchedLegacy.size, 0.001f)
+        assertEquals(DEFAULT_SUBTITLE_DIM, untouchedLegacy.dim, 0.001f)
+        assertEquals(CURRENT_SUBTITLE_STYLE_VERSION, untouchedLegacy.subtitleStyleVersion)
+        // Explicit custom dim=0.7 saved AFTER migration (subtitleStyleVersion=1) is respected verbatim
+        val postMigrationCustom = parseGlobalCinemaPrefsJson("""{"size":28.0,"dim":0.7,"subtitleStyleVersion":1}""")!!
+        assertEquals(28f, postMigrationCustom.size, 0.001f)
+        assertEquals(0.7f, postMigrationCustom.dim, 0.001f)
 
         // Full Tier-3 round-trip persistence for all danmaku settings (position, depth, tilt, alpha, brightness, scale, speed, area, mode, toggle)
         val customDm =

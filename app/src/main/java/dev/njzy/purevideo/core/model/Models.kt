@@ -763,12 +763,12 @@ data class Prefs(
     // Playback rate (0.5x..2.5x, default 1.0x; never persisted, only carried in-memory across episode switches)
     val playSpeed: Float = 1.0f,
     // --- Tier 3: Global persisted preferences (`GlobalCinemaPrefs`, shared across videos & restarts) ---
-    val size: Float = 28f,
+    val size: Float = DEFAULT_SUBTITLE_SIZE_SP,
     val color: Int = 0,
     val outline: Boolean = true,
     val bg: Boolean = false,
     val height: Float = .1f,
-    val dim: Float = .7f,
+    val dim: Float = DEFAULT_SUBTITLE_DIM,
     val depth: Float = 0f,
     val opacity: Float = 1f,
     val assRichRender: Boolean = true,
@@ -802,6 +802,9 @@ data class Prefs(
 const val DEFAULT_COLOR_MAP_PREF = 2 // ColorMappingMode.PASSTHROUGH.prefValue
 const val DEFAULT_AUTO_CROP_PREF = 1 // 1 = OFF (guarantees default 100% zero-copy P010 HDR passthrough)
 const val DEFAULT_MVC_AUTO_CROP_PREF = 0 // 0 = ON (crops baked-in 2.39:1 Blu-ray bars for 3D MVC)
+const val DEFAULT_SUBTITLE_SIZE_SP = 34f // Crisp cinema subtitle size matching PICO OS 6 system cinema
+const val DEFAULT_SUBTITLE_DIM = 0.96f // Luminous pure-white default (replacing dim 0.70 gray)
+const val CURRENT_SUBTITLE_STYLE_VERSION = 1
 
 /**
  * Tier 2 per-video persisted record stored under `t.key`.
@@ -1021,12 +1024,12 @@ fun resolveDanmakuTiltDeg(dmTiltDeg: Float): Float =
     if (dmTiltDeg.isFinite()) dmTiltDeg.coerceIn(0f, 35f) else 0f
 
 data class GlobalCinemaPrefs(
-    val size: Float = 28f,
+    val size: Float = DEFAULT_SUBTITLE_SIZE_SP,
     val color: Int = 0,
     val outline: Boolean = true,
     val bg: Boolean = false,
     val height: Float = .1f,
-    val dim: Float = .7f,
+    val dim: Float = DEFAULT_SUBTITLE_DIM,
     val depth: Float = 0f,
     val opacity: Float = 1f,
     val dmAlpha: Float = .85f,
@@ -1051,13 +1054,15 @@ data class GlobalCinemaPrefs(
     val autoPlayNext: Boolean = true,
     val assRichRender: Boolean = true,
     val autoPauseOnDoff: Boolean = true,
+    val subtitleStyleVersion: Int = CURRENT_SUBTITLE_STYLE_VERSION,
 )
 
 /**
  * Backward-compatible Gson parser for `GlobalCinemaPrefs`.
  * Guarantees newly introduced default-`true` flags (such as `autoPauseOnDoff`) stay `true`
- * when deserializing legacy JSON saved by older app versions (or explicit `null`), preventing
- * Gson zero-initialization from silently disabling features on upgrade.
+ * when deserializing legacy JSON saved by older app versions (or explicit `null`), and smoothly
+ * upgrades untouched legacy subtitle defaults (`dim = 0.7`, `size = 28`) to crisp cinema defaults
+ * (`dim = 0.96`, `size = 34`) without overriding custom user settings.
  */
 fun parseGlobalCinemaPrefsJson(
     raw: String,
@@ -1070,8 +1075,31 @@ fun parseGlobalCinemaPrefsJson(
     val parsed =
         runCatching { gson.fromJson(jsonObj, GlobalCinemaPrefs::class.java) }.getOrNull()
             ?: return null
+    val rawStyleVer =
+        if (jsonObj.has("subtitleStyleVersion") && !jsonObj.get("subtitleStyleVersion").isJsonNull)
+            parsed.subtitleStyleVersion
+        else 0
+    val hasDim = jsonObj.has("dim") && !jsonObj.get("dim").isJsonNull
+    val hasSize = jsonObj.has("size") && !jsonObj.get("size").isJsonNull
+    val upgradedDim =
+        when {
+            !hasDim -> DEFAULT_SUBTITLE_DIM
+            rawStyleVer < CURRENT_SUBTITLE_STYLE_VERSION && kotlin.math.abs(parsed.dim - 0.7f) < 0.015f ->
+                DEFAULT_SUBTITLE_DIM
+            else -> parsed.dim
+        }
+    val upgradedSize =
+        when {
+            !hasSize -> DEFAULT_SUBTITLE_SIZE_SP
+            rawStyleVer < CURRENT_SUBTITLE_STYLE_VERSION && kotlin.math.abs(parsed.size - 28f) < 0.5f ->
+                DEFAULT_SUBTITLE_SIZE_SP
+            else -> parsed.size
+        }
     val resolved =
         parsed.copy(
+            size = upgradedSize,
+            dim = upgradedDim,
+            subtitleStyleVersion = CURRENT_SUBTITLE_STYLE_VERSION,
             dmAlpha =
                 if (jsonObj.has("dmAlpha") && !jsonObj.get("dmAlpha").isJsonNull)
                     parsed.dmAlpha
@@ -1097,12 +1125,12 @@ private fun clampFinite(v: Float, fallback: Float, min: Float, max: Float): Floa
 
 fun sanitizeGlobalCinemaPrefs(g: GlobalCinemaPrefs): GlobalCinemaPrefs =
     GlobalCinemaPrefs(
-        size = clampFinite(g.size, 28f, 18f, 52f),
+        size = clampFinite(g.size, DEFAULT_SUBTITLE_SIZE_SP, 18f, 52f),
         color = g.color.coerceIn(0, 2),
         outline = g.outline,
         bg = g.bg,
         height = clampFinite(g.height, 0.1f, 0f, 0.7f),
-        dim = clampFinite(g.dim, 0.7f, 0.4f, 1f),
+        dim = clampFinite(g.dim, DEFAULT_SUBTITLE_DIM, 0.4f, 1f),
         depth = clampFinite(g.depth, 0f, 0f, 48f),
         opacity = clampFinite(g.opacity, 1f, 0f, 1f),
         dmAlpha = clampFinite(g.dmAlpha, 0.85f, 0f, 1f),
@@ -1128,6 +1156,7 @@ fun sanitizeGlobalCinemaPrefs(g: GlobalCinemaPrefs): GlobalCinemaPrefs =
         autoPlayNext = g.autoPlayNext,
         assRichRender = g.assRichRender,
         autoPauseOnDoff = g.autoPauseOnDoff,
+        subtitleStyleVersion = CURRENT_SUBTITLE_STYLE_VERSION,
     )
 
 fun extractGlobalCinemaPrefs(

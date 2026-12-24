@@ -26,9 +26,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -3101,22 +3104,39 @@ fun Captions(
                     .background(if (p.bg) Color.Black.copy(.68f) else Color.Transparent)
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
-                val color = listOf(Color.White, Color(0xffffda77), Color(0xffabeaff))[p.color]
-                val style =
+                val color = listOf(Color.White, Color(0xffffda77), Color(0xffabeaff))[p.color.coerceIn(0, 2)]
+                val textColor = Color(color.red * p.dim, color.green * p.dim, color.blue * p.dim)
+                val baseStyle =
                     TextStyle(
-                        color =
-                            Color(color.red * p.dim, color.green * p.dim, color.blue * p.dim),
+                        color = textColor,
                         fontSize = subLayout.fontSizeSp.sp,
-                        lineHeight = (subLayout.fontSizeSp * 1.32f).sp,
-                        fontWeight = FontWeight.Medium,
+                        lineHeight = (subLayout.fontSizeSp * 1.34f).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.25.sp,
                         textAlign = TextAlign.Center,
                     )
-                if (p.outline)
+                val opticalShadow =
+                    Shadow(
+                        color = Color.Black.copy(alpha = 0.88f),
+                        offset = Offset(0f, 2.5f),
+                        blurRadius = 9f,
+                    )
+                if (p.outline) {
+                    val strokePx = (subLayout.fontSizeSp * 0.105f).coerceIn(2.0f, 3.6f)
                     BasicText(
                         words,
-                        style = style.copy(color = Color.Black, drawStyle = Stroke(4f)),
+                        style =
+                            baseStyle.copy(
+                                color = Color.Black.copy(alpha = 0.74f),
+                                drawStyle = Stroke(width = strokePx, join = StrokeJoin.Round),
+                                shadow = opticalShadow,
+                            ),
                     )
-                BasicText(words, style = style)
+                }
+                BasicText(
+                    words,
+                    style = baseStyle.copy(shadow = if (p.outline) null else opticalShadow),
+                )
             }
         }
     }

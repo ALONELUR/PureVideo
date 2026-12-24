@@ -651,11 +651,12 @@ fun channelLayoutLabel(channels: Int): String =
  *
  * PICO Spatial SDK 6.3 SpatialAudioMode semantics:
  * - OBJECT: Full 3D positional audio + distance attenuation + head-tracked HRTF anchored to screen Entity.
- * - AMBIENT: Head-tracked HRTF surround soundfield (ideal for 5.1 / 7.1 cinema tracks without mono downmix).
+ * - AMBIENT: Head-tracked HRTF surround soundfield (cinema default for 2.0 stereo & 5.1/7.1 tracks;
+ *   rich, stable loudness without OBJECT distance/angle drop-off, matching PICO OS 6 system cinema).
  * - CHANNEL: No spatial processing applied (flat speakers, used only when spatial audio is disabled or as fallback).
  *
  * Preferences (preserving backwards compatibility with saved pref 2 == 关闭):
- * - 0 ("自动"): <= 2ch -> OBJECT -> AMBIENT -> CHANNEL -> PLAIN_PCM; >= 3ch -> AMBIENT -> OBJECT -> CHANNEL -> PLAIN_PCM.
+ * - 0 ("自动"): AMBIENT -> OBJECT -> CHANNEL -> PLAIN_PCM (consistent cinema surround across 2.0/5.1/7.1).
  * - 1 ("跟随银幕"): OBJECT -> AMBIENT -> CHANNEL -> PLAIN_PCM.
  * - 3 ("环绕声场"): AMBIENT -> OBJECT -> CHANNEL -> PLAIN_PCM.
  * - 2 ("关闭"): CHANNEL -> PLAIN_PCM.
@@ -670,13 +671,6 @@ fun planSpatialAudio(
         when {
             userSpatialPref == 2 ->
                 listOf(SpatialAudioTier.CHANNEL, SpatialAudioTier.PLAIN_PCM)
-            userSpatialPref == 3 ->
-                listOf(
-                    SpatialAudioTier.AMBIENT,
-                    SpatialAudioTier.OBJECT,
-                    SpatialAudioTier.CHANNEL,
-                    SpatialAudioTier.PLAIN_PCM,
-                )
             userSpatialPref == 1 ->
                 listOf(
                     SpatialAudioTier.OBJECT,
@@ -684,17 +678,12 @@ fun planSpatialAudio(
                     SpatialAudioTier.CHANNEL,
                     SpatialAudioTier.PLAIN_PCM,
                 )
-            !hasScreenEntity || channelCount >= 3 ->
-                listOf(
-                    SpatialAudioTier.AMBIENT,
-                    SpatialAudioTier.OBJECT,
-                    SpatialAudioTier.CHANNEL,
-                    SpatialAudioTier.PLAIN_PCM,
-                )
             else ->
+                // Default AUTO (0) and explicit AMBIENT (3) both prefer AMBIENT cinema surround
+                // so 2.0 stereo and 5.1/7.1 tracks stay full and never fluctuate in loudness.
                 listOf(
-                    SpatialAudioTier.OBJECT,
                     SpatialAudioTier.AMBIENT,
+                    SpatialAudioTier.OBJECT,
                     SpatialAudioTier.CHANNEL,
                     SpatialAudioTier.PLAIN_PCM,
                 )
