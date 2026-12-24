@@ -1,7 +1,20 @@
-# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.40`）
+# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.41`）
 
-> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.40` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
+> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.41` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
 > 最新正式版交付概要请见根目录 [REPORT.md](../REPORT.md)。
+
+---
+
+## `v1.0.41` 统一客户端标识与 7 条请求链路透传（`默认 / 兼容 / 自定义`）+ 原位编辑来源
+
+> 开发版 `v1.0.41` (`versionCode = 141`) · JVM 单测 `155 / 155 PASS` · 彻底消灭裸 `okhttp/4.12.0` 与硬编码旧版本号，为 Emby / Jellyfin 提供 per-来源三态客户端标识与原位编辑能力。
+
+1. **统一客户端标识解析与 7 条请求链路收口（`core/model/Models.kt` / `core/source/Http.kt` / `probe/AuthReader.java` / `player/Media.kt` / `player/AssSubtitleEngine.kt` / `player/MvcSource.kt` / `ui/Browse.kt` / `core/offline/OfflineDownloadManager.kt`）**
+   - **默认诚实上报**：消灭全链路裸 `okhttp/4.12.0` 与硬编码 `Version="1.0.36"`，运行时自动读取应用版本（Debug 版剥离 `-debug` 后缀），默认规范发出 `User-Agent: PureVideo/<ver> (Android; PICO Space Pro)`；WebDAV 同样统一发出规范 `PureVideo/<ver>` UA，B 站独立通道零改动零干扰。
+   - **统一 `mediaHeaders()` / `headersForUrl()` / `buildScopedSourceHttpClient()` 抽象**：同源携带完整鉴权与 `User-Agent`，跨源外链及 302 跳转（含 115/网盘 CDN）**仅剥离敏感凭据（`Cookie`/`Authorization`/`X-Emby-Token`/`X-Emby-Authorization`）并始终保留 `User-Agent`**；同步接入 REST API、ExoPlayer 与 302、Media3/libass 外挂字幕、封面图 `artClient`、详情主题曲、离线缓存与 `AuthReader`（覆盖起播 UDF 探测、3D/2D ISO 与 MKV 字体扫描）。
+2. **per-来源「客户端标识」三态空间 UI 与「编辑当前来源」（`ui/Dialogs.kt` / `ui/Library.kt` / `core/source/Emby.kt`）**
+   - Emby / Jellyfin 添加与编辑表单新增默认收起的 `客户端标识` 折叠项，提供 **`默认` / `兼容`（`Infuse` / `SenPlayer` / `VidHub` / `Yamby` / `Hills` 五枚单行预设芯片）/ `自定义`** 三段切换，支持 `兼容 → 自定义` 自动预填、`Client ↔ User-Agent` 缺失项自动对齐推导、ASCII/防 CRLF 与双引号清洗及实时预览。
+   - 「设置」弹窗新增 **`编辑当前来源`** 入口，支持在不重新输入密码/API Key 的前提下原位修改地址、显示名与客户端标识，**严格复用原 `SourceInstance.id`（`DeviceId` 保持恒定）**，避免后台产生重复设备。
 
 ---
 

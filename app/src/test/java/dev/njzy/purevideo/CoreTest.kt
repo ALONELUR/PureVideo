@@ -9013,4 +9013,288 @@ class CoreTest {
         assertEquals("ak_demo_token", appDecoded.accessKey)
         assertTrue(appDecoded.isLoggedIn)
     }
+
+    @Test
+    fun mediaServerIdentityResolutionAndSanitization() {
+        // 1. Default mode strips -debug suffix & reports honest PureVideo UA
+        val def =
+            resolveMediaServerIdentity(
+                identityMode = null,
+                appVersion = "1.0.41-debug",
+            )
+        assertEquals(ClientIdentityMode.DEFAULT, def.mode)
+        assertEquals("PureVideo", def.clientName)
+        assertEquals("PICO Space Pro", def.deviceName)
+        assertEquals("1.0.41", def.clientVersion)
+        assertEquals("PureVideo/1.0.41 (Android; PICO Space Pro)", def.userAgent)
+
+        // 2. All 5 compat presets resolve consistently (never Infuse-Download)
+        assertEquals(5, MEDIA_SERVER_COMPAT_PRESETS.size)
+        for (preset in MEDIA_SERVER_COMPAT_PRESETS) {
+            val resolved =
+                resolveMediaServerIdentity(
+                    identityMode = ClientIdentityMode.COMPAT.id,
+                    compatPresetId = preset.id,
+                    appVersion = "1.0.41",
+                )
+            assertEquals(ClientIdentityMode.COMPAT, resolved.mode)
+            assertEquals(preset.clientName, resolved.clientName)
+            assertEquals(preset.deviceName, resolved.deviceName)
+            assertEquals(preset.clientVersion, resolved.clientVersion)
+            assertEquals(preset.userAgent, resolved.userAgent)
+            assertFalse(resolved.userAgent.contains("Download", ignoreCase = true))
+        }
+        // Unknown compat preset falls back cleanly to default
+        val unknownCompat =
+            resolveMediaServerIdentity(
+                identityMode = ClientIdentityMode.COMPAT.id,
+                compatPresetId = "nonexistent",
+                appVersion = "1.0.41",
+            )
+        assertEquals(ClientIdentityMode.DEFAULT, unknownCompat.mode)
+        assertEquals("PureVideo", unknownCompat.clientName)
+
+        // 3. Custom mode: UA-only auto-derives Client & Version
+        val uaOnly =
+            resolveMediaServerIdentity(
+                identityMode = ClientIdentityMode.CUSTOM.id,
+                customUserAgent = "CustomCinema/3.2 (Linux; XR)",
+                appVersion = "1.0.41",
+            )
+        assertEquals(ClientIdentityMode.CUSTOM, uaOnly.mode)
+        assertEquals("CustomCinema", uaOnly.clientName)
+        assertEquals("3.2", uaOnly.clientVersion)
+        assertEquals("CustomCinema/3.2 (Linux; XR)", uaOnly.userAgent)
+
+        // 4. Custom mode: Client-only auto-synthesizes consistent UA
+        val clientOnly =
+            resolveMediaServerIdentity(
+                identityMode = ClientIdentityMode.CUSTOM.id,
+                customClientName = "MyPlayer",
+                appVersion = "1.0.41",
+            )
+        assertEquals("MyPlayer", clientOnly.clientName)
+        assertEquals("1.0.41", clientOnly.clientVersion)
+        assertEquals("MyPlayer/1.0.41", clientOnly.userAgent)
+
+        // 5. Sanitization strips CR/LF, quotes, backslashes & non-ASCII
+        val dirty =
+            resolveMediaServerIdentity(
+                identityMode = ClientIdentityMode.CUSTOM.id,
+                customClientName = "Bad\"Name\\\r\nInject",
+                customDeviceName = "Dev\"One\nX",
+                customClientVersion = "2.0\"beta",
+                customUserAgent = "BadAgent/2.0\r\nX-Evil: 1",
+                appVersion = "1.0.41",
+            )
+        assertEquals("BadNameInject", dirty.clientName)
+        assertEquals("DevOneX", dirty.deviceName)
+        assertEquals("2.0beta", dirty.clientVersion)
+        assertEquals("BadAgent/2.0X-Evil: 1", dirty.userAgent)
+        assertFalse(dirty.userAgent.contains('\r') || dirty.userAgent.contains('\n'))
+
+        // 6. Blank custom fields fall back cleanly to default
+        val emptyCustom =
+            resolveMediaServerIdentity(
+                identityMode = ClientIdentityMode.CUSTOM.id,
+                appVersion = "1.0.41",
+            )
+        assertEquals(ClientIdentityMode.DEFAULT, emptyCustom.mode)
+    }
+
+    @Test
+    fun unifiedMediaHeadersRespectOriginAndIsolateBilibili() {
+        val embyCompat =
+            SourceInstance(
+                kind = Kind.EMBY,
+                name = "Emby",
+                root = "https://emby.example.com:8920",
+                user = "alice",
+                secret = "secret_emby_tok",
+                accountScope = "uid1",
+                id = "dev-uuid-1",
+                identityMode = ClientIdentityMode.COMPAT.id,
+                compatPresetId = "infuse",
+            )
+        val sameOriginEmby = embyCompat.headersForUrl(safe("https://emby.example.com:8920/emby/Videos/1/stream"), "1.0.41")
+        assertEquals("Infuse-Direct/8.1", sameOriginEmby["User-Agent"])
+        assertEquals("secret_emby_tok", sameOriginEmby["X-Emby-Token"])
+        assertEquals(
+            "MediaBrowser Client=\"Infuse-Direct\", Device=\"Apple TV\", DeviceId=\"dev-uuid-1\", Version=\"8.1\", Token=\"secret_emby_tok\"",
+            sameOriginEmby["X-Emby-Authorization"],
+        )
+        // Cross-origin CDN URL keeps User-Agent, strips ALL auth credentials
+        val crossOriginEmby = embyCompat.headersForUrl(safe("https://cdn.example.net/video.mkv"), "1.0.41")
+        assertEquals(mapOf("User-Agent" to "Infuse-Direct/8.1"), crossOriginEmby)
+
+        // Jellyfin same-origin & cross-origin
+        val jfDefault =
+            SourceInstance(
+                kind = Kind.JELLYFIN,
+                name = "JF",
+                root = "https://jf.example.com",
+                user = "bob",
+                secret = "jf_tok",
+                accountScope = "uid2",
+                id = "dev-uuid-2",
+            )
+        val sameJf = jfDefault.headersForUrl(safe("https://jf.example.com/Items"), "1.0.41")
+        assertEquals("PureVideo/1.0.41 (Android; PICO Space Pro)", sameJf["User-Agent"])
+        assertTrue(sameJf["Authorization"]!!.contains("Client=\"PureVideo\""))
+        assertTrue(sameJf["Authorization"]!!.contains("Version=\"1.0.41\""))
+        assertTrue(sameJf["Authorization"]!!.contains("Token=\"jf_tok\""))
+        val crossJf = jfDefault.headersForUrl(safe("https://other.cdn.example/a.mkv"), "1.0.41")
+        assertEquals(mapOf("User-Agent" to "PureVideo/1.0.41 (Android; PICO Space Pro)"), crossJf)
+
+        // WebDAV: same-origin carries UA + Basic Auth; cross-origin carries UA only
+        val dav =
+            SourceInstance(
+                kind = Kind.DAV,
+                name = "OpenList",
+                root = "https://dav.example.com/dav/",
+                user = "u",
+                secret = "p",
+            )
+        val sameDav = dav.headersForUrl(safe("https://dav.example.com/dav/movie.mkv"), "1.0.41")
+        assertEquals("PureVideo/1.0.41 (Android; PICO Space Pro)", sameDav["User-Agent"])
+        assertTrue(sameDav["Authorization"]!!.startsWith("Basic "))
+        val crossDav = dav.headersForUrl(safe("https://alist-cdn.example.net/movie.mkv"), "1.0.41")
+        assertEquals(mapOf("User-Agent" to "PureVideo/1.0.41 (Android; PICO Space Pro)"), crossDav)
+
+        // Bilibili: strictly isolated (emptyMap so BiliClient's own Chrome UA / Referer / Cookie remain untouched)
+        val bili = SourceInstance(Kind.BILI, "B 站", secret = "SESSDATA=x")
+        assertEquals(emptyMap<String, String>(), bili.mediaHeaders(true, "1.0.41"))
+        assertEquals(emptyMap<String, String>(), bili.mediaHeaders(false, "1.0.41"))
+
+        // Legacy v1.0.40 Gson JSON without identity fields deserializes cleanly as DEFAULT
+        val legacyJson =
+            """{"kind":"EMBY","name":"OldEmby","root":"https://old.example.com","user":"u","secret":"tok","accountScope":"acc","id":"legacy-id"}"""
+        val legacy = com.google.gson.Gson().fromJson(legacyJson, SourceInstance::class.java)
+        assertEquals(ClientIdentityMode.DEFAULT, legacy.resolvedIdentityMode)
+        assertEquals("默认", legacy.identitySummaryLabel())
+        assertEquals("PureVideo/1.0.41 (Android; PICO Space Pro)", legacy.auth("1.0.41")["User-Agent"])
+    }
+
+    @Test
+    fun authReaderPreservesUserAgentAndStripsCredentialsAcross302() {
+        val payload = ByteArray(128 * 1024) { (it % 251).toByte() }
+        val originHeaders = java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>()
+        val cdnHeaders = java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>()
+
+        fun readHttpHeaders(input: java.io.InputStream): Map<String, String> {
+            val reader = java.io.BufferedReader(java.io.InputStreamReader(input, Charsets.ISO_8859_1))
+            val reqLine = reader.readLine() ?: return emptyMap()
+            if (reqLine.isBlank()) return emptyMap()
+            val map = linkedMapOf<String, String>()
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                val idx = line.indexOf(':')
+                if (idx > 0) {
+                    map[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                }
+            }
+            return map
+        }
+
+        val cdnServer = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val originServer = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val cdnPort = cdnServer.localPort
+        val originPort = originServer.localPort
+
+        val cdnThread =
+            Thread {
+                while (!cdnServer.isClosed) {
+                    val sock = runCatching { cdnServer.accept() }.getOrNull() ?: break
+                    try {
+                        val hdrs = readHttpHeaders(sock.getInputStream())
+                        if (hdrs.isEmpty()) continue
+                        cdnHeaders.add(hdrs)
+                        val range = hdrs["range"] ?: "bytes=0-1023"
+                        val parts = range.removePrefix("bytes=").split("-")
+                        val start = parts[0].toInt()
+                        val end = minOf(parts[1].toInt(), payload.size - 1)
+                        val len = end - start + 1
+                        val respHead =
+                            "HTTP/1.1 206 Partial Content\r\n" +
+                                "Content-Type: application/octet-stream\r\n" +
+                                "Content-Range: bytes $start-$end/${payload.size}\r\n" +
+                                "Content-Length: $len\r\n" +
+                                "Connection: close\r\n\r\n"
+                        sock.getOutputStream().write(respHead.toByteArray(Charsets.ISO_8859_1))
+                        sock.getOutputStream().write(payload, start, len)
+                        sock.getOutputStream().flush()
+                    } finally {
+                        runCatching { sock.close() }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+
+        val originThread =
+            Thread {
+                while (!originServer.isClosed) {
+                    val sock = runCatching { originServer.accept() }.getOrNull() ?: break
+                    try {
+                        val hdrs = readHttpHeaders(sock.getInputStream())
+                        if (hdrs.isEmpty()) continue
+                        originHeaders.add(hdrs)
+                        val respHead =
+                            "HTTP/1.1 302 Found\r\n" +
+                                "Location: http://127.0.0.1:$cdnPort/direct.mkv\r\n" +
+                                "Content-Length: 0\r\n" +
+                                "Connection: close\r\n\r\n"
+                        sock.getOutputStream().write(respHead.toByteArray(Charsets.ISO_8859_1))
+                        sock.getOutputStream().flush()
+                    } finally {
+                        runCatching { sock.close() }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+
+        try {
+            val emby =
+                SourceInstance(
+                    kind = Kind.EMBY,
+                    name = "TestEmby",
+                    root = "http://127.0.0.1:$originPort",
+                    user = "u",
+                    secret = "top_secret_tok",
+                    id = "dev-302",
+                    identityMode = ClientIdentityMode.COMPAT.id,
+                    compatPresetId = "senplayer",
+                )
+            val reader =
+                probe.AuthReader(
+                    "http://127.0.0.1:$originPort/emby/Videos/1/stream",
+                    emby.auth("1.0.41"),
+                )
+            val buf1 = ByteArray(1024)
+            val n1 = reader.readAt(0L, buf1, buf1.size)
+            assertEquals(1024, n1)
+            // Force a second non-cached-block read that hits the cached cross-origin redirect URL directly
+            val buf2 = ByteArray(1024)
+            val n2 = reader.readAt(64L * 1024L, buf2, buf2.size)
+            assertEquals(1024, n2)
+            reader.cancelPending()
+
+            assertTrue("origin should receive initial request", originHeaders.isNotEmpty())
+            assertEquals("SenPlayer/5.5", originHeaders[0]["user-agent"])
+            assertEquals("top_secret_tok", originHeaders[0]["x-emby-token"])
+            assertTrue(originHeaders[0]["x-emby-authorization"]!!.contains("Client=\"SenPlayer\""))
+
+            assertTrue("cdn should receive redirected request(s)", cdnHeaders.isNotEmpty())
+            cdnHeaders.forEach { hdrs ->
+                assertEquals("SenPlayer/5.5", hdrs["user-agent"])
+                assertNull(hdrs["x-emby-token"])
+                assertNull(hdrs["x-emby-authorization"])
+                assertNull(hdrs["authorization"])
+                assertNull(hdrs["cookie"])
+            }
+        } finally {
+            runCatching { originServer.close() }
+            runCatching { cdnServer.close() }
+            originThread.join(1000)
+            cdnThread.join(1000)
+        }
+    }
 }

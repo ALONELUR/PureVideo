@@ -621,6 +621,23 @@ class Library(val ctx: Context, val scope: CoroutineScope) {
         choose(source)
     }
 
+    /** Updates an existing source in-place while preserving its `id` (`DeviceId`) and local history. */
+    fun updateSource(updated: SourceInstance) {
+        val idx = sources.indexOfFirst { it.id == updated.id }
+        vault.save(updated)
+        if (idx >= 0) {
+            sources[idx] = updated
+        } else {
+            sources.add(updated)
+        }
+        val freshShelf = createShelf(updated)
+        shelves[updated.id] = freshShelf
+        cancel()
+        shelf = freshShelf
+        vault.set("last", updated.id)
+        load()
+    }
+
     fun playHistory(h: History) {
         val src = s
         if (src.caps.files) {

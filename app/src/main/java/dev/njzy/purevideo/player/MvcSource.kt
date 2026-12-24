@@ -8,7 +8,10 @@ import android.system.Os
 import android.system.OsConstants
 import dev.njzy.puremvc.FileMvcBlockSource
 import dev.njzy.puremvc.MvcBlockSource
+import dev.njzy.purevideo.core.model.Kind
 import dev.njzy.purevideo.core.model.PlaybackTarget
+import dev.njzy.purevideo.core.source.headersForUrl
+import dev.njzy.purevideo.core.source.safe
 import java.io.File
 import java.io.IOException
 import probe.AuthReader
@@ -171,6 +174,14 @@ fun openMvcBlockSource(ctx: Context, target: PlaybackTarget): MvcBlockSource {
             FileMvcBlockSource(File(path))
         }
         u.startsWith("/") -> FileMvcBlockSource(File(u))
-        else -> AuthReaderMvcBlockSource(u, target.headers, target.item.size.takeIf { it > 0L } ?: -1L)
+        else -> {
+            val effectiveHeaders =
+                if (target.source.isMediaServer || target.source.kind == Kind.DAV) {
+                    target.source.headersForUrl(runCatching { safe(u) }.getOrNull()) + target.headers
+                } else {
+                    target.headers
+                }
+            AuthReaderMvcBlockSource(u, effectiveHeaders, target.item.size.takeIf { it > 0L } ?: -1L)
+        }
     }
 }

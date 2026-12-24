@@ -431,7 +431,7 @@ private suspend fun loadArtBitmap(
                     }
                     val u = safe(url)
                     val headers =
-                        if (s.isMediaServer && u.same(safe(s.root))) s.auth() else browser
+                        if (s.isMediaServer) s.headersForUrl(u) else browser
                     val http = artClient(ctx)
                     val maxDim = if ("1600" in url || "/Backdrop/" in url) 2048 else 720
                     var attempt = 0
@@ -1063,29 +1063,18 @@ private fun DetailThemeAudioPlayer(
                         .build()
                 val originUrl = runCatching { safe(themeAudioUrl) }.getOrNull()
                 val reqHeaders =
-                    if (originUrl != null && source.isMediaServer && originUrl.same(safe(source.root))) {
-                        source.auth()
+                    if (source.isMediaServer || source.kind == Kind.DAV) {
+                        source.headersForUrl(originUrl)
                     } else {
                         emptyMap()
                     }
                 val scopedClient =
-                    client
-                        .newBuilder()
-                        .addNetworkInterceptor { chain ->
-                            val req = chain.request()
-                            val allowed =
-                                reqHeaders.isEmpty() ||
-                                    (originUrl != null && req.url.same(originUrl))
-                            val b = req.newBuilder()
-                            if (!allowed) {
-                                b.removeHeader("Authorization")
-                                    .removeHeader("Cookie")
-                                    .removeHeader("X-Emby-Token")
-                                    .removeHeader("X-Emby-Authorization")
-                            }
-                            chain.proceed(b.build())
-                        }
-                        .build()
+                    buildScopedSourceHttpClient(
+                        base = client,
+                        source = source,
+                        allowedOriginUrls = listOfNotNull(originUrl),
+                        hasInitialAuthHeaders = reqHeaders.isNotEmpty(),
+                    )
                 val httpFactory =
                     OkHttpDataSource.Factory(scopedClient)
                         .setDefaultRequestProperties(reqHeaders)

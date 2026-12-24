@@ -14,6 +14,206 @@ enum class Kind {
     OFFLINE,
 }
 
+const val DEFAULT_PUREVIDEO_VERSION = "1.0.41"
+const val DEFAULT_PUREVIDEO_CLIENT = "PureVideo"
+const val DEFAULT_PUREVIDEO_DEVICE = "PICO Space Pro"
+
+enum class ClientIdentityMode(val id: String, val label: String) {
+    DEFAULT("default", "默认"),
+    COMPAT("compat", "兼容"),
+    CUSTOM("custom", "自定义");
+
+    companion object {
+        fun fromId(raw: String?): ClientIdentityMode =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: DEFAULT
+    }
+}
+
+data class ClientCompatPreset(
+    val id: String,
+    val label: String,
+    val clientName: String,
+    val deviceName: String,
+    val clientVersion: String,
+    val userAgent: String,
+)
+
+val MEDIA_SERVER_COMPAT_PRESETS: List<ClientCompatPreset> =
+    listOf(
+        ClientCompatPreset(
+            id = "infuse",
+            label = "Infuse",
+            clientName = "Infuse-Direct",
+            deviceName = "Apple TV",
+            clientVersion = "8.1",
+            userAgent = "Infuse-Direct/8.1",
+        ),
+        ClientCompatPreset(
+            id = "senplayer",
+            label = "SenPlayer",
+            clientName = "SenPlayer",
+            deviceName = "Apple TV",
+            clientVersion = "5.5",
+            userAgent = "SenPlayer/5.5",
+        ),
+        ClientCompatPreset(
+            id = "vidhub",
+            label = "VidHub",
+            clientName = "VidHub",
+            deviceName = "Android",
+            clientVersion = "1.7",
+            userAgent = "VidHub/1.7",
+        ),
+        ClientCompatPreset(
+            id = "yamby",
+            label = "Yamby",
+            clientName = "Yamby",
+            deviceName = "Android",
+            clientVersion = "1.0",
+            userAgent = "Yamby/1.0",
+        ),
+        ClientCompatPreset(
+            id = "hills",
+            label = "Hills",
+            clientName = "Hills",
+            deviceName = "Android",
+            clientVersion = "1.8",
+            userAgent = "Hills/1.8",
+        ),
+    )
+
+fun findClientCompatPreset(id: String?): ClientCompatPreset? =
+    MEDIA_SERVER_COMPAT_PRESETS.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
+
+data class ResolvedClientIdentity(
+    val mode: ClientIdentityMode,
+    val presetId: String?,
+    val clientName: String,
+    val deviceName: String,
+    val clientVersion: String,
+    val userAgent: String,
+)
+
+/** Strips CR/LF and non-printable/non-ASCII characters so OkHttp header values are always valid. */
+fun sanitizeHttpHeaderValue(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    val sb = StringBuilder(raw.length)
+    for (ch in raw) {
+        if (ch == '\r' || ch == '\n') continue
+        if (ch.code in 0x20..0x7E) sb.append(ch)
+    }
+    return sb.toString().trim()
+}
+
+/** Sanitizes quoted MediaBrowser Authorization parameters (strips quotes, backslashes, CR/LF). */
+fun sanitizeMediaBrowserParam(raw: String?): String =
+    sanitizeHttpHeaderValue(raw).replace("\"", "").replace("\\", "").trim()
+
+private fun extractClientAndVersionFromUa(ua: String): Pair<String, String> {
+    val firstToken = ua.trim().substringBefore(' ').trim()
+    if (firstToken.isEmpty()) return "" to ""
+    val slashIdx = firstToken.indexOf('/')
+    return if (slashIdx > 0) {
+        val client = sanitizeMediaBrowserParam(firstToken.substring(0, slashIdx))
+        val ver = sanitizeMediaBrowserParam(firstToken.substring(slashIdx + 1))
+        client to ver
+    } else {
+        sanitizeMediaBrowserParam(firstToken) to ""
+    }
+}
+
+fun defaultPureVideoUserAgent(appVersion: String = DEFAULT_PUREVIDEO_VERSION): String {
+    val cleanVer =
+        sanitizeMediaBrowserParam(appVersion.substringBefore('-')).ifBlank {
+            DEFAULT_PUREVIDEO_VERSION
+        }
+    return "$DEFAULT_PUREVIDEO_CLIENT/$cleanVer (Android; $DEFAULT_PUREVIDEO_DEVICE)"
+}
+
+fun resolveMediaServerIdentity(
+    identityMode: String? = null,
+    compatPresetId: String? = null,
+    customClientName: String? = null,
+    customDeviceName: String? = null,
+    customClientVersion: String? = null,
+    customUserAgent: String? = null,
+    appVersion: String = DEFAULT_PUREVIDEO_VERSION,
+): ResolvedClientIdentity {
+    val cleanAppVer =
+        sanitizeMediaBrowserParam(appVersion.substringBefore('-')).ifBlank {
+            DEFAULT_PUREVIDEO_VERSION
+        }
+    val defaultIdentity =
+        ResolvedClientIdentity(
+            mode = ClientIdentityMode.DEFAULT,
+            presetId = null,
+            clientName = DEFAULT_PUREVIDEO_CLIENT,
+            deviceName = DEFAULT_PUREVIDEO_DEVICE,
+            clientVersion = cleanAppVer,
+            userAgent = defaultPureVideoUserAgent(cleanAppVer),
+        )
+    return when (ClientIdentityMode.fromId(identityMode)) {
+        ClientIdentityMode.DEFAULT -> defaultIdentity
+        ClientIdentityMode.COMPAT -> {
+            val preset = findClientCompatPreset(compatPresetId) ?: return defaultIdentity
+            ResolvedClientIdentity(
+                mode = ClientIdentityMode.COMPAT,
+                presetId = preset.id,
+                clientName = preset.clientName,
+                deviceName = preset.deviceName,
+                clientVersion = preset.clientVersion,
+                userAgent = preset.userAgent,
+            )
+        }
+        ClientIdentityMode.CUSTOM -> {
+            val cleanClient = sanitizeMediaBrowserParam(customClientName)
+            val cleanDevice =
+                sanitizeMediaBrowserParam(customDeviceName).ifBlank { DEFAULT_PUREVIDEO_DEVICE }
+            val cleanVersion = sanitizeMediaBrowserParam(customClientVersion)
+            val cleanUa = sanitizeHttpHeaderValue(customUserAgent)
+            if (cleanClient.isBlank() && cleanUa.isBlank() && customDeviceName.isNullOrBlank() && cleanVersion.isBlank()) {
+                return defaultIdentity
+            }
+            val (uaClient, uaVersion) =
+                if (cleanUa.isNotBlank()) extractClientAndVersionFromUa(cleanUa) else "" to ""
+            val resolvedClient =
+                cleanClient.ifBlank { uaClient }.ifBlank { DEFAULT_PUREVIDEO_CLIENT }
+            val resolvedVersion =
+                cleanVersion.ifBlank { uaVersion }.ifBlank { cleanAppVer }
+            val resolvedUa =
+                cleanUa.ifBlank {
+                    if (resolvedClient.equals(DEFAULT_PUREVIDEO_CLIENT, ignoreCase = true)) {
+                        "$resolvedClient/$resolvedVersion (Android; $cleanDevice)"
+                    } else {
+                        "$resolvedClient/$resolvedVersion"
+                    }
+                }
+            ResolvedClientIdentity(
+                mode = ClientIdentityMode.CUSTOM,
+                presetId = null,
+                clientName = resolvedClient,
+                deviceName = cleanDevice,
+                clientVersion = resolvedVersion,
+                userAgent = resolvedUa,
+            )
+        }
+    }
+}
+
+fun resolveMediaServerIdentity(
+    source: SourceInstance,
+    appVersion: String = DEFAULT_PUREVIDEO_VERSION,
+): ResolvedClientIdentity =
+    resolveMediaServerIdentity(
+        identityMode = source.identityMode,
+        compatPresetId = source.compatPresetId,
+        customClientName = source.customClientName,
+        customDeviceName = source.customDeviceName,
+        customClientVersion = source.customClientVersion,
+        customUserAgent = source.customUserAgent,
+        appVersion = appVersion,
+    )
+
 class SourceInstance(
     val kind: Kind,
     val name: String,
@@ -22,9 +222,33 @@ class SourceInstance(
     val secret: String = "",
     val accountScope: String = "guest",
     val id: String = UUID.randomUUID().toString(),
+    // Optional per-source client identity (EMBY / JELLYFIN only); null when deserialized from legacy Vault JSON
+    val identityMode: String? = null,
+    val compatPresetId: String? = null,
+    val customClientName: String? = null,
+    val customDeviceName: String? = null,
+    val customClientVersion: String? = null,
+    val customUserAgent: String? = null,
 ) {
     val isMediaServer: Boolean
         get() = kind == Kind.EMBY || kind == Kind.JELLYFIN
+
+    val resolvedIdentityMode: ClientIdentityMode
+        get() = ClientIdentityMode.fromId(identityMode)
+
+    fun identitySummaryLabel(): String =
+        when (resolvedIdentityMode) {
+            ClientIdentityMode.DEFAULT -> "默认"
+            ClientIdentityMode.COMPAT -> {
+                val preset = findClientCompatPreset(compatPresetId)
+                if (preset != null) "兼容 · ${preset.label}" else "默认"
+            }
+            ClientIdentityMode.CUSTOM -> {
+                val idInfo = resolveMediaServerIdentity(this)
+                if (idInfo.mode == ClientIdentityMode.DEFAULT) "默认"
+                else "自定义 · ${idInfo.clientName}"
+            }
+        }
 
     val caps
         get() =

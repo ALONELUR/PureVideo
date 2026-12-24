@@ -214,30 +214,30 @@ fun media(
         }
     val parsedAllowedUrls =
         allTargetUrls.mapNotNull { u -> runCatching { safe(u) }.getOrNull() }
+    val effectiveHeaders =
+        when {
+            isLocalFile -> emptyMap()
+            t.source.isMediaServer || t.source.kind == Kind.DAV -> {
+                val base =
+                    t.source.headersForUrl(runCatching { safe(t.url) }.getOrNull())
+                base + t.headers
+            }
+            else -> t.headers
+        }
     val scoped =
         if (isLocalFile) {
             client
         } else {
-            client
-                .newBuilder()
-                .addNetworkInterceptor { chain ->
-                    val req = chain.request()
-                    val allowed =
-                        t.headers.isEmpty() || parsedAllowedUrls.any { req.url.same(it) }
-                    val b = req.newBuilder()
-                    if (!allowed) {
-                        b.removeHeader("Authorization")
-                            .removeHeader("Cookie")
-                            .removeHeader("X-Emby-Token")
-                            .removeHeader("X-Emby-Authorization")
-                    }
-                    chain.proceed(b.build())
-                }
-                .build()
+            buildScopedSourceHttpClient(
+                base = client,
+                source = t.source,
+                allowedOriginUrls = parsedAllowedUrls,
+                hasInitialAuthHeaders = effectiveHeaders.isNotEmpty(),
+            )
         }
     val http =
         OkHttpDataSource.Factory(scoped)
-            .setDefaultRequestProperties(if (isLocalFile) emptyMap() else t.headers)
+            .setDefaultRequestProperties(effectiveHeaders)
             .apply { if (transferListener != null) setTransferListener(transferListener) }
 
     // Live HLS stream path (e.g. Bilibili Live `http_hls` fmp4 / ts): uses HlsMediaSource directly

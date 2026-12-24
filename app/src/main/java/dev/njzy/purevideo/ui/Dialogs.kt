@@ -424,8 +424,18 @@ fun Dialogs(l: Library, local: () -> Unit) {
                                                 completedOfflineCount > 0 -> "已缓存 $completedOfflineCount 部 · 无网即播"
                                                 else -> "无网零流量观看本机已缓存影片"
                                             }
-                                        Kind.EMBY -> "Emby · ${s.root}"
-                                        Kind.JELLYFIN -> "Jellyfin · ${s.root}"
+                                        Kind.EMBY ->
+                                            if (s.resolvedIdentityMode != ClientIdentityMode.DEFAULT) {
+                                                "Emby · ${s.root} · ${s.identitySummaryLabel()}"
+                                            } else {
+                                                "Emby · ${s.root}"
+                                            }
+                                        Kind.JELLYFIN ->
+                                            if (s.resolvedIdentityMode != ClientIdentityMode.DEFAULT) {
+                                                "Jellyfin · ${s.root} · ${s.identitySummaryLabel()}"
+                                            } else {
+                                                "Jellyfin · ${s.root}"
+                                            }
                                         Kind.DAV -> s.root
                                         Kind.SMB -> "SMB · ${s.root}"
                                         else -> "本机授权目录"
@@ -486,7 +496,7 @@ fun Dialogs(l: Library, local: () -> Unit) {
                                     }
                                     .getOrNull()
                                     ?.takeIf { it.isNotBlank() }
-                                    ?: "1.0.40"
+                                    ?: DEFAULT_PUREVIDEO_VERSION
                             }
                         // Quick Tools (frameless hairline rows)
                         ObsidianSectionHeader("快捷工具")
@@ -509,6 +519,16 @@ fun Dialogs(l: Library, local: () -> Unit) {
                             }
                             SheetRowItem("添加来源", "连接 Emby、Jellyfin、SMB、WebDAV 或本机目录", icons.Add, showTopDivider = true) {
                                 l.modal("添加来源")
+                            }
+                            if (l.s.isMediaServer) {
+                                SheetRowItem(
+                                    "编辑当前来源",
+                                    "修改 ${l.s.name} 地址、凭据或客户端标识（${l.s.identitySummaryLabel()}）",
+                                    icons.Edit,
+                                    showTopDivider = true,
+                                ) {
+                                    l.modal("编辑来源")
+                                }
                             }
                             if (l.s != l.guest && l.s != l.offlineSource) {
                                 SheetRowItem("移除当前来源", "移除 ${l.s.name} 及其加密凭据", icons.Delete, showTopDivider = true) {
@@ -676,14 +696,36 @@ fun Dialogs(l: Library, local: () -> Unit) {
 
                     "Emby",
                     "Jellyfin",
+                    "编辑来源" -> {
+                        val editing = if (what == "编辑来源" && l.s.isMediaServer) l.s else null
+                        val serverKind =
+                            when {
+                                editing != null -> editing.kind
+                                what == "Jellyfin" -> Kind.JELLYFIN
+                                else -> Kind.EMBY
+                            }
+                        val defaultTitle = if (serverKind == Kind.JELLYFIN) "Jellyfin" else "Emby"
+                        MediaServerConnectionForm(
+                            kind = serverKind,
+                            defaultTitle = defaultTitle,
+                            editing = editing,
+                            busy = l.busy,
+                            onSubmit = { connectBlock ->
+                                l.task({
+                                    connectBlock().also { Emby(it).page("home", 1) }
+                                }) { verified ->
+                                    if (editing != null) l.updateSource(verified) else l.add(verified)
+                                }
+                            },
+                        )
+                    }
+
                     "WebDAV" -> {
-                        val isMediaForm = what == "Emby" || what == "Jellyfin"
                         Field("显示名称", name) { name = it }
                         Field("服务器地址（含 http:// 或 https://）", input) { input = it }
-                        if (what == "WebDAV") Field("根目录路径（可选）", root) { root = it }
+                        Field("根目录路径（可选）", root) { root = it }
                         Field("用户名", user) { user = it }
                         Field("密码", pw, true) { pw = it }
-                        if (isMediaForm) Field("或直接填写 API Key", token, true) { token = it }
                         if (input.startsWith("http:")) {
                             PVText(
                                 "提示：HTTP 会明文传输，请仅在可信局域网使用",
@@ -697,33 +739,21 @@ fun Dialogs(l: Library, local: () -> Unit) {
                                 Pill("测试并保存", icons.Check, white = true) {
                                     l.task({
                                         val title = name.ifBlank { what }
-                                        when (what) {
-                                            "Emby" ->
-                                                connectEmby(title, input.trim(), user, pw, token).also {
-                                                    Emby(it).page("home", 1)
-                                                }
-                                            "Jellyfin" ->
-                                                connectJellyfin(title, input.trim(), user, pw, token).also {
-                                                    Emby(it).page("home", 1)
-                                                }
-                                            else -> {
-                                                val u =
-                                                    safe(input.trim().trimEnd('/') + "/" + root.trim('/'))
-                                                        .newBuilder()
-                                                        .apply { if (root.isNotBlank()) addPathSegment("") }
-                                                        .build()
-                                                require(u.query == null)
-                                                SourceInstance(
-                                                        Kind.DAV,
-                                                        title,
-                                                        u.toString(),
-                                                        user,
-                                                        pw,
-                                                        digest(user),
-                                                    )
-                                                    .also { dav(it, it.root) }
-                                            }
-                                        }
+                                        val u =
+                                            safe(input.trim().trimEnd('/') + "/" + root.trim('/'))
+                                                .newBuilder()
+                                                .apply { if (root.isNotBlank()) addPathSegment("") }
+                                                .build()
+                                        require(u.query == null)
+                                        SourceInstance(
+                                                Kind.DAV,
+                                                title,
+                                                u.toString(),
+                                                user,
+                                                pw,
+                                                digest(user),
+                                            )
+                                            .also { dav(it, it.root) }
                                     }) {
                                         l.add(it)
                                     }
@@ -856,5 +886,339 @@ fun Dialogs(l: Library, local: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MediaServerConnectionForm(
+    kind: Kind,
+    defaultTitle: String,
+    editing: SourceInstance?,
+    busy: Boolean,
+    onSubmit: (connectBlock: () -> SourceInstance) -> Unit,
+) {
+    val formKey = editing?.id ?: "new-${kind.name}"
+    var name by remember(formKey) { mutableStateOf(editing?.name.orEmpty()) }
+    var input by remember(formKey) { mutableStateOf(editing?.root.orEmpty()) }
+    var user by remember(formKey) { mutableStateOf(editing?.user.orEmpty()) }
+    var pw by remember(formKey) { mutableStateOf("") }
+    var token by remember(formKey) { mutableStateOf("") }
+
+    val initialMode = editing?.resolvedIdentityMode ?: ClientIdentityMode.DEFAULT
+    var identityMode by remember(formKey) { mutableStateOf(initialMode) }
+    var compatPresetId by remember(formKey) {
+        mutableStateOf(
+            findClientCompatPreset(editing?.compatPresetId)?.id
+                ?: MEDIA_SERVER_COMPAT_PRESETS.first().id
+        )
+    }
+    var customClientName by remember(formKey) { mutableStateOf(editing?.customClientName.orEmpty()) }
+    var customUserAgent by remember(formKey) { mutableStateOf(editing?.customUserAgent.orEmpty()) }
+    var customDeviceName by remember(formKey) { mutableStateOf(editing?.customDeviceName.orEmpty()) }
+    var customClientVersion by remember(formKey) {
+        mutableStateOf(editing?.customClientVersion.orEmpty())
+    }
+    var advancedExpanded by remember(formKey) {
+        mutableStateOf(initialMode != ClientIdentityMode.DEFAULT)
+    }
+
+    val resolvedPreview =
+        remember(
+            identityMode,
+            compatPresetId,
+            customClientName,
+            customDeviceName,
+            customClientVersion,
+            customUserAgent,
+        ) {
+            resolveMediaServerIdentity(
+                identityMode = identityMode.id,
+                compatPresetId = if (identityMode == ClientIdentityMode.COMPAT) compatPresetId else null,
+                customClientName = customClientName,
+                customDeviceName = customDeviceName,
+                customClientVersion = customClientVersion,
+                customUserAgent = customUserAgent,
+                appVersion = pureVideoAppVersion,
+            )
+        }
+    val summaryBadge =
+        when (identityMode) {
+            ClientIdentityMode.DEFAULT -> "默认"
+            ClientIdentityMode.COMPAT -> {
+                val p = findClientCompatPreset(compatPresetId)
+                if (p != null) "兼容 · ${p.label}" else "兼容"
+            }
+            ClientIdentityMode.CUSTOM ->
+                if (resolvedPreview.mode == ClientIdentityMode.DEFAULT) "自定义"
+                else "自定义 · ${resolvedPreview.clientName}"
+        }
+
+    Field("显示名称", name) { name = it }
+    Field("服务器地址（含 http:// 或 https://）", input) { input = it }
+    Field("用户名", user) { user = it }
+    Field(
+        if (editing != null) "密码（留空保持原凭据不变）" else "密码",
+        pw,
+        secret = true,
+    ) {
+        pw = it
+    }
+    Field(
+        if (editing != null) "或直接填写 API Key（留空保持原凭据）" else "或直接填写 API Key",
+        token,
+        secret = true,
+    ) {
+        token = it
+    }
+    if (input.trim().startsWith("http:")) {
+        PVText(
+            "提示：HTTP 会明文传输，请仅在可信局域网使用",
+            style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+            color = PVColors.gold,
+        )
+    }
+
+    Spacer(Modifier.height(2.dp))
+    HairlineHorizontalDivider()
+
+    // Collapsible Advanced Client Identity Section
+    val toggleGroup = remember { SpatialHoverEffectGroup.obtain() }
+    val toggleShape = RoundedCornerShape(12.dp)
+    Box(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .spatialHoverEffectGroup(toggleGroup)
+            .silentClick(label = "高级连接选项（客户端标识）") {
+                advancedExpanded = !advancedExpanded
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .spatialHoverEffect {
+                    animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                        alpha(if (it.isActive) 1f else 0f)
+                    }
+                }
+                .clip(toggleShape)
+                .background(Color.White.copy(alpha = 0.08f))
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Glyph(icons.Settings, color = PVColors.textSecondary, size = 16.dp)
+                PVText(
+                    "客户端标识",
+                    style = PicoTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                    color = PVColors.textPrimary.copy(alpha = 0.90f),
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PVText(
+                    summaryBadge,
+                    style = PicoTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                    color = PVColors.textTertiary,
+                )
+                Glyph(
+                    if (advancedExpanded) icons.KeyboardArrowDown else icons.KeyboardArrowRight,
+                    color = PVColors.textTertiary,
+                    size = 18.dp,
+                )
+            }
+        }
+    }
+
+    if (advancedExpanded) {
+        Column(
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val modeList = ClientIdentityMode.entries
+            ObsidianSegmentedControl(
+                options = modeList.map { it.label },
+                selectedIndex = modeList.indexOf(identityMode).coerceAtLeast(0),
+                onSelect = { idx ->
+                    val nextMode = modeList[idx]
+                    // Switching from COMPAT -> CUSTOM pre-fills the selected preset for quick tweaking
+                    if (
+                        identityMode == ClientIdentityMode.COMPAT &&
+                            nextMode == ClientIdentityMode.CUSTOM &&
+                            customClientName.isBlank() &&
+                            customUserAgent.isBlank() &&
+                            customDeviceName.isBlank() &&
+                            customClientVersion.isBlank()
+                    ) {
+                        findClientCompatPreset(compatPresetId)?.let { p ->
+                            customClientName = p.clientName
+                            customUserAgent = p.userAgent
+                            customDeviceName = p.deviceName
+                            customClientVersion = p.clientVersion
+                        }
+                    }
+                    identityMode = nextMode
+                },
+            )
+
+            when (identityMode) {
+                ClientIdentityMode.DEFAULT -> {
+                    PVText(
+                        "当前标识：${resolvedPreview.clientName}/${resolvedPreview.clientVersion} · ${resolvedPreview.deviceName}",
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                        color = PVColors.textSecondary,
+                        maxLines = 2,
+                    )
+                    PVText(
+                        "同步作用于此来源的接口、封面、字幕、播放流与离线下载。",
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                        color = PVColors.textTertiary,
+                        maxLines = 2,
+                    )
+                }
+
+                ClientIdentityMode.COMPAT -> {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MEDIA_SERVER_COMPAT_PRESETS.forEach { preset ->
+                            val selected = preset.id == compatPresetId
+                            IdentityPresetChip(
+                                label = preset.label,
+                                selected = selected,
+                                onClick = { compatPresetId = preset.id },
+                            )
+                        }
+                    }
+                    PVText(
+                        "Client: ${resolvedPreview.clientName} · UA: ${resolvedPreview.userAgent}",
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = PVColors.textSecondary,
+                        maxLines = 2,
+                    )
+                    PVText(
+                        "将同步应用于接口、封面、字幕、播放直链与 302 跳转，保持标识一致。",
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                        color = PVColors.textTertiary,
+                        maxLines = 2,
+                    )
+                }
+
+                ClientIdentityMode.CUSTOM -> {
+                    Field("Client 名称（留空可由 UA 自动推导）", customClientName) {
+                        customClientName = it
+                    }
+                    Field("User-Agent（留空将根据 Client 自动生成）", customUserAgent) {
+                        customUserAgent = it
+                    }
+                    Field("设备名称（可选，默认 $DEFAULT_PUREVIDEO_DEVICE）", customDeviceName) {
+                        customDeviceName = it
+                    }
+                    Field("客户端版本（可选，默认 $pureVideoAppVersion）", customClientVersion) {
+                        customClientVersion = it
+                    }
+                    PVText(
+                        "生效预览：Client=${resolvedPreview.clientName} · UA=${resolvedPreview.userAgent}",
+                        style = PicoTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = PVColors.textSecondary,
+                        maxLines = 2,
+                    )
+                }
+            }
+        }
+    }
+
+    if (!busy) {
+        Spacer(Modifier.height(2.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Pill(if (editing != null) "保存并测试" else "测试并保存", icons.Check, white = true) {
+                val title = name.ifBlank { defaultTitle }
+                val trimmedBase = input.trim()
+                val curMode = identityMode.id
+                val curPreset = if (identityMode == ClientIdentityMode.COMPAT) compatPresetId else null
+                val curClient = customClientName
+                val curDevice = customDeviceName
+                val curVer = customClientVersion
+                val curUa = customUserAgent
+                onSubmit {
+                    connectMediaServer(
+                        kind = kind,
+                        name = title,
+                        base = trimmedBase,
+                        user = user,
+                        pw = pw,
+                        key = token,
+                        existingId = editing?.id,
+                        existingSecret = editing?.secret.orEmpty(),
+                        existingAccountScope = editing?.accountScope.orEmpty(),
+                        identityMode = curMode,
+                        compatPresetId = curPreset,
+                        customClientName = curClient,
+                        customDeviceName = curDevice,
+                        customClientVersion = curVer,
+                        customUserAgent = curUa,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdentityPresetChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val group = remember { SpatialHoverEffectGroup.obtain() }
+    Box(
+        Modifier.height(38.dp)
+            .spatialHoverEffectGroup(group)
+            .silentClick(label = label, on = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.matchParentSize()
+                .clip(CircleShape)
+                .background(
+                    if (selected) Color.White else Color.White.copy(alpha = 0.08f)
+                )
+                .border(
+                    0.6.dp,
+                    if (selected) Color.White else Color.White.copy(alpha = 0.16f),
+                    CircleShape,
+                )
+        )
+        if (!selected) {
+            Box(
+                Modifier.matchParentSize()
+                    .spatialHoverEffect {
+                        animation(tween(durationMillis = 135, easing = FastOutSlowInEasing)) {
+                            alpha(if (it.isActive) 1f else 0f)
+                        }
+                    }
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+            )
+        }
+        PVText(
+            label,
+            modifier = Modifier.padding(horizontal = 14.dp),
+            style = PicoTheme.typography.labelMedium.copy(
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (selected) PVColors.pillPrimaryFg else PVColors.textPrimary.copy(alpha = 0.90f),
+        )
     }
 }

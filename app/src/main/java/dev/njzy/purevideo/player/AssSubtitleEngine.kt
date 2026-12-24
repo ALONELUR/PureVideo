@@ -19,6 +19,7 @@ import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import dev.njzy.purevideo.core.model.PlaybackTarget
 import dev.njzy.purevideo.core.source.client
+import dev.njzy.purevideo.core.source.headersForUrl
 import dev.njzy.purevideo.core.source.safe
 import dev.njzy.purevideo.core.source.same
 import java.io.ByteArrayOutputStream
@@ -569,15 +570,19 @@ fun fetchExternalSubtitleUtf8(ctx: Context, target: PlaybackTarget, subUrl: Stri
             }
             subUrl.startsWith("http://", ignoreCase = true) ||
                 subUrl.startsWith("https://", ignoreCase = true) -> {
-                val targetHttp = runCatching { safe(target.url) }.getOrNull()
-                val rootHttp = runCatching { safe(target.source.root) }.getOrNull()
                 val subHttp = safe(subUrl)
-                val sameOrigin =
-                    (targetHttp != null && subHttp.same(targetHttp)) ||
-                        (rootHttp != null && subHttp.same(rootHttp))
                 val reqBuilder = Request.Builder().url(subHttp)
-                if (sameOrigin) {
-                    target.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+                if (target.source.isMediaServer || target.source.kind == dev.njzy.purevideo.core.model.Kind.DAV) {
+                    target.source.headersForUrl(subHttp).forEach { (k, v) -> reqBuilder.header(k, v) }
+                } else {
+                    val targetHttp = runCatching { safe(target.url) }.getOrNull()
+                    val rootHttp = runCatching { safe(target.source.root) }.getOrNull()
+                    val sameOrigin =
+                        (targetHttp != null && subHttp.same(targetHttp)) ||
+                            (rootHttp != null && subHttp.same(rootHttp))
+                    if (sameOrigin) {
+                        target.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+                    }
                 }
                 client.newCall(reqBuilder.build()).execute().use { r ->
                     if (!r.isSuccessful) ByteArray(0) else r.body?.bytes() ?: ByteArray(0)

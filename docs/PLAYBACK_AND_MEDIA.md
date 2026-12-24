@@ -170,3 +170,11 @@
   1. **SSIF 二分寻址必须双 PID 匹配**：3D 蓝光 SSIF 交错文件中约 40% 为 1.5–4.5 MiB 纯 Dependent 区间（`0x1012`）。`probeFirstPtsAtOffset()` 必须同时匹配 `baseVideoPid_ (0x1011)` 与 `depVideoPid_ (0x1012)`（绝不可仅查 Base PID 并在失败时盲目 `hi = mid - 1` 丢弃右半部影片）；引入按时长比例首探与邻域回退，并将真实光盘回退余量设为 `4.5 MiB`（`768` 对齐单元）确保 Seek 后首帧即包含完整 Dependent 视图；
   2. **Open-GOP 商用蓝光随机接入点识别**：商用 3D 蓝光帧 0 之后普遍为 Open-GOP（`SPS (7) + recovery_point SEI (6) + 非 IDR I-slice (1)`），严禁仅认 `nalType == 5` 导致 `waitingForIdr_` 满速空扫全盘至 EOF；`splitAnnexBToAu()` 同时识别 `nalType == 5 / 7` 与 `hasRecoveryPointSei()`，并附带 `3 s / 300 AU` 反卡死守卫；
   3. **SMB 预读零干扰**：Seek 前通过 `SmbMvcBlockSource.cancelPrefetchOnSeek()` 递增代次取消旧顺序预读任务，同时保留热 32 MiB LRU 缓存。
+
+---
+
+## 9. Emby / Jellyfin / WebDAV 统一客户端标识与 302 跨源策略（`Models.kt` / `Http.kt` / `AuthReader.java`，`v1.0.41`）
+
+- **全链路唯一出口**：所有 Emby / Jellyfin / WebDAV HTTP 流量统一通过 `resolveMediaServerIdentity()` + `SourceInstance.headersForUrl()` / `buildScopedSourceHttpClient()` 构造与透传，彻底杜绝裸 `okhttp/4.12.0` 与跨源 302 丢 `User-Agent` 问题；`Kind.BILI` 显式隔离，不覆盖 B 站自有浏览器/AppSign 请求头。
+- **跨源 302 安全边界（含 `AuthReader.java`）**：跨源跳转仅剥离 4 个敏感头（`Cookie`、`Authorization`、`X-Emby-Token`、`X-Emby-Authorization`），**始终保留 `User-Agent`**，避免 115 等 302 网盘直链因首跳与直链 UA 不一致返回 403；Media3 `OkHttpDataSource` 仅通过 `setDefaultRequestProperties` 传 UA，严禁同时调用 `.setUserAgent()` 导致重复头。
+- **编辑来源恒定 `DeviceId`**：`Library.updateSource()` 与 `connectMediaServer(existingId = ...)` 严格保留原 `SourceInstance.id`，避免在 Emby/Jellyfin 后台生成重复僵尸设备。

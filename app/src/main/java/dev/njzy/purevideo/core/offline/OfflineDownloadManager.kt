@@ -13,6 +13,7 @@ import dev.njzy.purevideo.core.source.Emby
 import dev.njzy.purevideo.core.source.artClient
 import dev.njzy.purevideo.core.source.auth
 import dev.njzy.purevideo.core.source.client
+import dev.njzy.purevideo.core.source.headersForUrl
 import dev.njzy.purevideo.core.source.openSmbShare
 import dev.njzy.purevideo.core.source.safe
 import dev.njzy.purevideo.core.source.same
@@ -806,8 +807,8 @@ class OfflineDownloadManager private constructor(private val appCtx: Context) {
         return runCatching {
             val u = safe(posterUrl)
             val reqBuilder = Request.Builder().url(u)
-            if (source != null && source.isMediaServer && u.same(safe(source.root))) {
-                source.auth().forEach { (k, v) -> reqBuilder.header(k, v) }
+            if (source != null && (source.isMediaServer || source.kind == Kind.DAV)) {
+                source.headersForUrl(u).forEach { (k, v) -> reqBuilder.header(k, v) }
             }
             artClient(appCtx).newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching ""
@@ -852,8 +853,8 @@ class OfflineDownloadManager private constructor(private val appCtx: Context) {
                             } else {
                                 val u = safe(sub.url)
                                 val rb = Request.Builder().url(u)
-                                if (source != null && source.root.isNotBlank() && u.same(safe(source.root))) {
-                                    source.auth().forEach { (k, v) -> rb.header(k, v) }
+                                if (source != null && (source.isMediaServer || source.kind == Kind.DAV)) {
+                                    source.headersForUrl(u).forEach { (k, v) -> rb.header(k, v) }
                                 }
                                 downloadHttp.newCall(rb.build()).execute().use { r ->
                                     if (!r.isSuccessful) ByteArray(0) else r.body?.bytes() ?: ByteArray(0)
@@ -905,8 +906,8 @@ class OfflineDownloadManager private constructor(private val appCtx: Context) {
             var offset = if (partFile.isFile) partFile.length() else 0L
             val httpUrl = safe(activeUrl)
             val reqBuilder = Request.Builder().url(httpUrl)
-            if (source != null && source.root.isNotBlank() && httpUrl.same(safe(source.root))) {
-                source.auth().forEach { (k, v) -> reqBuilder.header(k, v) }
+            if (source != null && (source.isMediaServer || source.kind == Kind.DAV)) {
+                source.headersForUrl(httpUrl).forEach { (k, v) -> reqBuilder.header(k, v) }
             }
             if (offset > 0L) {
                 reqBuilder.header("Range", "bytes=$offset-")

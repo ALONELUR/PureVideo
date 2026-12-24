@@ -26,8 +26,39 @@ private const val EMBY_SEASON_ART_FIELDS =
 private val TOKEN_3D_REGEX =
     Regex("""(?i)(?:^|[.\s_\-\[\(/])(3D|MVC|HSBS|FSBS|HOU|FOU)(?:[.\s_\-\]\)/]|$)""")
 
-fun connectEmby(name: String, base: String, user: String, pw: String, key: String): SourceInstance =
-    connectMediaServer(Kind.EMBY, name, base, user, pw, key)
+fun connectEmby(
+    name: String,
+    base: String,
+    user: String,
+    pw: String,
+    key: String,
+    existingId: String? = null,
+    existingSecret: String = "",
+    existingAccountScope: String = "",
+    identityMode: String? = null,
+    compatPresetId: String? = null,
+    customClientName: String? = null,
+    customDeviceName: String? = null,
+    customClientVersion: String? = null,
+    customUserAgent: String? = null,
+): SourceInstance =
+    connectMediaServer(
+        kind = Kind.EMBY,
+        name = name,
+        base = base,
+        user = user,
+        pw = pw,
+        key = key,
+        existingId = existingId,
+        existingSecret = existingSecret,
+        existingAccountScope = existingAccountScope,
+        identityMode = identityMode,
+        compatPresetId = compatPresetId,
+        customClientName = customClientName,
+        customDeviceName = customDeviceName,
+        customClientVersion = customClientVersion,
+        customUserAgent = customUserAgent,
+    )
 
 fun connectJellyfin(
     name: String,
@@ -35,7 +66,33 @@ fun connectJellyfin(
     user: String,
     pw: String,
     key: String,
-): SourceInstance = connectMediaServer(Kind.JELLYFIN, name, base, user, pw, key)
+    existingId: String? = null,
+    existingSecret: String = "",
+    existingAccountScope: String = "",
+    identityMode: String? = null,
+    compatPresetId: String? = null,
+    customClientName: String? = null,
+    customDeviceName: String? = null,
+    customClientVersion: String? = null,
+    customUserAgent: String? = null,
+): SourceInstance =
+    connectMediaServer(
+        kind = Kind.JELLYFIN,
+        name = name,
+        base = base,
+        user = user,
+        pw = pw,
+        key = key,
+        existingId = existingId,
+        existingSecret = existingSecret,
+        existingAccountScope = existingAccountScope,
+        identityMode = identityMode,
+        compatPresetId = compatPresetId,
+        customClientName = customClientName,
+        customDeviceName = customDeviceName,
+        customClientVersion = customClientVersion,
+        customUserAgent = customUserAgent,
+    )
 
 fun connectMediaServer(
     kind: Kind,
@@ -44,35 +101,75 @@ fun connectMediaServer(
     user: String,
     pw: String,
     key: String,
+    existingId: String? = null,
+    existingSecret: String = "",
+    existingAccountScope: String = "",
+    identityMode: String? = null,
+    compatPresetId: String? = null,
+    customClientName: String? = null,
+    customDeviceName: String? = null,
+    customClientVersion: String? = null,
+    customUserAgent: String? = null,
 ): SourceInstance {
     require(kind == Kind.EMBY || kind == Kind.JELLYFIN)
     val b = safe(base).toString().trimEnd('/')
     require(safe(b).query == null)
-    val s = SourceInstance(kind, name, b, user, key)
+    val resolvedId = existingId?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
+    val normMode = ClientIdentityMode.fromId(identityMode).id
+    val normPreset = if (normMode == ClientIdentityMode.COMPAT.id) compatPresetId?.trim()?.takeIf { it.isNotBlank() } else null
+    val normClient = if (normMode == ClientIdentityMode.CUSTOM.id) sanitizeMediaBrowserParam(customClientName).ifBlank { null } else null
+    val normDevice = if (normMode == ClientIdentityMode.CUSTOM.id) sanitizeMediaBrowserParam(customDeviceName).ifBlank { null } else null
+    val normVer = if (normMode == ClientIdentityMode.CUSTOM.id) sanitizeMediaBrowserParam(customClientVersion).ifBlank { null } else null
+    val normUa = if (normMode == ClientIdentityMode.CUSTOM.id) sanitizeHttpHeaderValue(customUserAgent).ifBlank { null } else null
+
+    fun buildSource(secretValue: String, scopeValue: String) =
+        SourceInstance(
+            kind = kind,
+            name = name,
+            root = b,
+            user = user,
+            secret = secretValue,
+            accountScope = scopeValue,
+            id = resolvedId,
+            identityMode = normMode,
+            compatPresetId = normPreset,
+            customClientName = normClient,
+            customDeviceName = normDevice,
+            customClientVersion = normVer,
+            customUserAgent = normUa,
+        )
+
+    // Editing an existing source without re-typing password or API key reuses the stored token & DeviceId
+    if (
+        pw.isBlank() &&
+            key.isBlank() &&
+            existingSecret.isNotBlank() &&
+            existingAccountScope.isNotBlank() &&
+            existingAccountScope != "guest"
+    ) {
+        return buildSource(existingSecret, existingAccountScope)
+    }
+
+    val probe = buildSource(key, "guest")
     if (key.isBlank()) {
         val j =
             json(
                 "$b/Users/AuthenticateByName",
-                s.auth(),
+                probe.auth(),
                 JSONObject().put("Username", user).put("Pw", pw),
             )
-        return SourceInstance(
-            s.kind,
-            name,
-            b,
-            user,
-            j.getString("AccessToken"),
-            j.getJSONObject("User").getString("Id"),
-            s.id,
+        return buildSource(
+            secretValue = j.getString("AccessToken"),
+            scopeValue = j.getJSONObject("User").getString("Id"),
         )
     }
-    val users = request("$b/Users", s.auth()).use { JSONArray(it.body!!.string()) }
+    val users = request("$b/Users", probe.auth()).use { JSONArray(it.body!!.string()) }
     val account =
         (0 until users.length())
             .map { users.getJSONObject(it) }
             .singleOrNull { user.isBlank() || it.getString("Name") == user }
             ?: throw Failure("请指定此密钥对应的用户名")
-    return SourceInstance(s.kind, name, b, user, key, account.getString("Id"), s.id)
+    return buildSource(secretValue = key, scopeValue = account.getString("Id"))
 }
 
 private val NON_VIDEO_COLLECTION_TYPES =
@@ -1824,7 +1921,7 @@ class Emby(val s: SourceInstance) {
         if (href != null) {
             val remote = safe(href)
             if (safe(b).isHttps && !remote.isHttps) throw Failure("拒绝不安全的降级跳转")
-            val headers = if (remote.same(safe(b))) s.auth() else emptyMap()
+            val headers = s.headersForUrl(remote)
             return PlaybackTarget(
                 source = s,
                 item = updatedEntry,

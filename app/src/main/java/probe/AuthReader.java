@@ -405,6 +405,13 @@ public final class AuthReader {
         executeFetch(id, first, last, url, true, false);
     }
 
+    private static boolean isSensitiveAuthHeader(String name) {
+        return "Cookie".equalsIgnoreCase(name)
+            || "Authorization".equalsIgnoreCase(name)
+            || "X-Emby-Token".equalsIgnoreCase(name)
+            || "X-Emby-Authorization".equalsIgnoreCase(name);
+    }
+
     private void executeFetch(
         long id,
         long first,
@@ -423,7 +430,11 @@ public final class AuthReader {
                     .url(next)
                     .header("Range", "bytes=" + first + "-" + last)
                     .header("Accept-Encoding", "identity");
-            if (auth) bearer.forEach(b::header);
+            for (Map.Entry<String, String> entry : bearer.entrySet()) {
+                if (auth || !isSensitiveAuthHeader(entry.getKey())) {
+                    b.header(entry.getKey(), entry.getValue());
+                }
+            }
             Call call = http.newCall(b.build());
             synchronized (this) {
                 current(id);

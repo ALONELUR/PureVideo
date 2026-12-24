@@ -16,6 +16,14 @@ fun safe(s: String) = s.toHttpUrl().also { require(it.username.isEmpty() && it.p
 
 fun HttpUrl.same(b: HttpUrl) = scheme == b.scheme && host == b.host && port == b.port
 
+@Volatile var pureVideoAppVersion: String = DEFAULT_PUREVIDEO_VERSION
+
+val SENSITIVE_AUTH_HEADER_NAMES: List<String> =
+    listOf("Cookie", "Authorization", "X-Emby-Token", "X-Emby-Authorization")
+
+fun isSensitiveAuthHeader(name: String): Boolean =
+    SENSITIVE_AUTH_HEADER_NAMES.any { it.equals(name, ignoreCase = true) }
+
 private val secureRedirectInterceptor = Interceptor { chain ->
     var request = chain.request()
     var hops = 0
@@ -35,12 +43,62 @@ private val secureRedirectInterceptor = Interceptor { chain ->
         val b = request.newBuilder().url(next)
         if (!u.same(next)) {
             if (request.method != "GET") throw IOException()
-            listOf("Cookie", "Authorization", "X-Emby-Token", "X-Emby-Authorization")
-                .forEach { b.removeHeader(it) }
+            SENSITIVE_AUTH_HEADER_NAMES.forEach { b.removeHeader(it) }
         }
         request = b.build()
     }
     error("redirect")
+}
+
+/**
+ * Shared OkHttpClient builder for streaming players (ExoPlayer / DetailThemeAudioPlayer) that
+ * enforces cross-origin credential stripping while always preserving `User-Agent`, and injects
+ * same-origin Emby/Jellyfin/WebDAV headers for requests targeting `source.root` (e.g., when a
+ * primary video lives on a cross-origin CDN while external subtitles remain on the media server).
+ */
+fun buildScopedSourceHttpClient(
+    base: OkHttpClient,
+    source: SourceInstance?,
+    allowedOriginUrls: List<HttpUrl>,
+    hasInitialAuthHeaders: Boolean,
+    appVersion: String = pureVideoAppVersion,
+): OkHttpClient {
+    val rootHttp =
+        source?.root?.takeIf { it.isNotBlank() }?.let { runCatching { safe(it) }.getOrNull() }
+    val allAllowed =
+        if (rootHttp != null && allowedOriginUrls.none { it.same(rootHttp) }) {
+            allowedOriginUrls + rootHttp
+        } else {
+            allowedOriginUrls
+        }
+    return base
+        .newBuilder()
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+            val allowed = !hasInitialAuthHeaders || allAllowed.any { req.url.same(it) }
+            val b = req.newBuilder()
+            if (!allowed) {
+                SENSITIVE_AUTH_HEADER_NAMES.forEach { b.removeHeader(it) }
+            }
+            if (source != null && (source.isMediaServer || source.kind == Kind.DAV)) {
+                val isSameRoot = rootHttp != null && req.url.same(rootHttp)
+                val resolved = source.mediaHeaders(sameOrigin = isSameRoot, appVersion = appVersion)
+                resolved["User-Agent"]?.let { ua ->
+                    if (req.header("User-Agent").isNullOrBlank()) {
+                        b.header("User-Agent", ua)
+                    }
+                }
+                if (isSameRoot) {
+                    resolved.forEach { (k, v) ->
+                        if (isSensitiveAuthHeader(k) && req.header(k).isNullOrBlank()) {
+                            b.header(k, v)
+                        }
+                    }
+                }
+            }
+            chain.proceed(b.build())
+        }
+        .build()
 }
 
 val client =
@@ -81,25 +139,61 @@ fun artClient(ctx: Context): OkHttpClient {
     }
 }
 
-fun SourceInstance.auth() =
+/**
+ * Unified HTTP request header resolver for all non-Bilibili HTTP sources (`EMBY`, `JELLYFIN`, `DAV`).
+ * - Always emits a consistent `User-Agent` (same-origin AND cross-origin 302 CDN hops).
+ * - Only emits sensitive auth headers (`X-Emby-Authorization` / `Authorization` / `X-Emby-Token`)
+ *   when `sameOrigin == true`.
+ * - Explicitly returns `emptyMap()` for `Kind.BILI` so Bilibili's own browser/AppSign headers remain untouched.
+ */
+fun SourceInstance.mediaHeaders(
+    sameOrigin: Boolean,
+    appVersion: String = pureVideoAppVersion,
+): Map<String, String> =
     when (kind) {
-        Kind.EMBY ->
-            mapOf(
-                "X-Emby-Authorization" to
-                    "MediaBrowser Client=\"PureVideo\", Device=\"PICO Space Pro\", DeviceId=\"$id\", Version=\"1.0.36\""
-            ) + if (secret.isBlank()) emptyMap() else mapOf("X-Emby-Token" to secret)
-        Kind.JELLYFIN -> {
-            val tokenPart = if (secret.isBlank()) "" else ", Token=\"$secret\""
-            mapOf(
-                "Authorization" to
-                    "MediaBrowser Client=\"PureVideo\", Device=\"PICO Space Pro\", DeviceId=\"$id\", Version=\"1.0.36\"$tokenPart"
-            ) + if (secret.isBlank()) emptyMap() else mapOf("X-Emby-Token" to secret)
+        Kind.EMBY -> {
+            val idInfo = resolveMediaServerIdentity(this, appVersion)
+            val base = linkedMapOf("User-Agent" to idInfo.userAgent)
+            if (sameOrigin) {
+                val tokenPart = if (secret.isBlank()) "" else ", Token=\"$secret\""
+                base["X-Emby-Authorization"] =
+                    "MediaBrowser Client=\"${idInfo.clientName}\", Device=\"${idInfo.deviceName}\", DeviceId=\"$id\", Version=\"${idInfo.clientVersion}\"$tokenPart"
+                if (secret.isNotBlank()) base["X-Emby-Token"] = secret
+            }
+            base
         }
-        Kind.DAV ->
-            if (user.isEmpty()) emptyMap()
-            else mapOf("Authorization" to Credentials.basic(user, secret, Charsets.UTF_8))
+        Kind.JELLYFIN -> {
+            val idInfo = resolveMediaServerIdentity(this, appVersion)
+            val base = linkedMapOf("User-Agent" to idInfo.userAgent)
+            if (sameOrigin) {
+                val tokenPart = if (secret.isBlank()) "" else ", Token=\"$secret\""
+                base["Authorization"] =
+                    "MediaBrowser Client=\"${idInfo.clientName}\", Device=\"${idInfo.deviceName}\", DeviceId=\"$id\", Version=\"${idInfo.clientVersion}\"$tokenPart"
+                if (secret.isNotBlank()) base["X-Emby-Token"] = secret
+            }
+            base
+        }
+        Kind.DAV -> {
+            val base = linkedMapOf("User-Agent" to defaultPureVideoUserAgent(appVersion))
+            if (sameOrigin && user.isNotEmpty()) {
+                base["Authorization"] = Credentials.basic(user, secret, Charsets.UTF_8)
+            }
+            base
+        }
         else -> emptyMap()
     }
+
+fun SourceInstance.headersForUrl(
+    targetUrl: HttpUrl?,
+    appVersion: String = pureVideoAppVersion,
+): Map<String, String> {
+    val rootHttp = root.takeIf { it.isNotBlank() }?.let { runCatching { safe(it) }.getOrNull() }
+    val sameOrigin = targetUrl != null && rootHttp != null && targetUrl.same(rootHttp)
+    return mediaHeaders(sameOrigin = sameOrigin, appVersion = appVersion)
+}
+
+fun SourceInstance.auth(appVersion: String = pureVideoAppVersion): Map<String, String> =
+    mediaHeaders(sameOrigin = true, appVersion = appVersion)
 
 fun request(
     url: String,
