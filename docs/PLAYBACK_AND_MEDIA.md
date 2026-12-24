@@ -178,3 +178,11 @@
 - **全链路唯一出口**：所有 Emby / Jellyfin / WebDAV HTTP 流量统一通过 `resolveMediaServerIdentity()` + `SourceInstance.headersForUrl()` / `buildScopedSourceHttpClient()` 构造与透传，彻底杜绝裸 `okhttp/4.12.0` 与跨源 302 丢 `User-Agent` 问题；`Kind.BILI` 显式隔离，不覆盖 B 站自有浏览器/AppSign 请求头。
 - **跨源 302 安全边界（含 `AuthReader.java`）**：跨源跳转仅剥离 4 个敏感头（`Cookie`、`Authorization`、`X-Emby-Token`、`X-Emby-Authorization`），**始终保留 `User-Agent`**，避免 115 等 302 网盘直链因首跳与直链 UA 不一致返回 403；Media3 `OkHttpDataSource` 仅通过 `setDefaultRequestProperties` 传 UA，严禁同时调用 `.setUserAgent()` 导致重复头。
 - **编辑来源恒定 `DeviceId`**：`Library.updateSource()` 与 `connectMediaServer(existingId = ...)` 严格保留原 `SourceInstance.id`，避免在 Emby/Jellyfin 后台生成重复僵尸设备。
+
+---
+
+## 10. B 站自带外挂字幕、2D 零对焦共面景深与银幕上方空间弹幕（`BiliSubtitles.kt` / `DanmakuEngine.kt` / `Cinema.kt`，`v1.0.42`）
+
+- **B 站外挂字幕（人工 CC + AI 字幕）**：`BiliPlayUrl` / `BiliPgc` 通过 `/x/player/wbi/v2` 拉取 `data.subtitle.subtitles` 注入 `PlaybackTarget.externalSubs`（人工中文 CC 默认开启、AI 字幕保持可选）；`SubtitleTranscodingDataSource` 识别 `*.hdslb.com` 字幕直链并绕开分片流引擎按需将 B 站 BCC JSON 透明转译为标准 WebVTT 供 Media3 渲染。
+- **2D 共面零对焦跳变 + 独立弹幕景深**：移除 `Captions` 与 `BiliDanmakuOverlay` 原有硬编码 `+4 dp` 强制前置；2D 视频下字幕与弹幕默认均为 `0 dp` 与银幕共面（`3D 字幕前置景深` 仅在 3D 播放下生效），并新增完全解耦的 `弹幕景深`（`0–24 dp`，默认贴合画面）。
+- **银幕上方纯浮空弹幕**：挂载于银幕顶边正上方的透明不可触控 `Augment`（`MakeAugmentNonTouchable()`），支持 `2–5 行` 有界高度、按实际视频高度等比缩放字号并自下而上排布、静止弹幕并入防碰撞滚动轨道避免窄条重叠、左右 `9%` GPU `DstIn` 柔羽渐隐消除硬裁切，以及 `0°–35°` 绕底边 X 轴可调上方倾角（默认 `0°` 竖直共面）；所有弹幕外观与空间参数均接入 Tier 3 `GlobalCinemaPrefs` 全局持久化，画内默认亮度提升至 `100%`、不透明度 `85%` 并采用原生 Medium 500 / SemiBold 600 字重。

@@ -34,8 +34,8 @@ android {
         applicationId = "dev.njzy.purevideo"
         minSdk = 35
         targetSdk = 35
-        versionCode = 141
-        versionName = "1.0.41"
+        versionCode = 142
+        versionName = "1.0.42"
 
         testInstrumentationRunner = "dev.njzy.purevideo.DiscTestRunner"
         ndk { abiFilters.add("arm64-v8a") }
