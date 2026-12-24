@@ -1,41 +1,49 @@
-# PureVideo v1.0.38 · 正式版验收报告与里程碑总表
+# PureVideo v1.0.40 · 正式版验收报告与里程碑总表
 
-2026-12-23 · 目标平台：PICO Space Pro (`B3110` / Android API 35 / `arm64-v8a`)  
+2026-12-24 · 目标平台：PICO Space Pro (`B3110` / Android API 35 / `arm64-v8a`)  
 技术栈：Kotlin `2.1.20` · Jetpack Compose Spatial · PICO Spatial SDK `6.3.4` · Media3 `1.6.1` · `PureMvc.aar`（`SpaceMvcEngine` 多线程 3D MVC + Triple-Buffered GLES 3.0）· 原生 `libpureass.so`（`libass 0.17.3 + harfbuzz + fribidi + freetype`）· `smbj 0.14.0`（4 路无锁并行 SMB 3.1.1 + 32 MiB LRU）· FFmpeg JNI  
-包名：`dev.njzy.purevideo` · 版本：**`1.0.38` (`versionCode = 138`)** · R8 Release + APK Signature Scheme v3 + 全量 16 KiB 对齐
+包名：`dev.njzy.purevideo` · 版本：**`1.0.40` (`versionCode = 140`)** · R8 Release + APK Signature Scheme v3 + 全量 16 KiB 对齐
 
 > 早期版本的完整功能细节、B3110 硬件探针数据与历史截图矩阵已全部归档至 **[docs/CHANGELOG.md](docs/CHANGELOG.md)**。
 
 ---
 
-## 1. 当前正式版交付与完整性校验（`v1.0.38`）
+## 1. 当前正式版交付与完整性校验（`v1.0.40`）
 
 | 校验项 | 结果 |
 | --- | --- |
-| **Release APK 大小** | `24,557,627` 字节（`23.42 MiB`） |
-| **SHA-256** | `94039bbc05ac3bc8ba978612dbd9b2135e704b6a7fc173b34b729302f58f6119` |
-| **包体元数据（`aapt2`）** | `dev.njzy.purevideo` · `versionName = 1.0.38` · `versionCode = 138` · `minSdk = 35` · `targetSdk = 35` · 5 档多密度图标（`mdpi..xxxhdpi`） |
+| **Release APK 大小** | `25,084,331` 字节（`23.92 MiB`） |
+| **SHA-256** | `9eda96a7687fefb0c24fcaf698dd4d241fe04300ba3092192631395a81bda3ca` |
+| **包体元数据（`aapt2`）** | `dev.njzy.purevideo` · `versionName = 1.0.40` · `versionCode = 140` · `minSdk = 35` · `targetSdk = 35` · 5 档多密度图标（`mdpi..xxxhdpi`） |
 | **签名与 16 KiB 对齐** | `apksigner verify` v3 PASS · `zipalign -c -P 16 4` PASS · 全部 7 个 `arm64-v8a` `.so`（含 `libpureass.so`、`libpuremvc.so`、`libedge264mvc.so`）均为 `PT_LOAD 0x4000` |
-| **JVM 单元测试** | **92 / 92 PASS**（`0 failures`, `0 errors`, `0 skipped`，Release & Debug 全量通过） |
+| **JVM 单元测试** | **152 / 152 PASS**（`0 failures`, `0 errors`, `0 skipped`，Release & Debug 全量通过） |
 
 ---
 
-## 2. `v1.0.34`–`v1.0.38` 核心升级与真机实证概要
+## 2. `v1.0.39`–`v1.0.40` 核心升级与实测概要
 
-1. **统一分辨率数据源与宽幅精准分档（`v1.0.38`）**：引入 `VideoResolutionTracker` / `resolveCanonicalVideoDimensions()` / `formatVideoResolutionBadge()` / `formatVideoSourceInfo()`，统一底控与右侧技术面板对 `8K/4K/2K/1080P/720P`（含 2.39:1 宽幅裁切）的判定；4K 杜比视界在 B3110 硬解输出 `2560×1440` 时底控准确保留 `4K`，右侧诊断透明标注 `3840 × 2160（解码输出 2560×1440）`。
-2. **2D & 3D MVC 自动去黑边防抖锁死 + 非 BT.2020 HDR 兜底（`v1.0.37`）**：2D `Eyes.kt` 升级 `36×144` FBO、侧翼抗字幕/噪点采样、标准画幅吸附与单调时钟防抖（`2.2s` 首锁、禁止暗场加深、`3.5s` IMAX 解锁、`10s` 冷却期、`initialActive` 重建继承）；3D MVC `SpaceMvcEngine`（`PureMvc.aar`）严禁检测失败返回 `0.0f`（必须返回 `false` 保持锁定），并落地 `2.40:1` 吸附与 `~3s` 解锁/`~9s` 冷却期；保留 `uBt2020 == 0` 非 BT.2020 PQ/HLG 原色直通兜底。
-3. **B3110 真机 5 项实测根修（`v1.0.36`）**：杜比视界 DM v4.0（`BT.2020 + POWER gamma 2.16`）开特效改走 `DV_RGBA16F + SCRGB_LINEAR (0x3350)` 与 `pow(sampled, 2.16) → bt2020ToExtendedSrgbLinear()`，与零拷贝色差降至 `~1.3/255`；摘下头显自动暂停仅认 `TYPE_PROXIMITY`（`450 ms`）+ `ACTION_SCREEN_OFF`，消除多窗口误停；补齐 Emby `EnableThemeSongs/Videos` + 伪 `theme.strm` 提取隐藏 + 跨主机 302 剥离鉴权头；修复合并动画库空封面回退与 Android 16 `ImageDecoder` 解码；补齐 5 档多密度图标。
-4. **纯黑影院定向空间幕布动效（`v1.0.35`）**：改用程序化 `-Z → +Z` 极轴球体与 `PICO_BITMAP_TEXTURE_V_FLIPPED = true`，实现开启前→后包裹（`760 ms`）、关闭后→前消散（`680 ms`）的单 Stage 零闪过渡。
-5. **CaptionBar 显隐联动与窗口比例收敛（`v1.0.34`）**：`CaptionBarType`（`Default` / `AutomaticHide`）随控条同步显隐；严格执行 `NonUniformResizable → resizeCurrentWindowContainer → 收敛 → UniformResizable` 根除比例锁死空隙。
+1. **B 站完整三期空间影院升级（`v1.0.40`）**：
+   - **播放稳定性 99%+**：模块化拆分 `core/source/bili/*`，打通 PGC 番剧/电影/纪录片与 `clip_info_list` 片头片尾跳过、多 CDN UPOS 优先打分与 `ResilientChunkedDataSource` 字节级无黑屏热切、SDR `hev1` 避坑（Media3 `HevcConfig` 崩溃自动降级）与 RSA-OAEP `CorrespondPath` 静默 Cookie 续期。
+   - **6 大空间频道与直播**：`推荐 / 发现（1:1 空间玻璃与 20 枚多色分区矢量图标） / 直播（HLS + WebSocket 90 Hz 实时弹幕） / 热门 / 动态 / 我的`（个人中心、历史、收藏、稍后再看、追番/追剧、UP 主空间、Apple TV 风格视频详情页与 5 分类搜索）。
+   - **全链路互动闭环与 TV/HD 扫码授权**：升级 `passport-tv-login/qrcode/auth_code` 单次同时签发 `access_key` + Web Cookie，投币/三连/点赞优先走 `app.bilibili.com` + `AppSign` 根治 Web `-403`；详情页与播放器右翼评论栏状态通过 `Library.biliInteractionCache` 双向实时同步。
+2. **立体空间交互动效、程序化音效与全端光学精修（`v1.0.40`）**：
+   - Emby 收藏与 B 站赞/币/藏/追番/三连接入无裁切全画布 `zOffset` 悬浮 `Augment` 3D 爆发动画（双层光波 + 星芒 + 星尘 + 翻转鎏金硬币 + 三连错峰级联）与 48 kHz 程序化音效；`MakeAugmentNonTouchable()` 根治屏后柔光拦截左右翼眼控死区；退出播放器返回主页改用 `waitingBrowseWindowSettle` 消除窗口缩放卡顿；深炭黑 `ObsidianSheet` 与垂直居中光球加载。
+3. **3D 蓝光原盘 ISO Seek 根修 + 4 项真机体验根修（`v1.0.40`）**：
+   - `BdavDemuxer` 双 PID SSIF 二分寻址 + `4.5 MiB` DEP 余量 + 商用 Open-GOP `SPS/SEI` 随机接入点识别 + `SmbMvcBlockSource.cancelPrefetchOnSeek()` 彻底修复 3D ISO 拖进度条卡死；
+   - 新增 `PendingSeekTracker` 乐观 Seek 锚定防弹回、`BandwidthMeterSampler` 全协议实时网速与 `350 ms` 防闪胶囊、媒体库刷新/排序稳定条目 Key（消除旧封面串槽位）、`SliderDragArbiter` 方向仲裁解决字幕面板滑块吞噬滚动。
+4. **蓝牙键盘 / 遥控器快捷键与 B 站 90 Hz VSync 丝滑弹幕（`v1.0.39`）**：
+   - 纯逻辑 `KeyboardShortcuts.kt` + `AttachKeyboardShortcutWindowBridge()` 覆盖主窗与全部 `Augment`/`BasicSheet` 子窗口，严格遵循 `hasWindowFocus()` 与三层输入法安全隔离；B 站银幕弹幕升级为 `withFrameNanos` 锁相单调时钟 + 离屏描边精灵缓存 + 有状态不追尾分轨调度。
 
 ---
 
-## 3. 版本演进里程碑总表（`v1.0.0` → `v1.0.38`）
+## 3. 版本演进里程碑总表（`v1.0.0` → `v1.0.40`）
 
 > 每版详尽技术细节、硬件实证与历史实拍链接请查阅 **[docs/CHANGELOG.md](docs/CHANGELOG.md)**。
 
 | 版本 | `versionCode` | 核心里程碑 |
 | --- | :---: | --- |
+| **v1.0.40** | 140 | B 站完整三期空间升级（99%+ 播放稳定性 / 6 频道与直播实时弹幕 / TV/HD 扫码授权与全互动闭环）· 3D 蓝光 ISO 双 PID/Open-GOP Seek 根修 · 立体空间爆发交互动效与程序化音效 · 屏后柔光非触摸穿透修复左右翼眼控死区 · 刷新封面防串槽位 / 字幕滑块滚动仲裁 / 乐观 Seek 防回弹与实时网速胶囊（152 单测） |
+| **v1.0.39** | 139 | 蓝牙键盘 / 遥控器全套快捷键（播放器 + 媒体库轻量导航 + PICO OS 6 `Augment`/`Sheet` 子窗口桥接 + 多窗口与输入法安全隔离）· B 站弹幕 90 Hz VSync 锁相单调时钟 + 离屏描边精灵缓存（97 单测） |
 | **v1.0.38** | 138 | 统一底控与右侧诊断分辨率单一真相来源（`VideoResolutionTracker`）· 补齐 `8K/4K/2K/1080P/720P` 宽幅精准分档与解码缩放透明标注（92 单测） |
 | **v1.0.37** | 137 | 彻底根治自动去黑边频繁闪烁与窗口跳变（2D `Eyes.kt` `36×144` FBO + 单调防抖锁死 + 重建继承；3D MVC `PureMvc.aar` 禁返 `0.0f` + `2.40:1` 吸附 + 冷却期）· 补齐非 BT.2020 PQ/HLG 原色兜底 |
 | **v1.0.36** | 136 | B3110 真机 5 项实测根修：杜比视界 DM v4.0 (`BT.2020 + gamma 2.16`) 开特效走 `DV_RGBA16F + SCRGB_LINEAR`（色差降至 `~1.3/255`）· 自动暂停仅认 `TYPE_PROXIMITY` + `ACTION_SCREEN_OFF` 免疫透视多窗口误停 · Emby 主题曲 + 伪 `theme.strm` 隐藏 · 合并动画库季封面回退 + `ImageDecoder` · 5 档多密度图标 |

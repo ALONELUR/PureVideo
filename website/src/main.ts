@@ -12,6 +12,7 @@ import {
   SVG_COPY,
   SVG_DOWNLOAD,
   SVG_EXTERNAL,
+  SVG_GITHUB,
 } from './components/icons';
 import {
   copyToClipboard,
@@ -78,6 +79,7 @@ function renderPage(lang: Lang): string {
 
   const hasDirectDownload = hasLink(cfg.links.downloadUrl);
   const hasReleases = hasLink(cfg.links.githubReleasesUrl);
+  const hasRepo = hasLink(cfg.links.githubRepoUrl);
   const hasChangelog = hasLink(cfg.links.changelogUrl);
   const hasCommunity = hasLink(cfg.links.communityUrl);
   const hasFeedback = hasLink(cfg.links.feedbackUrl);
@@ -95,6 +97,11 @@ function renderPage(lang: Lang): string {
   const navCtaText = hasDirectDownload ? t.nav.ctaDownload : t.nav.ctaInstall;
 
   const secondaryLinksHtml: string[] = [];
+  if (hasRepo) {
+    secondaryLinksHtml.push(
+      `<a class="btn btn-subtle glass-gaze" href="${escapeHtml(cfg.links.githubRepoUrl)}" target="_blank" rel="noopener noreferrer">${SVG_GITHUB}<span>${escapeHtml(t.download.btnSource)}</span>${SVG_EXTERNAL}</a>`,
+    );
+  }
   if (hasReleases) {
     secondaryLinksHtml.push(
       `<a class="btn btn-subtle glass-gaze" href="${escapeHtml(cfg.links.githubReleasesUrl)}" target="_blank" rel="noopener noreferrer"><span>${escapeHtml(t.download.btnReleases)}</span>${SVG_EXTERNAL}</a>`,
@@ -149,6 +156,11 @@ function renderPage(lang: Lang): string {
         </nav>
 
         <div class="nav-island nav-actions">
+          ${
+            hasRepo
+              ? `<a class="nav-icon-link" href="${escapeHtml(cfg.links.githubRepoUrl)}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(t.nav.githubLabel)}" title="${escapeHtml(t.nav.githubLabel)}">${SVG_GITHUB}</a>`
+              : ''
+          }
           ${renderLangToggleButton(lang, t.nav.langToggleLabel)}
           <a class="nav-cta" href="${escapeHtml(navCtaHref)}" ${navCtaAttrs}>
             <span>${escapeHtml(navCtaText)}</span>
@@ -580,7 +592,14 @@ function renderPage(lang: Lang): string {
         </div>
 
         <div class="footer-bottom">
-          <span>${escapeHtml(t.footer.copyright)} · ${escapeHtml(cfg.version)}</span>
+          <div class="footer-bottom-left">
+            <span>${escapeHtml(t.footer.copyright)} · ${escapeHtml(cfg.version)}</span>
+            ${
+              hasRepo
+                ? `<span class="footer-bottom-sep" aria-hidden="true">·</span><a class="footer-source-link" href="${escapeHtml(cfg.links.githubRepoUrl)}" target="_blank" rel="noopener noreferrer">${SVG_GITHUB}<span>${escapeHtml(t.footer.sourceLink)}</span><span class="credit-license">GPL-3.0</span></a>`
+                : ''
+            }
+          </div>
           ${renderLangToggleButton(lang, t.nav.langToggleLabel)}
         </div>
       </div>

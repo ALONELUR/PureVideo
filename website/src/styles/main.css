@@ -398,6 +398,25 @@ html[data-ambient-scene="hdr"] .site-header::before {
   padding: 4px 5px;
 }
 
+.nav-icon-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  color: var(--ink-secondary);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+  transition: background-color 0.22s var(--ease-apple), color 0.22s var(--ease-apple);
+}
+
+.nav-icon-link:hover {
+  color: var(--ink-primary);
+  background: rgba(255, 255, 255, 0.09);
+}
+
 .lang-switch {
   display: inline-flex;
   align-items: center;
@@ -1656,6 +1675,29 @@ html[data-ambient-scene="hdr"] .site-header::before {
   color: var(--ink-tertiary);
 }
 
+.footer-bottom-left {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.footer-bottom-sep {
+  opacity: 0.35;
+}
+
+.footer-source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-secondary);
+  transition: color 0.2s var(--ease-apple);
+}
+
+.footer-source-link:hover {
+  color: var(--ink-primary);
+}
+
 /* ==========================================================================
    Touch / Mobile Breathing Animation
    ========================================================================== */
@@ -1761,6 +1803,11 @@ html[data-ambient-scene="hdr"] .site-header::before {
     min-height: 36px;
     padding: 0 10px;
     font-size: 0.76rem;
+  }
+
+  .nav-icon-link {
+    width: 36px;
+    height: 36px;
   }
 
   .nav-cta {

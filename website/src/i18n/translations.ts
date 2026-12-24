@@ -29,6 +29,7 @@ export interface CopyDict {
     readonly specs: string;
     readonly ctaDownload: string;
     readonly ctaInstall: string;
+    readonly githubLabel: string;
     readonly langToggleLabel: string;
     readonly skipToContent: string;
   };
@@ -88,6 +89,7 @@ export interface CopyDict {
     readonly btnDirectDownload: string;
     readonly btnDownloadComing: string;
     readonly btnReleases: string;
+    readonly btnSource: string;
     readonly btnChangelog: string;
     readonly btnFeedback: string;
     readonly btnCommunity: string;
@@ -104,6 +106,7 @@ export interface CopyDict {
     readonly tagline: string;
     readonly creditsTitle: string;
     readonly copyright: string;
+    readonly sourceLink: string;
     readonly privacyNote: string;
   };
 }
@@ -123,6 +126,7 @@ export const TRANSLATIONS: Record<Lang, CopyDict> = {
       specs: '规格',
       ctaDownload: '下载 APK',
       ctaInstall: '安装指南',
+      githubLabel: 'GitHub 源码',
       langToggleLabel: '切换语言',
       skipToContent: '跳至正文',
     },
@@ -246,6 +250,7 @@ export const TRANSLATIONS: Record<Lang, CopyDict> = {
       btnDirectDownload: '下载 APK',
       btnDownloadComing: '即将开放直链下载',
       btnReleases: '历史版本',
+      btnSource: 'GitHub 源码',
       btnChangelog: '更新日志',
       btnFeedback: '问题反馈',
       btnCommunity: '交流社区',
@@ -265,6 +270,7 @@ export const TRANSLATIONS: Record<Lang, CopyDict> = {
       tagline: '为 PICO Space Pro 打造的纯净原生播放器。',
       creditsTitle: '开源致谢',
       copyright: 'PureVideo',
+      sourceLink: 'GitHub 源码',
       privacyNote: '凭据仅本地硬件加密存储，绝不上传私有片库信息。',
     },
   },
@@ -282,6 +288,7 @@ export const TRANSLATIONS: Record<Lang, CopyDict> = {
       specs: 'Specs',
       ctaDownload: 'Download APK',
       ctaInstall: 'Install',
+      githubLabel: 'GitHub Source',
       langToggleLabel: 'Switch language',
       skipToContent: 'Skip to content',
     },
@@ -409,6 +416,7 @@ export const TRANSLATIONS: Record<Lang, CopyDict> = {
       btnDirectDownload: 'Download APK',
       btnDownloadComing: 'Direct Download Coming Soon',
       btnReleases: 'Releases',
+      btnSource: 'Source Code',
       btnChangelog: 'Changelog',
       btnFeedback: 'Feedback',
       btnCommunity: 'Community',
@@ -428,6 +436,7 @@ export const TRANSLATIONS: Record<Lang, CopyDict> = {
       tagline: 'Pure spatial cinema for PICO Space Pro.',
       creditsTitle: 'Open-Source Acknowledgements',
       copyright: 'PureVideo',
+      sourceLink: 'GitHub Source',
       privacyNote: 'Credentials stay locally encrypted via Android Keystore AES-GCM.',
     },
   },
@@ -446,4 +455,5 @@ export const OPEN_SOURCE_CREDITS: readonly OpenSourceCredit[] = [
   { name: 'libbluray', license: 'LGPL-2.1', url: 'https://www.videolan.org/developers/libbluray.html' },
   { name: 'libass', license: 'ISC', url: 'https://github.com/libass/libass' },
   { name: 'SMBJ', license: 'Apache-2.0', url: 'https://github.com/hierynomus/smbj' },
+  { name: 'PiliPlus', license: 'GPL-3.0', url: 'https://github.com/bggRGjQaUbCoE/PiliPlus' },
 ];

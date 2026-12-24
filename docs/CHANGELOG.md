@@ -7,7 +7,7 @@
 
 ## `v1.0.40` B 站三期完整空间升级（99%+ 播放稳定性 / 6 频道与直播 / 全互动闭环）+ 4 项真机体验根修
 
-> 正式版 `v1.0.40` (`versionCode = 140`) · 完整落地 B 站三期空间影院升级，并集中根修用户 B3110 真机实测 4 项高频体验痛点。
+> 正式版 `v1.0.40` (`versionCode = 140`) · 字节数 `25,084,331` B（`23.92 MiB`） · SHA-256 `9eda96a7687fefb0c24fcaf698dd4d241fe04300ba3092192631395a81bda3ca` · JVM 单测 `152 / 152 PASS` · 完整落地 B 站三期空间影院升级、3D 蓝光 ISO Seek 根修、立体空间爆发交互动效与真机高频体验痛点修复。
 
 1. **B 站 Phase 1 — 播放成功率 99%+、PGC 番剧影视、多 CDN 热切与 Cookie 自动续期（`core/source/bili/*` / `player/Media.kt` / `ui/Cinema.kt`）**
    - **模块化拆分与架构解耦**：将 `Bili.kt` 拆分为 `BiliModels`、`BiliWbi`、`BiliAuth`、`BiliClient`、`BiliCdnSelector`、`BiliPlayUrl`、`BiliPgc`、`BiliFeed`、`BiliPersonal`、`BiliLive`、`BiliLiveDanmaku`、`BiliActions`、`BiliParsers` 独立子模块，为未来 v2 QuickJS 插件体系保持干净契约边界。
