@@ -1122,6 +1122,7 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
     fun performBiliTriple() {
         if (!requireBiliLoggedInForInteraction() || biliInteractionBusy) return
         val bvid = t.item.id
+        val aid = t.item.aid
         if (!bvid.startsWith("BV")) return
         val prev = biliInteraction
         val optimistic = applyOptimisticInteraction(prev, InteractionAction.TRIPLE)
@@ -1131,7 +1132,7 @@ class Session(val l: Library, initialTarget: PlaybackTarget) {
         biliInteractionBusy = true
         touch()
         l.scope.launch {
-            val res = withContext(Dispatchers.IO) { activeBili().tripleArchive(bvid) }
+            val res = withContext(Dispatchers.IO) { activeBili().tripleArchive(bvid, aid) }
             val resolved = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.TRIPLE)
             biliInteraction = resolved
             if (res.ok) {

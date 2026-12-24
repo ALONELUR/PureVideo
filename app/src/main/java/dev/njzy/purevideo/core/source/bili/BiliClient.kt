@@ -48,6 +48,9 @@ class BiliClient(
     val csrf: String
         get() = extractCookieValueRaw(credentials.cookie, "bili_jct")
 
+    val accessKey: String
+        get() = credentials.accessKey
+
     val currentBuvid3: String
         get() {
             ensureFingerprint()
@@ -388,6 +391,53 @@ class BiliClient(
         form: Map<String, String>,
         referer: String = BILI_HOME,
     ): JSONObject = postFormInternal(fullUrl, form, referer, allowHeal = true)
+
+    /**
+     * Executes an AppSign-authenticated POST against `https://app.bilibili.com/<path>` using `access_key`.
+     * Matches PiliPlus's App API channel for `x/v2/view/coin/add`, `x/v2/view/like`, and `x/v2/view/like/triple`.
+     */
+    fun postAppForm(
+        path: String,
+        params: Map<String, String>,
+    ): JSONObject {
+        val ak = credentials.accessKey
+        if (ak.isBlank()) {
+            return JSONObject().put("code", -101).put("message", "missing_access_key")
+        }
+        val payload = LinkedHashMap<String, String>(params.size + 4)
+        payload.putAll(params)
+        payload["access_key"] = ak
+        val signed = signBiliAppParams(payload, nowSec = clockMs() / 1000L)
+        val body =
+            FormBody.Builder()
+                .apply {
+                    signed.forEach { (k, v) -> add(k, v) }
+                }
+                .build()
+        val req =
+            Request.Builder()
+                .url(safe(BILI_APP_API + path.trimStart('/')))
+                .post(body)
+                .header("User-Agent", BILI_USER_AGENT)
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
+                .header("Referer", BILI_HOME)
+                .build()
+        val (httpCode, bodyText) =
+            client.newCall(req).execute().use { r ->
+                r.code to (r.body?.string().orEmpty())
+            }
+        if (httpCode !in 200..299) {
+            runCatching { Log.w("PureVideoBili", "postAppForm HTTP $httpCode path=/$path") }
+            throw Failure("B 站提交失败 · HTTP $httpCode")
+        }
+        val json = runCatching { JSONObject(bodyText) }.getOrDefault(JSONObject())
+        val code = json.optInt("code", 0)
+        if (code != 0) {
+            val msg = json.optString("message").ifBlank { json.optString("msg") }
+            runCatching { Log.w("PureVideoBili", "postAppForm code=$code msg=$msg path=/$path") }
+        }
+        return json
+    }
 
     private fun postFormInternal(
         fullUrl: String,

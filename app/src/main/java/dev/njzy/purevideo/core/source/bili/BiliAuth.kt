@@ -13,6 +13,7 @@ import java.security.spec.MGF1ParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.Locale
+import java.util.TreeMap
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -131,6 +132,57 @@ fun generateBiliUuid(nowMs: Long = System.currentTimeMillis()): String {
 
 fun generateFallbackBuvid3(): String = "${UUID.randomUUID().toString().uppercase(Locale.US)}infoc"
 
+/** Public Android-HD / TV OAuth client credentials used by open-source Bilibili clients (PiliPlus / BV). */
+internal const val BILI_APP_KEY = "dfca71928277209b"
+internal const val BILI_APP_SEC = "b5475a8825547a4fc26c7d518eaaa02e"
+
+private fun percentEncodeRfc3986(raw: String): String =
+    URLEncoder.encode(raw, "UTF-8")
+        .replace("+", "%20")
+        .replace("*", "%2A")
+        .replace("%7E", "~")
+
+/**
+ * Pure JVM Bilibili App API parameter signer (`appkey` + `ts` + `md5(sorted_query + appsec)`).
+ * Returns a deterministic sorted map containing the original parameters plus `appkey`, `ts`, and `sign`.
+ */
+fun signBiliAppParams(
+    params: Map<String, String>,
+    appKey: String = BILI_APP_KEY,
+    appSec: String = BILI_APP_SEC,
+    nowSec: Long = System.currentTimeMillis() / 1000L,
+): LinkedHashMap<String, String> {
+    val base = TreeMap<String, String>()
+    params.forEach { (k, v) -> if (k != "sign") base[k] = v }
+    base["appkey"] = appKey
+    base["ts"] = nowSec.toString()
+    val encodedQuery =
+        base.entries.joinToString("&") { (k, v) ->
+            "${percentEncodeRfc3986(k)}=${percentEncodeRfc3986(v)}"
+        }
+    val digest = MessageDigest.getInstance("MD5").digest((encodedQuery + appSec).toByteArray(Charsets.UTF_8))
+    val sign = digest.joinToString("") { "%02x".format(it) }
+    val out = LinkedHashMap<String, String>(base.size + 1)
+    out.putAll(base)
+    out["sign"] = sign
+    return out
+}
+
+/** Pure JVM parser for `data.cookie_info.cookies` returned by `/x/passport-tv-login/qrcode/poll`. */
+fun parseTvQrCookies(cookieInfo: JSONObject?): String {
+    val arr = cookieInfo?.optJSONArray("cookies") ?: return ""
+    val pairs = mutableListOf<String>()
+    for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val name = obj.optString("name").trim()
+        val value = obj.optString("value").trim()
+        if (name.isNotEmpty() && value.isNotEmpty()) {
+            pairs += "$name=$value"
+        }
+    }
+    return mergeCookies(pairs.joinToString("; "))
+}
+
 /**
  * Computes Bilibili's official `GenWebTicket` HMAC-SHA256 `hexsign` (`key = "XgwSnGZ1p"`, `msg = "ts$tsSec"`).
  */
@@ -213,11 +265,51 @@ object BiliAuth {
     }
 
     fun generateQr(): JSONObject {
+        // Primary: TV / Android-HD QR login — yields BOTH App `access_key` AND full Web cookies in one scan!
+        val tvResult =
+            runCatching {
+                val signed =
+                    signBiliAppParams(
+                        mapOf(
+                            "local_id" to "0",
+                            "platform" to "android",
+                            "mobi_app" to "android_hd",
+                        )
+                    )
+                val query =
+                    signed.entries.joinToString("&") { (k, v) ->
+                        "${percentEncodeRfc3986(k)}=${percentEncodeRfc3986(v)}"
+                    }
+                val req =
+                    Request.Builder()
+                        .url(safe("${BILI_TV_QR_API}auth_code?$query"))
+                        .post(ByteArray(0).toRequestBody())
+                        .header("User-Agent", BILI_USER_AGENT)
+                        .build()
+                client.newCall(req).execute().use { r ->
+                    if (r.code !in 200..299) return@use null
+                    val root = JSONObject(r.body?.string().orEmpty())
+                    if (root.optInt("code", -1) != 0) return@use null
+                    val data = root.optJSONObject("data") ?: return@use null
+                    val qrUrl = data.optString("url").trim()
+                    val authCode = data.optString("auth_code").trim()
+                    if (qrUrl.isBlank() || authCode.isBlank()) return@use null
+                    JSONObject()
+                        .put("url", qrUrl)
+                        .put("qrcode_key", "tv:$authCode")
+                }
+            }.getOrNull()
+        if (tvResult != null) return tvResult
+
+        // Fallback: legacy Web QR login
         val (_, text) = getRaw(BILI_QR_API + "generate", BILI_BROWSER_HEADERS)
         return JSONObject(text).getJSONObject("data")
     }
 
     fun pollQr(qrcodeKey: String): Pair<Int, SourceInstance?> {
+        if (qrcodeKey.startsWith("tv:")) {
+            return pollTvQr(qrcodeKey.removePrefix("tv:"))
+        }
         val pollUrl = url(BILI_QR_API + "poll", "qrcode_key" to qrcodeKey)
         val req =
             Request.Builder()
@@ -257,6 +349,64 @@ object BiliAuth {
                     name = "B 站 · " + nav.optString("uname").ifBlank { "用户" },
                     secret = creds.encodeSecret(),
                     accountScope = nav.optString("mid"),
+                )
+        }
+    }
+
+    private fun pollTvQr(authCode: String): Pair<Int, SourceInstance?> {
+        val signed =
+            signBiliAppParams(
+                mapOf(
+                    "auth_code" to authCode.trim(),
+                    "local_id" to "0",
+                )
+            )
+        val query =
+            signed.entries.joinToString("&") { (k, v) ->
+                "${percentEncodeRfc3986(k)}=${percentEncodeRfc3986(v)}"
+            }
+        val req =
+            Request.Builder()
+                .url(safe("${BILI_TV_QR_API}poll?$query"))
+                .post(ByteArray(0).toRequestBody())
+                .header("User-Agent", BILI_USER_AGENT)
+                .build()
+        client.newCall(req).execute().use { r ->
+            val root = JSONObject(r.body?.string().orEmpty())
+            val code = root.optInt("code", -1)
+            // TV QR poll codes: 0=success, 86039=unscanned, 86090=scanned waiting confirm, 86038=expired
+            if (code != 0) return code to null
+            val data = root.optJSONObject("data") ?: return -1 to null
+            val accessToken = data.optString("access_token").trim()
+            val refreshToken = data.optString("refresh_token").trim()
+            val mergedCookie = parseTvQrCookies(data.optJSONObject("cookie_info"))
+            val fallbackMid = data.optLong("mid", 0L).takeIf { it > 0L }?.toString().orEmpty()
+
+            val nav =
+                runCatching {
+                    val (_, navText) =
+                        getRaw(
+                            BILI_API + "web-interface/nav",
+                            BILI_BROWSER_HEADERS + ("Cookie" to mergedCookie),
+                        )
+                    JSONObject(navText).optJSONObject("data")
+                }.getOrNull()
+            val uname = nav?.optString("uname").orEmpty().ifBlank { "用户" }
+            val resolvedMid = nav?.optString("mid").orEmpty().ifBlank { fallbackMid }
+
+            val creds =
+                BiliCredentials(
+                    cookie = mergedCookie,
+                    refreshToken = refreshToken,
+                    accessKey = accessToken,
+                    lastCookieCheckMs = System.currentTimeMillis(),
+                )
+            return 0 to
+                SourceInstance(
+                    kind = Kind.BILI,
+                    name = "B 站 · $uname",
+                    secret = creds.encodeSecret(),
+                    accountScope = resolvedMid,
                 )
         }
     }

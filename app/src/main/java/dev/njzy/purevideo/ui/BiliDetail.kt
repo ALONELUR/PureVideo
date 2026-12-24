@@ -230,6 +230,7 @@ fun BiliUgcDetailView(
     fun triggerTriple() {
         if (!requireLoggedInOrToast() || interactionBusy) return
         val bvid = meta.bvid.ifBlank { hero.id }
+        val aid = meta.aid.ifBlank { hero.aid }
         val prev = interaction
         val optimistic = applyOptimisticInteraction(prev, InteractionAction.TRIPLE)
         interactionMutationGen++
@@ -237,7 +238,7 @@ fun BiliUgcDetailView(
         interaction = optimistic
         interactionBusy = true
         l.scope.launch {
-            val res = withContext(Dispatchers.IO) { l.shelf.bili.tripleArchive(bvid) }
+            val res = withContext(Dispatchers.IO) { l.shelf.bili.tripleArchive(bvid, aid) }
             val resolved = resolveInteractionOutcome(prev, optimistic, res, InteractionAction.TRIPLE)
             interaction = resolved
             if (res.ok) {

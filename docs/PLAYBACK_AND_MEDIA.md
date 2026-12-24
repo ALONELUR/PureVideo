@@ -158,6 +158,7 @@
 - **发现页 20/20 分区接口迁移（`BiliFeed.kt`）**：旧接口 `x/web-interface/dynamic/region` 已全面返回 `-404 啥都木有`。必须使用 **`x/web-interface/ranking/v2`（首选，覆盖 18/20 分区）+ `x/web-interface/newlist`（兜底与翻页，覆盖 `番剧 13` / `国创 167` 等全部分区）** 双解析器。
 - **直播拉流、`-352` 自愈与 Cookie 续期（`BiliLive.kt` / `BiliClient.kt` / `BiliAuth.kt`）**：补齐 `buvid3/4`、`b_nut`、`b_lsid`、`_uuid` 与 `dm_img_*` WBI 指纹；遇 `-352` / `412` 自动刷新 WBI 密钥与风控 Cookie 并重试一次；扫码登录持久化 `refresh_token`，支持 RSA-OAEP `CorrespondPath` 静默续期；直播间支持 HLS 多线热切与 `BiliLiveDanmakuClient`（WSS + Brotli/Zlib 解压 + 90 Hz 实时弹幕）。
 - **PGC 追番状态一致性（`BiliPgc.kt`）**：`pgc/view/web/season` 主体详情默认不返回个人追番态，必须并行查询 `pgc/view/web/season/user/status` 并合并 `follow` 状态，确保详情页「追番 / 已追番」准确回显。
+- **B 站投币 / 三连风控红线（`BiliAuth.kt` / `BiliClient.kt` / `BiliActions.kt`，`v1.0.40`）**：B 站 Web 端 `/x/web-interface/coin/add` 与 `/x/web-interface/archive/like/triple` 对纯 Web 扫码 Cookie 普遍返回 `-403 账号异常,操作失败`（即便携带 `bili_ticket`、`buvid_fp` 与 `ExClimbWuzhi` 激活）。扫码登录统一升级为 `passport-tv-login/qrcode/auth_code` + `poll`（一次扫码同时拿 `access_key` 与完整 Web Cookie），投币 / 三连 / 点赞优先走 `https://app.bilibili.com/x/v2/view/{coin/add, like/triple, like}` + `AppSign` 表单签名（注意 App 端 `like` 参数约定 `0 = 点赞`、`1 = 取消赞`）。
 
 ---
 

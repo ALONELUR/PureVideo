@@ -512,15 +512,32 @@ class BiliActions(private val client: BiliClient) {
 
     fun likeArchive(bvid: String, like: Boolean, aid: String = ""): BiliActionResult {
         val action = if (like) InteractionAction.LIKE else InteractionAction.UNLIKE
-        val (csrf, err) = requireCsrf()
-        if (err != null || csrf == null) return err!!
         val cleanBvid = bvid.trim()
         if (!cleanBvid.startsWith("BV")) {
             return BiliActionResult(ok = false, message = "无效的视频编号")
         }
-        val ref = "${BILI_HOME}video/$cleanBvid"
+        val ref = "${BILI_HOME}video/$cleanBvid/"
         return runCatching {
             val resolvedAid = resolveNumericAid(cleanBvid, aid)
+            // Primary (App API when TV/HD QR access_key is available): mirrors PiliPlus `x/v2/view/like`
+            if (client.accessKey.isNotBlank() && resolvedAid.isNotBlank()) {
+                val appResp =
+                    client.postAppForm(
+                        "x/v2/view/like",
+                        mapOf(
+                            "aid" to resolvedAid,
+                            "like" to if (like) "0" else "1",
+                        ),
+                    )
+                if (appResp.optInt("code", -1) == 0) {
+                    val toast =
+                        appResp.optJSONObject("data")?.optString("toast").orEmpty().trim()
+                            .ifBlank { if (like) "已点赞" else "已取消点赞" }
+                    return@runCatching BiliActionResult(ok = true, message = toast, code = 0)
+                }
+            }
+            val (csrf, err) = requireCsrf()
+            if (err != null || csrf == null) return@runCatching err!!
             var resp =
                 client.postForm(
                     BILI_API + "web-interface/archive/like",
@@ -551,8 +568,6 @@ class BiliActions(private val client: BiliClient) {
         selectLike: Boolean = true,
         aid: String = "",
     ): BiliActionResult {
-        val (csrf, err) = requireCsrf()
-        if (err != null || csrf == null) return err!!
         val cleanBvid = bvid.trim()
         if (!cleanBvid.startsWith("BV")) {
             return BiliActionResult(ok = false, message = "无效的视频编号")
@@ -561,8 +576,32 @@ class BiliActions(private val client: BiliClient) {
         val ref = "${BILI_HOME}video/$cleanBvid/"
         return runCatching {
             val resolvedAid = resolveNumericAid(cleanBvid, aid)
-            // Official Bilibili Web coin/add reliably expects numeric aid + cross_domain=true;
-            // fall back to bvid-only form if -400 is ever returned.
+            // Primary (App API via TV/HD QR access_key): avoids Web `/x/web-interface/coin/add` -403 risk block
+            if (client.accessKey.isNotBlank() && resolvedAid.isNotBlank()) {
+                val appResp =
+                    client.postAppForm(
+                        "x/v2/view/coin/add",
+                        mapOf(
+                            "aid" to resolvedAid,
+                            "multiply" to clamped.toString(),
+                            "select_like" to if (selectLike) "1" else "0",
+                        ),
+                    )
+                val parsedApp =
+                    parsePostResult(
+                        appResp,
+                        InteractionAction.COIN,
+                        if (selectLike) "已投 $clamped 枚硬币并点赞" else "已投 $clamped 枚硬币",
+                    )
+                return@runCatching if (parsedApp.ok) {
+                    val likedByCoin = appResp.optJSONObject("data")?.optBoolean("like", selectLike) ?: selectLike
+                    parsedApp.copy(tripleLike = likedByCoin, tripleCoin = true, tripleMultiply = clamped)
+                } else {
+                    parsedApp
+                }
+            }
+            val (csrf, err) = requireCsrf()
+            if (err != null || csrf == null) return@runCatching err!!
             val primaryForm =
                 if (resolvedAid.isNotBlank()) {
                     linkedMapOf(
@@ -595,6 +634,14 @@ class BiliActions(private val client: BiliClient) {
                         ),
                         ref,
                     )
+            }
+            if (resp.optInt("code", -1) == -403 && client.accessKey.isBlank()) {
+                return@runCatching BiliActionResult(
+                    ok = false,
+                    message = "请重新扫码登录以启用投币授权",
+                    requiresLogin = true,
+                    code = -403,
+                )
             }
             val parsed =
                 parsePostResult(
@@ -651,8 +698,6 @@ class BiliActions(private val client: BiliClient) {
     }
 
     fun tripleArchive(bvid: String, aid: String = ""): BiliActionResult {
-        val (csrf, err) = requireCsrf()
-        if (err != null || csrf == null) return err!!
         val cleanBvid = bvid.trim()
         if (!cleanBvid.startsWith("BV")) {
             return BiliActionResult(ok = false, message = "无效的视频编号")
@@ -661,12 +706,26 @@ class BiliActions(private val client: BiliClient) {
         return runCatching {
             val resolvedAid = resolveNumericAid(cleanBvid, aid)
             val resp =
-                client.postForm(
-                    BILI_API + "web-interface/archive/like/triple",
-                    buildBiliTripleForm(cleanBvid, csrf, aid = resolvedAid),
-                    ref,
-                )
+                if (client.accessKey.isNotBlank() && resolvedAid.isNotBlank()) {
+                    client.postAppForm("x/v2/view/like/triple", mapOf("aid" to resolvedAid))
+                } else {
+                    val (csrf, err) = requireCsrf()
+                    if (err != null || csrf == null) return@runCatching err!!
+                    client.postForm(
+                        BILI_API + "web-interface/archive/like/triple",
+                        buildBiliTripleForm(cleanBvid, csrf, aid = resolvedAid),
+                        ref,
+                    )
+                }
             val code = resp.optInt("code", -1)
+            if (code == -403 && client.accessKey.isBlank()) {
+                return@runCatching BiliActionResult(
+                    ok = false,
+                    message = "请重新扫码登录以启用一键三连授权",
+                    requiresLogin = true,
+                    code = -403,
+                )
+            }
             if (code != 0) {
                 val rawMsg = resp.optString("message").ifBlank { resp.optString("msg") }
                 return@runCatching BiliActionResult(

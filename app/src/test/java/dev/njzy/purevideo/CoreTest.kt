@@ -8978,5 +8978,39 @@ class CoreTest {
         assertEquals(creds.buvidFp, decoded.buvidFp)
         assertTrue(decoded.fingerprintCookie().contains("bili_ticket=${creds.biliTicket}"))
         assertTrue(decoded.fingerprintCookie().contains("buvid_fp=$fp"))
+
+        // TV/HD QR AppSign deterministic signing, cookie_info parser & access_key round-trip
+        val signed1 =
+            dev.njzy.purevideo.core.source.bili.signBiliAppParams(
+                mapOf("local_id" to "0", "mobi_app" to "android_hd", "platform" to "android", "sign" to "stale"),
+                nowSec = 1700000000L,
+            )
+        val signed2 =
+            dev.njzy.purevideo.core.source.bili.signBiliAppParams(
+                mapOf("platform" to "android", "local_id" to "0", "mobi_app" to "android_hd"),
+                nowSec = 1700000000L,
+            )
+        assertEquals(signed1["sign"], signed2["sign"])
+        assertEquals(32, signed1["sign"]?.length)
+        assertEquals("1700000000", signed1["ts"])
+        assertEquals(listOf("appkey", "local_id", "mobi_app", "platform", "ts", "sign"), signed1.keys.toList())
+
+        val tvCookies =
+            dev.njzy.purevideo.core.source.bili.parseTvQrCookies(
+                JSONObject(
+                    """{"cookies":[
+                        {"name":"SESSDATA","value":"sess_tv"},
+                        {"name":"bili_jct","value":"jct_tv"},
+                        {"name":"DedeUserID","value":"12345"}
+                    ]}"""
+                )
+            )
+        assertEquals("sess_tv", extractCookieValue(tvCookies, "SESSDATA"))
+        assertEquals("jct_tv", extractCookieValue(tvCookies, "bili_jct"))
+
+        val appCreds = creds.copy(accessKey = "ak_demo_token")
+        val appDecoded = dev.njzy.purevideo.core.source.bili.BiliCredentials.decodeSecret(appCreds.encodeSecret())
+        assertEquals("ak_demo_token", appDecoded.accessKey)
+        assertTrue(appDecoded.isLoggedIn)
     }
 }

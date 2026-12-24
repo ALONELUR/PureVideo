@@ -41,7 +41,8 @@
    - **空间细节与退出零卡顿切换**：补齐片头跳过胶囊与 Emby 多版本卡片 hover 防裁切内边距、B 站详情页单行动作条与评论入口 hover 反馈、`ObsidianSheet` 深炭黑烟熏玻璃与无裁切 `zOffset` 顺序、Emby 响应式刷新骨架屏（消除多区重叠）与垂直居中缓冲光球；退出播放器返回主页改用 `waitingBrowseWindowSettle` + `snapshotFlow` 实时收敛单次挂载与 `150 ms` 渐显，彻底消除双次重建卡顿。
 9. **3D 蓝光原盘 ISO Seek 根修与立体空间交互动效 + 音效（`SpaceMvcEngine` / `PureMvc.aar` / `SmbDataSource.kt` / `SpatialFeedback.kt` / `SpatialSoundEffects.kt`）**
    - **3D 蓝光 ISO 拖动进度条根修**：`BdavDemuxer` 补齐 `basePid + depPid` 双 PID SSIF 二分寻址（含时长比例首探、邻域容错与 `4.5 MiB` DEP 前置余量）及商用 Open-GOP `SPS (7)` / `recovery_point SEI (6)` 随机接入点识别 + 反卡死守卫，并新增 `SmbMvcBlockSource.cancelPrefetchOnSeek()` 保留热 LRU 仅断旧预读，彻底解决“网速够但加载不了”。
-   - **立体空间交互动效与程序化音效**：Emby 详情页收藏、B 站赞/币/藏/追番/三连全面回归克制中性烟熏玻璃底（仅图标宝石色点缀），接入无裁切非触摸悬浮 `Augment` 3D 爆发动画（双层光波 + 径向星芒 + 立体星尘 + 前弹图标 + 1/2 枚 `720°` 翻转鎏金硬币 + 三连错峰级联）与 48 kHz 程序化空间音效。
+   - **立体空间交互动效与程序化音效**：Emby 详情页收藏、B 站赞/币/藏/追番/三连全面回归克制中性烟熏玻璃底（仅图标宝石色点缀），接入无裁切全画布 `zOffset` 悬浮 `Augment` 3D 爆发动画（双层光波 + 径向星芒 + 立体星尘 + 前弹图标 + 1/2 枚 `720°` 翻转鎏金硬币 + 三连错峰级联）与 48 kHz 程序化空间音效；详情页与播放器右翼评论栏互动状态通过 `Library.biliInteractionCache` 双向实时同步。
+   - **B 站 TV/HD 扫码授权与 App 签名投币/三连根修（`BiliAuth.kt` / `BiliClient.kt` / `BiliActions.kt`）**：扫码登录升级为 `passport-tv-login/qrcode/auth_code` + `poll` 单次同时签发 `access_key` 与完整 Web Cookie（异常自动回退 Web 扫码），投币（`x/v2/view/coin/add`）、一键三连（`x/v2/view/like/triple`）与点赞（`x/v2/view/like`）优先走 `app.bilibili.com` + `AppSign` 签名通道，彻底解决 Web 接口 `-403 账号异常,操作失败` 导致投币与三连不生效问题（152/152 JVM 单测 PASS）。
 
 ---
 

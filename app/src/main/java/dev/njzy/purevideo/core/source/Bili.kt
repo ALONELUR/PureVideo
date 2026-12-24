@@ -151,8 +151,8 @@ class Bili(
         delMediaIds: List<String>,
     ): BiliActionResult = actions.dealFavorite(aid, bvid, addMediaIds, delMediaIds)
 
-    fun tripleArchive(bvid: String): BiliActionResult =
-        actions.tripleArchive(bvid)
+    fun tripleArchive(bvid: String, aid: String = ""): BiliActionResult =
+        actions.tripleArchive(bvid, aid)
 
     fun modifyRelation(mid: String, follow: Boolean): BiliActionResult =
         actions.modifyRelation(mid, follow)
