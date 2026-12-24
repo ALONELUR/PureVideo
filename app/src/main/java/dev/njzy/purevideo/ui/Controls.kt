@@ -36,6 +36,7 @@ import dev.njzy.puremvc.MvcStreamLayout
 import dev.njzy.purevideo.core.model.CINEMA_SCENE_CATALOG
 import dev.njzy.purevideo.core.model.CinemaEnvMode
 import dev.njzy.purevideo.core.model.DanmakuDisplayMode
+import dev.njzy.purevideo.core.model.DanmakuPosition
 import dev.njzy.purevideo.core.model.Kind
 import dev.njzy.purevideo.core.model.MAX_SAFE_STEREO_DISPARITY
 import dev.njzy.purevideo.core.model.NON_MVC_STEREO_LAYOUT_OPTIONS
@@ -43,6 +44,8 @@ import dev.njzy.purevideo.core.model.PLAYBACK_SPEED_PRESETS
 import dev.njzy.purevideo.core.model.Prefs
 import dev.njzy.purevideo.core.model.isAutoCropEnabledForMode
 import dev.njzy.purevideo.core.model.resolveCinemaEnvMode
+import dev.njzy.purevideo.core.model.resolveDanmakuTiltDeg
+import dev.njzy.purevideo.core.model.resolveDanmakuZOffsetDp
 import dev.njzy.purevideo.core.model.sanitizePlaybackSpeed
 import dev.njzy.purevideo.core.model.sanitizeStereoDisparity
 import dev.njzy.purevideo.core.model.stereoModeDisplayLabel
@@ -546,6 +549,19 @@ fun Controls(a: Session, windowWidth: Dp, offsets: PlayerAugmentOffsets) {
                                     a.leftPanel = "弹幕流"
                                 }
                                 a.touch()
+                            }
+                            if (!a.t.isLive && a.t.externalSubs.isNotEmpty()) {
+                                GlassIconButton(
+                                    icon = icons.Subtitles,
+                                    label = "字幕",
+                                    size = 38.dp,
+                                    iconSize = 19.dp,
+                                    active = a.panel == "字幕",
+                                    subtle = a.panel != "字幕",
+                                ) {
+                                    a.activePopover = BottomPopover.NONE
+                                    a.panel("字幕")
+                                }
                             }
                         } else {
                             GlassIconButton(
@@ -1077,6 +1093,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                 add("画质")
                 if (!t.isLive) add("评论")
                 add("弹幕")
+                if (!t.isLive) add("字幕")
                 if (!t.isLive) add("音轨")
                 add("银幕")
                 add("画质与声音")
@@ -1088,6 +1105,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                 add("画质与声音")
             }
         }
+    val drawerWidth = if (tabs.size >= 7) 424.dp else 396.dp
 
     // Concave theater wrap: spacious 396dp drawer hinged at -16° at z=28dp for effortless eye-gaze targeting
     Augment(
@@ -1105,22 +1123,23 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
     ) {
         AttachKeyboardShortcutWindowBridge()
         Column(
-            Modifier.width(396.dp)
+            Modifier.width(drawerWidth)
                 .height(offsets.sidePanelHeight.dp)
                 .obsidianAugment(26.dp)
                 .padding(horizontal = 16.dp, vertical = 15.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Generous non-scrolling equal-weight top tab bar (>=48x44dp per tab) so leftmost tabs hover effortlessly
+            // Generous non-scrolling equal-weight top tab bar (>=46x44dp per tab) so leftmost tabs hover effortlessly
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val compactTabs = tabs.size >= 6
+                val denseTabs = tabs.size >= 7
                 Row(
                     Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (denseTabs) 2.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     tabs.forEach { name ->
@@ -1130,8 +1149,8 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                             label = label,
                             selected = selected,
                             modifier = Modifier.weight(1f),
-                            horizontalPad = if (compactTabs) 4.dp else 8.dp,
-                            fontSizeSp = if (compactTabs) 13f else 14f,
+                            horizontalPad = if (denseTabs) 2.dp else if (compactTabs) 4.dp else 8.dp,
+                            fontSizeSp = if (denseTabs) 12.2f else if (compactTabs) 13f else 14f,
                         ) {
                             a.panel = name
                             if (name == "评论" && t.source.kind == Kind.BILI) {
@@ -1634,9 +1653,15 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                                     }
                                     if (items.isEmpty()) {
                                         PVText(
-                                            if (text) "当前片源无可选内嵌/外挂字幕" else "使用默认音轨",
+                                            when {
+                                                !text -> "使用默认音轨"
+                                                t.source.kind == Kind.BILI ->
+                                                    "当前视频暂无自带外挂字幕（AI 字幕需登录 B 站账号）"
+                                                else -> "当前片源无可选内嵌/外挂字幕"
+                                            },
                                             style = PicoTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                                             color = PVColors.textTertiary,
+                                            maxLines = 2,
                                             modifier = Modifier.padding(vertical = 4.dp),
                                         )
                                     }
@@ -1658,7 +1683,8 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                             HairlineHorizontalDivider()
 
                             if (text) {
-                                if (!a.isMvc3d) {
+                                val isStereo3d = a.isMvc3d || p.mode != "2D"
+                                if (!a.isMvc3d && t.source.kind != Kind.BILI) {
                                     SettingToggleRow(
                                         title = "ASS 特效排版 (libass)",
                                         subtitle = "当前状态：${a.assEngineDiag}",
@@ -1668,7 +1694,7 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                                         a.touch()
                                     }
                                 }
-                                ObsidianSectionHeader("排版与空间景深")
+                                ObsidianSectionHeader(if (isStereo3d) "排版与空间景深" else "字幕排版")
                                 slide("HDR 亮度", p.dim, 0.4f..1f) { a.p.copy(dim = it) }
                                 slide("字号", p.size, 18f..52f, "sp") { a.p.copy(size = it) }
                                 slide("垂直高度", p.height, 0f..0.7f) { a.p.copy(height = it) }
@@ -1686,8 +1712,12 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                                     a.p = a.p.copy(delay = v)
                                     a.touch()
                                 }
-                                slide("前置景深", p.depth, 0f..48f, "dp") { a.p.copy(depth = it) }
-                                slide("PGS 不透明度", p.opacity) { a.p.copy(opacity = it) }
+                                if (isStereo3d) {
+                                    slide("3D 字幕前置景深", p.depth, 0f..48f, "dp") { a.p.copy(depth = it) }
+                                }
+                                if (t.source.kind != Kind.BILI) {
+                                    slide("PGS 不透明度", p.opacity) { a.p.copy(opacity = it) }
+                                }
                                 ObsidianSectionHeader("字幕配色")
                                 ObsidianSegmentedControl(
                                     options = listOf("纯白", "暖黄", "冰蓝"),
@@ -1801,15 +1831,89 @@ fun Adjust(a: Session, offsets: PlayerAugmentOffsets) {
                                     a.setDanmakuMode(DanmakuDisplayMode.fromPref(idx))
                                 },
                             )
+                            if (dmMode != DanmakuDisplayMode.SIDEBAR) {
+                                val dmPos = DanmakuPosition.fromPref(p.dmPosition)
+                                ObsidianSectionHeader("弹幕位置")
+                                ObsidianSegmentedControl(
+                                    options = DanmakuPosition.entries.map { it.label },
+                                    selectedIndex = dmPos.prefValue.coerceIn(0, 1),
+                                    onSelect = { idx ->
+                                        a.p = a.p.copy(dmPosition = idx)
+                                        a.touch()
+                                    },
+                                )
+                                PVText(
+                                    if (dmPos == DanmakuPosition.ABOVE_SCREEN)
+                                        "独立悬浮在银幕正上方，完全不遮挡视频画面"
+                                    else "贴合视频画面平面播放，可按需调节下方立体景深",
+                                    style = PicoTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                                    color = PVColors.textTertiary,
+                                    maxLines = 2,
+                                )
+                            }
                             HairlineHorizontalDivider()
-                            ObsidianSectionHeader("视觉参数")
-                            slide("显示区域", p.area, 0.2f..1f) { a.p.copy(area = it) }
+                            val isAboveScreen =
+                                dmMode != DanmakuDisplayMode.SIDEBAR &&
+                                    DanmakuPosition.fromPref(p.dmPosition) == DanmakuPosition.ABOVE_SCREEN
+                            if (dmMode != DanmakuDisplayMode.SIDEBAR) {
+                                ObsidianSectionHeader("空间与布局")
+                                if (isAboveScreen) {
+                                    val rows = computeAboveScreenDanmakuRowCount(p.area)
+                                    SettingSliderRow(
+                                        label = "上方行数",
+                                        valueText = "$rows 行",
+                                        value = p.area.coerceIn(0.2f, 1f),
+                                        range = 0.2f..1f,
+                                    ) { v ->
+                                        a.p = a.p.copy(area = v.coerceIn(0.2f, 1f))
+                                        a.touch()
+                                    }
+                                } else {
+                                    slide("显示区域", p.area, 0.2f..1f) { a.p.copy(area = it) }
+                                }
+                                val dmDepthDp = resolveDanmakuZOffsetDp(p.dmDepth)
+                                val dmDepthInt = kotlin.math.round(dmDepthDp).toInt()
+                                SettingSliderRow(
+                                    label = "弹幕景深",
+                                    valueText = if (dmDepthInt == 0) "贴合画面" else "$dmDepthInt dp",
+                                    value = dmDepthDp,
+                                    range = 0f..24f,
+                                    resetLabel = if (dmDepthInt > 0) "归零" else null,
+                                    onReset = {
+                                        a.p = a.p.copy(dmDepth = 0f)
+                                        a.touch()
+                                    },
+                                ) { v ->
+                                    a.p = a.p.copy(dmDepth = resolveDanmakuZOffsetDp(v))
+                                    a.touch()
+                                }
+                                if (isAboveScreen) {
+                                    val dmTiltDeg = resolveDanmakuTiltDeg(p.dmTilt)
+                                    val dmTiltInt = kotlin.math.round(dmTiltDeg).toInt()
+                                    SettingSliderRow(
+                                        label = "上方倾角",
+                                        valueText = if (dmTiltInt == 0) "竖直" else "${dmTiltInt}°",
+                                        value = dmTiltDeg,
+                                        range = 0f..35f,
+                                        resetLabel = if (dmTiltInt > 0) "归零" else null,
+                                        onReset = {
+                                            a.p = a.p.copy(dmTilt = 0f)
+                                            a.touch()
+                                        },
+                                    ) { v ->
+                                        a.p = a.p.copy(dmTilt = resolveDanmakuTiltDeg(v))
+                                        a.touch()
+                                    }
+                                }
+                                HairlineHorizontalDivider()
+                            }
+                            ObsidianSectionHeader("外观与速度")
                             slide("不透明度", p.dmAlpha) { a.p.copy(dmAlpha = it) }
                             slide("字号缩放", p.dmScale.coerceIn(0.7f, 1.4f), 0.7f..1.4f, "×") {
                                 a.p.copy(dmScale = it)
                             }
                             slide("滚动速度", p.speed, 0.5f..2f, "×") { a.p.copy(speed = it) }
-                            slide("HDR 亮度", p.dmDim, 0.4f..1f) { a.p.copy(dmDim = it) }
+                            slide("弹幕亮度", p.dmDim, 0.4f..1f) { a.p.copy(dmDim = it) }
                         }
 
                         else -> {

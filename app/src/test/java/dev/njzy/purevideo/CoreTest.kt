@@ -9297,4 +9297,179 @@ class CoreTest {
             cdnThread.join(1000)
         }
     }
+
+    @Test
+    fun biliSubtitlesParsingAndBccToWebVttConversion() {
+        val playerV2 =
+            JSONObject(
+                """{
+                    "subtitle": {
+                        "subtitles": [
+                            {"lan":"ai-zh","lan_doc":"中文（自动生成）","type":1,"subtitle_url":"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/111.json?auth_key=abc"},
+                            {"lan":"en-US","lan_doc":"英语","type":0,"subtitle_url":"http://i0.hdslb.com/bfs/subtitle/en.json"},
+                            {"lan":"zh-CN","lan_doc":"中文（中国）","type":0,"subtitle_url":"//i0.hdslb.com/bfs/subtitle/zh.json"},
+                            {"lan":"ja","lan_doc":"日语","type":0,"subtitle_url":""}
+                        ]
+                    }
+                }"""
+            )
+        val subs = dev.njzy.purevideo.core.source.bili.parseBiliSubtitles(playerV2)
+        assertEquals(3, subs.size)
+        // Ordered: manual zh -> manual en -> AI zh
+        assertEquals("中文（中国）", subs[0].label)
+        assertEquals("https://i0.hdslb.com/bfs/subtitle/zh.json", subs[0].url)
+        assertEquals("zh", subs[0].language)
+        assertEquals(androidx.media3.common.MimeTypes.TEXT_VTT, subs[0].mimeType)
+        assertTrue("manual zh CC should default on", subs[0].isDefault)
+
+        assertEquals("英语", subs[1].label)
+        assertEquals("https://i0.hdslb.com/bfs/subtitle/en.json", subs[1].url)
+        assertEquals("en", subs[1].language)
+        assertFalse(subs[1].isDefault)
+
+        assertEquals("中文（自动生成）", subs[2].label)
+        assertEquals("https://aisubtitle.hdslb.com/bfs/ai_subtitle/prod/111.json?auth_key=abc", subs[2].url)
+        assertEquals("zh", subs[2].language)
+        assertFalse("AI subtitle should stay opt-in", subs[2].isDefault)
+
+        // AI-only video: exposes track without forcing isDefault = true
+        val aiOnly =
+            dev.njzy.purevideo.core.source.bili.parseBiliSubtitles(
+                JSONObject(
+                    """{"subtitle":{"subtitles":[{"lan":"ai-zh","lan_doc":"中文（自动生成）","type":1,"subtitle_url":"//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/222.json"}]}}"""
+                )
+            )
+        assertEquals(1, aiOnly.size)
+        assertFalse(aiOnly[0].isDefault)
+
+        // BCC JSON -> WebVTT conversion
+        val bccJson =
+            """{
+                "font_size": 0.4,
+                "body": [
+                    {"from": 0.52, "to": 3.185, "content": "你好，空间影院！"},
+                    {"from": 5.0, "to": 5.0, "content": "invalid zero duration"},
+                    {"from": 3661.004, "to": 3665.9, "content": "Line1\r\nLine2 --> arrow"}
+                ]
+            }"""
+        val vtt = dev.njzy.purevideo.core.source.bili.convertBiliBccJsonToWebVtt(bccJson)
+        assertNotNull(vtt)
+        assertTrue(vtt!!.startsWith("WEBVTT\n\n"))
+        assertTrue(vtt.contains("00:00:00.520 --> 00:00:03.185\n你好，空间影院！"))
+        assertFalse(vtt.contains("invalid zero duration"))
+        assertTrue(vtt.contains("01:01:01.004 --> 01:01:05.900\nLine1\nLine2 -> arrow"))
+        assertNull(dev.njzy.purevideo.core.source.bili.convertBiliBccJsonToWebVtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi"))
+    }
+
+    @Test
+    fun captionAndDanmakuSpatialDepthAndAboveScreenLayout() {
+        // 2D captions always lie coplanar at 0 dp even if user previously set 3D subtitle depth
+        assertEquals(0f, resolveCaptionZOffsetDp(isStereo3d = false, userDepthDp = 0f), 0.001f)
+        assertEquals(0f, resolveCaptionZOffsetDp(isStereo3d = false, userDepthDp = 28f), 0.001f)
+        // 3D captions respect explicit depth with 0 dp floor (no forced +4 dp!)
+        assertEquals(0f, resolveCaptionZOffsetDp(isStereo3d = true, userDepthDp = 0f), 0.001f)
+        assertEquals(18f, resolveCaptionZOffsetDp(isStereo3d = true, userDepthDp = 18f), 0.001f)
+        assertEquals(48f, resolveCaptionZOffsetDp(isStereo3d = true, userDepthDp = 99f), 0.001f)
+
+        // Independent danmaku depth & overhead tilt
+        assertEquals(0f, resolveDanmakuZOffsetDp(0f), 0.001f)
+        assertEquals(12f, resolveDanmakuZOffsetDp(12f), 0.001f)
+        assertEquals(24f, resolveDanmakuZOffsetDp(60f), 0.001f)
+        assertEquals(0f, resolveDanmakuZOffsetDp(Float.NaN), 0.001f)
+        assertEquals(0f, resolveDanmakuTiltDeg(0f), 0.001f)
+        assertEquals(0f, resolveDanmakuTiltDeg(Float.NaN), 0.001f)
+        assertEquals(35f, resolveDanmakuTiltDeg(90f), 0.001f)
+
+        // Legacy GlobalCinemaPrefs JSON without dmPosition / dmDepth / dmTilt / dmAlpha / dmDim deserializes cleanly with crisp defaults
+        val legacy = parseGlobalCinemaPrefsJson("""{"size":30,"depth":20}""")!!
+        assertEquals(20f, legacy.depth, 0.001f)
+        assertEquals(0f, legacy.dmDepth, 0.001f)
+        assertEquals(0f, legacy.dmTilt, 0.001f)
+        assertEquals(0.85f, legacy.dmAlpha, 0.001f)
+        assertEquals(1.0f, legacy.dmDim, 0.001f)
+        assertEquals(DanmakuPosition.ON_SCREEN, DanmakuPosition.fromPref(legacy.dmPosition))
+
+        // Full Tier-3 round-trip persistence for all danmaku settings (position, depth, tilt, alpha, brightness, scale, speed, area, mode, toggle)
+        val customDm =
+            Prefs(
+                dm = true,
+                dmMode = DanmakuDisplayMode.BOTH.prefValue,
+                dmPosition = DanmakuPosition.ABOVE_SCREEN.prefValue,
+                dmDepth = 10f,
+                dmTilt = 18f,
+                area = 0.65f,
+                dmAlpha = 0.92f,
+                dmScale = 1.15f,
+                speed = 1.25f,
+                dmDim = 0.88f,
+            )
+        val extractedDm = extractGlobalCinemaPrefs(customDm, isBili = true)
+        val restoredDm = applyGlobalCinemaPrefs(Prefs(), extractedDm, isBili = true)
+        assertEquals(true, restoredDm.dm)
+        assertEquals(DanmakuDisplayMode.BOTH.prefValue, restoredDm.dmMode)
+        assertEquals(DanmakuPosition.ABOVE_SCREEN.prefValue, restoredDm.dmPosition)
+        assertEquals(10f, restoredDm.dmDepth, 0.001f)
+        assertEquals(18f, restoredDm.dmTilt, 0.001f)
+        assertEquals(0.65f, restoredDm.area, 0.001f)
+        assertEquals(0.92f, restoredDm.dmAlpha, 0.001f)
+        assertEquals(1.15f, restoredDm.dmScale, 0.001f)
+        assertEquals(1.25f, restoredDm.speed, 0.001f)
+        assertEquals(0.88f, restoredDm.dmDim, 0.001f)
+
+        // Above-screen Augment geometry hugs top video edge cleanly with bounded 2..5 rows
+        val fitted = dev.njzy.purevideo.ui.FittedVideoRect(left = 0f, top = 40f, width = 1600f, height = 820f, aspect = 1600f / 820f)
+        val offsets = dev.njzy.purevideo.ui.computePlayerAugmentOffsets(windowW = 1600f, windowH = 900f, fittedRect = fitted)
+        assertEquals(30f, offsets.topDanmakuOffsetY, 0.01f)
+        assertEquals(2, dev.njzy.purevideo.ui.computeAboveScreenDanmakuRowCount(0.2f))
+        assertEquals(3, dev.njzy.purevideo.ui.computeAboveScreenDanmakuRowCount(0.35f))
+        assertEquals(5, dev.njzy.purevideo.ui.computeAboveScreenDanmakuRowCount(1.0f))
+        val stripLow = dev.njzy.purevideo.ui.computeAboveScreenDanmakuHeightDp(videoHeightDp = 900f, areaRatio = 0.2f)
+        val stripHigh = dev.njzy.purevideo.ui.computeAboveScreenDanmakuHeightDp(videoHeightDp = 900f, areaRatio = 1.0f)
+        assertTrue(stripLow in 104f..256f)
+        assertTrue(stripHigh in 104f..256f)
+        assertTrue(stripHigh > stripLow)
+
+        // Above-screen scheduler keeps full video-scaled font size, stacks lanes bottom-up, and routes static comments into collision-free scroll lanes
+        val sampleDans =
+            listOf(
+                Dan(at = 1_000L, mode = 1, size = 25, color = 0xFFFFFF, text = "银幕上方弹幕测试"),
+                Dan(at = 1_050L, mode = 5, size = 25, color = 0xFFFFFF, text = "顶部固定转防碰撞滚动"),
+            )
+        val onScreenSched = dev.njzy.purevideo.ui.DanmakuScheduler()
+        onScreenSched.setDanmakuList(sampleDans, resetActive = true)
+        onScreenSched.step(
+            nowMs = 1_200.0,
+            videoW = 3200f,
+            videoH = 1800f,
+            areaRatio = 0.35f,
+            speed = 1f,
+            dmScale = 1f,
+            measureWidthAtFontPx = { txt, px -> txt.length * px },
+        )
+        val aboveSched = dev.njzy.purevideo.ui.DanmakuScheduler()
+        aboveSched.setDanmakuList(sampleDans, resetActive = true)
+        aboveSched.step(
+            nowMs = 1_200.0,
+            videoW = 3200f,
+            videoH = 440f,
+            areaRatio = 1f,
+            speed = 1f,
+            dmScale = 1f,
+            measureWidthAtFontPx = { txt, px -> txt.length * px },
+            fontRefHeightPx = 1800f,
+            alignBottomUp = true,
+        )
+        assertEquals(1, onScreenSched.activeScrollItems.size)
+        assertEquals(1, onScreenSched.activeTopItems.size)
+        assertEquals(2, aboveSched.activeScrollItems.size)
+        assertEquals(0, aboveSched.activeTopItems.size)
+        // Font size matches full-screen scale (not shrunk by 440/1800!)
+        assertEquals(onScreenSched.activeScrollItems[0].fontSizePx, aboveSched.activeScrollItems[0].fontSizePx, 0.01f)
+        assertTrue("above-screen font should stay full-size (>50px)", aboveSched.activeScrollItems[0].fontSizePx > 50f)
+        // Lane 0 hugs bottom of strip (right above video top bezel), lane 1 stacks above lane 0
+        val lane0 = aboveSched.activeScrollItems.first { it.lane == 0 }
+        val lane1 = aboveSched.activeScrollItems.first { it.lane == 1 }
+        assertTrue("lane 0 should sit in the lower half of the strip (${lane0.topY})", lane0.topY > 280f)
+        assertTrue("lane 1 should stack above lane 0 (${lane1.topY} < ${lane0.topY})", lane1.topY < lane0.topY)
+    }
 }

@@ -609,6 +609,15 @@ class BiliPlayUrl(
                 else -> ""
             }
 
+        val externalSubs =
+            fetchBiliSubtitles(
+                client = client,
+                aid = resolved.aid,
+                bvid = resolved.id,
+                cid = resolved.version,
+                referer = ref,
+            )
+
         val finalItem =
             resolved.copy(
                 colorHint = sel.colorHint ?: resolved.colorHint,
@@ -624,6 +633,7 @@ class BiliPlayUrl(
             audioOptions = sel.audioOptions,
             selectedVideoQn = sel.selectedQn,
             selectedAudioId = sel.selectedAudioId,
+            externalSubs = externalSubs,
             videoUrls = sel.videoUrls,
             audioUrls = sel.audioUrls,
             videoSegments = sel.videoSegments,

@@ -5,6 +5,7 @@ import androidx.media3.common.C
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import dev.njzy.purevideo.core.source.bili.convertBiliBccJsonToWebVtt
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -19,7 +20,15 @@ import java.nio.charset.CodingErrorAction
 object SubtitleCharset {
     private const val MAX_SUBTITLE_BYTES = 16 * 1024 * 1024
 
+    fun isBiliSubtitleUri(uri: Uri?): Boolean {
+        val host = uri?.host.orEmpty().lowercase()
+        val full = uri?.toString().orEmpty().substringBefore('?').lowercase()
+        return ("hdslb.com" in host || "bilibili.com" in host) &&
+            ("/bfs/subtitle/" in full || "/bfs/ai_subtitle/" in full || full.endsWith(".json"))
+    }
+
     fun isSubtitleUri(uri: Uri?): Boolean {
+        if (isBiliSubtitleUri(uri)) return true
         val path = uri?.lastPathSegment.orEmpty().lowercase()
         val full = uri?.toString().orEmpty().substringBefore('?').lowercase()
         return listOf(".srt", ".vtt", ".ass", ".ssa", ".sub", ".ttml").any { ext ->
@@ -249,10 +258,11 @@ object SubtitleCharset {
 /**
  * Transparent Media3 DataSource decorator: passes video/audio streams straight through with zero
  * overhead, while auto-transcoding non-UTF-8 external subtitle streams (GBK/Big5/UTF-16/Shift_JIS)
- * into clean UTF-8 on open.
+ * into clean UTF-8 and converting Bilibili BCC JSON subtitles into standard WebVTT on open.
  */
 class SubtitleTranscodingDataSource(
     private val upstream: DataSource,
+    private val subtitleUpstream: DataSource = upstream,
 ) : BaseDataSource(true) {
     private var transcoded: ByteArray? = null
     private var pos = 0
@@ -272,8 +282,15 @@ class SubtitleTranscodingDataSource(
         transferInitializing(dataSpec)
         val fullSpec =
             dataSpec.buildUpon().setPosition(0L).setLength(C.LENGTH_UNSET.toLong()).build()
-        val raw = SubtitleCharset.readAllBounded(upstream, fullSpec)
-        val utf8 = SubtitleCharset.transcodeToUtf8(raw)
+        val raw = SubtitleCharset.readAllBounded(subtitleUpstream, fullSpec)
+        val utf8Raw = SubtitleCharset.transcodeToUtf8(raw)
+        val utf8 =
+            if (SubtitleCharset.isBiliSubtitleUri(dataSpec.uri)) {
+                val vtt = convertBiliBccJsonToWebVtt(String(utf8Raw, Charsets.UTF_8))
+                vtt?.toByteArray(Charsets.UTF_8) ?: utf8Raw
+            } else {
+                utf8Raw
+            }
         val start = dataSpec.position.coerceIn(0L, utf8.size.toLong()).toInt()
         val avail = utf8.size - start
         val len =

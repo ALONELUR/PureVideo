@@ -306,7 +306,12 @@ fun media(
                 }
             else -> DefaultDataSource.Factory(ctx, http)
         }
-    val ds = DataSource.Factory { SubtitleTranscodingDataSource(rawFactory.createDataSource()) }
+    val ds =
+        DataSource.Factory {
+            val mainDs = rawFactory.createDataSource()
+            val subDs = if (useResilientChunked) http.createDataSource() else mainDs
+            SubtitleTranscodingDataSource(upstream = mainDs, subtitleUpstream = subDs)
+        }
     val builder = MediaItem.Builder().setUri(t.url)
 
     val subtitleConfigs = buildList {

@@ -774,11 +774,14 @@ data class Prefs(
     val assRichRender: Boolean = true,
     val dm: Boolean = false,
     val dmMode: Int = 0,
+    val dmPosition: Int = 0,
+    val dmDepth: Float = 0f,
+    val dmTilt: Float = 0f,
     val dmScale: Float = 1f,
-    val dmAlpha: Float = .7f,
+    val dmAlpha: Float = .85f,
     val speed: Float = 1f,
     val area: Float = .5f,
-    val dmDim: Float = .7f,
+    val dmDim: Float = 1f,
     val spatial: Int = 0,
     val feather: Int = 0,
     val glow: Float = 0f,
@@ -982,6 +985,41 @@ fun detectStereoOnOpen(
  * `stereoDisparity`, `delay`, `playSpeed`, `native`) are NEVER persisted here; legacy JSON keys
  * are ignored on deserialization and removed on rewrite.
  */
+enum class DanmakuPosition(val prefValue: Int, val label: String) {
+    ON_SCREEN(0, "银幕内"),
+    ABOVE_SCREEN(1, "银幕上方");
+
+    companion object {
+        fun fromPref(value: Int): DanmakuPosition =
+            entries.firstOrNull { it.prefValue == value } ?: ON_SCREEN
+    }
+}
+
+/**
+ * Resolves subtitle Z-offset in dp:
+ * - 2D videos stay strictly coplanar at `0 dp` (Screen.kt already sorts video behind Compose via
+ *   `distanceBias = -0.008f`), eliminating binocular vergence focus shifts.
+ * - 3D stereo videos apply the user's explicit depth (`0..48 dp`) without forcing a hidden `+4 dp` floor.
+ */
+fun resolveCaptionZOffsetDp(isStereo3d: Boolean, userDepthDp: Float): Float {
+    if (!isStereo3d) return 0f
+    return if (userDepthDp.isFinite()) userDepthDp.coerceIn(0f, 48f) else 0f
+}
+
+/**
+ * Resolves independent Bilibili danmaku Z-offset in dp (`0..24 dp`, default `0 dp` coplanar with
+ * the video plane), fully decoupled from 3D movie subtitle `Prefs.depth`.
+ */
+fun resolveDanmakuZOffsetDp(dmDepthDp: Float): Float =
+    if (dmDepthDp.isFinite()) dmDepthDp.coerceIn(0f, 24f) else 0f
+
+/**
+ * Resolves overhead tilt angle in degrees (`0°..35°`, default `0°` vertical & coplanar with screen)
+ * for above-screen floating danmaku so users who want a downward-angled canopy can dial it in.
+ */
+fun resolveDanmakuTiltDeg(dmTiltDeg: Float): Float =
+    if (dmTiltDeg.isFinite()) dmTiltDeg.coerceIn(0f, 35f) else 0f
+
 data class GlobalCinemaPrefs(
     val size: Float = 28f,
     val color: Int = 0,
@@ -991,9 +1029,9 @@ data class GlobalCinemaPrefs(
     val dim: Float = .7f,
     val depth: Float = 0f,
     val opacity: Float = 1f,
-    val dmAlpha: Float = .7f,
+    val dmAlpha: Float = .85f,
     val speed: Float = 1f,
-    val dmDim: Float = .7f,
+    val dmDim: Float = 1f,
     val spatial: Int = 0,
     val feather: Int = 0,
     val glow: Float = 0f,
@@ -1004,6 +1042,9 @@ data class GlobalCinemaPrefs(
     val pureBlackHideHands: Boolean = false,
     val corner: Int = 0,
     val dmMode: Int = 0,
+    val dmPosition: Int = 0,
+    val dmDepth: Float = 0f,
+    val dmTilt: Float = 0f,
     val dmScale: Float = 1f,
     val biliArea: Float? = null,
     val biliDm: Boolean? = null,
@@ -1031,6 +1072,18 @@ fun parseGlobalCinemaPrefsJson(
             ?: return null
     val resolved =
         parsed.copy(
+            dmAlpha =
+                if (jsonObj.has("dmAlpha") && !jsonObj.get("dmAlpha").isJsonNull)
+                    parsed.dmAlpha
+                else 0.85f,
+            dmDim =
+                if (jsonObj.has("dmDim") && !jsonObj.get("dmDim").isJsonNull)
+                    parsed.dmDim
+                else 1.0f,
+            dmTilt =
+                if (jsonObj.has("dmTilt") && !jsonObj.get("dmTilt").isJsonNull)
+                    parsed.dmTilt
+                else 0f,
             autoPauseOnDoff =
                 if (jsonObj.has("autoPauseOnDoff") && !jsonObj.get("autoPauseOnDoff").isJsonNull)
                     parsed.autoPauseOnDoff
@@ -1052,9 +1105,9 @@ fun sanitizeGlobalCinemaPrefs(g: GlobalCinemaPrefs): GlobalCinemaPrefs =
         dim = clampFinite(g.dim, 0.7f, 0.4f, 1f),
         depth = clampFinite(g.depth, 0f, 0f, 48f),
         opacity = clampFinite(g.opacity, 1f, 0f, 1f),
-        dmAlpha = clampFinite(g.dmAlpha, 0.7f, 0f, 1f),
+        dmAlpha = clampFinite(g.dmAlpha, 0.85f, 0f, 1f),
         speed = clampFinite(g.speed, 1f, 0.5f, 2f),
-        dmDim = clampFinite(g.dmDim, 0.7f, 0.4f, 1f),
+        dmDim = clampFinite(g.dmDim, 1.0f, 0.4f, 1f),
         spatial = g.spatial.coerceIn(0, 3),
         feather = g.feather.coerceIn(0, 2),
         glow = clampFinite(g.glow, 0f, 0f, 1f),
@@ -1065,6 +1118,9 @@ fun sanitizeGlobalCinemaPrefs(g: GlobalCinemaPrefs): GlobalCinemaPrefs =
         pureBlackHideHands = g.pureBlackHideHands,
         corner = g.corner.coerceIn(0, 2),
         dmMode = g.dmMode.coerceIn(0, 2),
+        dmPosition = g.dmPosition.coerceIn(0, 1),
+        dmDepth = clampFinite(g.dmDepth, 0f, 0f, 24f),
+        dmTilt = clampFinite(g.dmTilt, 0f, 0f, 35f),
         dmScale =
             if (!g.dmScale.isFinite() || g.dmScale <= 0f) 1f else g.dmScale.coerceIn(0.65f, 1.6f),
         biliArea = g.biliArea?.takeIf { it.isFinite() }?.coerceIn(0.2f, 1f),
@@ -1103,6 +1159,9 @@ fun extractGlobalCinemaPrefs(
             pureBlackHideHands = p.pureBlackHideHands,
             corner = p.corner,
             dmMode = p.dmMode,
+            dmPosition = p.dmPosition,
+            dmDepth = p.dmDepth,
+            dmTilt = p.dmTilt,
             dmScale = p.dmScale,
             biliArea = if (isBili) p.area else previousBiliArea,
             biliDm = if (isBili) p.dm else previousBiliDm,
@@ -1154,6 +1213,9 @@ fun applyGlobalCinemaPrefs(
         assRichRender = g.assRichRender,
         dm = if (isBili) (g.biliDm ?: true) else false,
         dmMode = g.dmMode,
+        dmPosition = g.dmPosition,
+        dmDepth = g.dmDepth,
+        dmTilt = g.dmTilt,
         dmScale = g.dmScale,
         dmAlpha = g.dmAlpha,
         speed = g.speed,

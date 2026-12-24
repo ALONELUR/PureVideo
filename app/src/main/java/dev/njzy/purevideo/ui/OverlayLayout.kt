@@ -170,6 +170,7 @@ fun computeFittedVideoRect(
 data class PlayerAugmentOffsets(
     val bottomBarOffsetY: Float,
     val bottomPopupOffsetY: Float,
+    val topDanmakuOffsetY: Float,
     val rightDrawerOffsetX: Float,
     val leftWingOffsetX: Float,
     val sidePanelHeight: Float,
@@ -185,10 +186,32 @@ fun computePlayerAugmentOffsets(
     return PlayerAugmentOffsets(
         bottomBarOffsetY = -vertInset + 14f,
         bottomPopupOffsetY = -vertInset + 2f,
+        topDanmakuOffsetY = vertInset - 10f,
         rightDrawerOffsetX = -horizInset + 12f,
         leftWingOffsetX = horizInset - 10f,
         sidePanelHeight = fittedRect.height.coerceIn(440f, 580f),
     )
+}
+
+/**
+ * Maps `areaRatio` (`0.2..1.0`) to an intuitive bounded row count (`2..5` rows) for the above-screen
+ * floating danmaku strip so `100%` never expands endlessly toward the ceiling.
+ */
+fun computeAboveScreenDanmakuRowCount(areaRatio: Float): Int {
+    val safeArea = areaRatio.coerceIn(0.2f, 1f)
+    val t = ((safeArea - 0.2f) / 0.8f).coerceIn(0f, 1f)
+    return (2 + (t * 3f).roundToInt()).coerceIn(2, 5)
+}
+
+/**
+ * Computes the height (dp) of the dedicated non-touchable above-screen danmaku spatial Augment,
+ * scaling cleanly with user `area` (`2..5` rows) while staying balanced above the top video bezel.
+ */
+fun computeAboveScreenDanmakuHeightDp(videoHeightDp: Float, areaRatio: Float): Float {
+    val safeH = videoHeightDp.coerceAtLeast(320f)
+    val rows = computeAboveScreenDanmakuRowCount(areaRatio)
+    val laneDp = safeH * (36f / 720f)
+    return (rows * laneDp + 18f).coerceIn(104f, 256f)
 }
 
 /** Target Spatial WindowContainer size (dp) adapted to video aspect ratio and optional glow margin. */

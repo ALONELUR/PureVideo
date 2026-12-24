@@ -409,6 +409,15 @@ class BiliPgc(private val client: BiliClient) {
                 allEps.filter { it.seriesId == sid }.ifEmpty { listOf(resolvedItem) }
             }
 
+        val externalSubs =
+            fetchBiliSubtitles(
+                client = client,
+                aid = aid,
+                cid = cid,
+                epId = epId,
+                referer = ref,
+            )
+
         return PlaybackTarget(
             source = client.source,
             item = resolvedItem,
@@ -419,6 +428,7 @@ class BiliPgc(private val client: BiliClient) {
             audioOptions = sel.audioOptions,
             selectedVideoQn = sel.selectedQn,
             selectedAudioId = sel.selectedAudioId,
+            externalSubs = externalSubs,
             episodeQueue = episodeQueue,
             seriesSeasons = seasonDetail?.seasons.orEmpty(),
             selectedSeasonId = if (sid.isNotBlank()) "ss:$sid" else "",

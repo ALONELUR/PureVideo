@@ -64,7 +64,13 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.text.TextRenderer
 import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.foundation.geometry.DpOffset3D
+import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
+import com.pico.spatial.ui.foundation.geometry.Rotation3D
+import com.pico.spatial.ui.foundation.geometry.RotationAxis3D
 import com.pico.spatial.ui.foundation.layout.zOffset
+import com.pico.spatial.ui.foundation.window.Augment
+import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateOwner
 import dev.njzy.puremvc.MvcEngineStats
 import dev.njzy.puremvc.MvcStreamLayout
@@ -2891,6 +2897,46 @@ fun Cinema(l: Library, t: PlaybackTarget) {
         if (a.visible || a.panel.isNotBlank() || a.leftPanel == "选集") {
             Controls(a, windowW, augmentOffsets)
         }
+        val showAboveScreenDanmaku =
+            a.t.source.kind == Kind.BILI &&
+                a.p.dm &&
+                DanmakuDisplayMode.fromPref(a.p.dmMode) != DanmakuDisplayMode.SIDEBAR &&
+                DanmakuPosition.fromPref(a.p.dmPosition) == DanmakuPosition.ABOVE_SCREEN
+        if (showAboveScreenDanmaku) {
+            val stripH = computeAboveScreenDanmakuHeightDp(fittedRect.height, a.p.area)
+            val dmDepthDp = resolveDanmakuZOffsetDp(a.p.dmDepth)
+            val dmTiltDeg = resolveDanmakuTiltDeg(a.p.dmTilt)
+            Augment(
+                anchor = NormalizedPoint3D(0.5f, 0f, 0f),
+                alignment = AugmentContentAlignment.BottomCenter,
+                offset = DpOffset3D(0.dp, augmentOffsets.topDanmakuOffsetY.dp, dmDepthDp.dp),
+                rotation3D =
+                    if (dmTiltDeg > 0.1f) {
+                        // Negative X rotation around bottom edge brings the top edge forward (+Z),
+                        // gently tilting the overhead danmaku strip downward toward the viewer's gaze.
+                        Rotation3D(
+                            degree = -dmTiltDeg,
+                            axis = RotationAxis3D.X,
+                            pivot = NormalizedPoint3D(0.5f, 1f, 0f),
+                        )
+                    } else null,
+                cornerRadius = 0.dp,
+                enableMaterialBackground = false,
+            ) {
+                MakeAugmentNonTouchable()
+                Box(Modifier.size(fittedRect.width.dp, stripH.dp).clipToBounds()) {
+                    BiliDanmakuOverlay(
+                        a = a,
+                        areaRatioOverride = 1f,
+                        applyInternalZOffset = false,
+                        referenceVideoHeightDp = fittedRect.height,
+                        alignBottomUp = true,
+                        highContrastFloating = true,
+                        edgeFadeFraction = 0.09f,
+                    )
+                }
+            }
+        }
         if (a.leftPanel.isNotEmpty() && a.t.source.kind == Kind.BILI) {
             BiliLeftWing(a, augmentOffsets)
         } else if (
@@ -2983,10 +3029,12 @@ fun Captions(
             userFontSp = p.size,
             userHeightFrac = p.height,
         )
+    val isStereo3d = a.isMvc3d || p.mode != "2D"
+    val captionZDp = resolveCaptionZOffsetDp(isStereo3d = isStereo3d, userDepthDp = p.depth)
     Box(
         Modifier.fillMaxSize()
             .clipToBounds()
-            .zOffset { (4f + p.depth).coerceAtLeast(1f).dp.toPx() }
+            .let { m -> if (captionZDp > 0.01f) m.zOffset { captionZDp.dp.toPx() } else m }
     ) {
         a.cue.forEach { c ->
             val bmp = c.bitmap
@@ -3072,5 +3120,7 @@ fun Captions(
             }
         }
     }
-    BiliDanmakuOverlay(a = a)
+    if (DanmakuPosition.fromPref(p.dmPosition) == DanmakuPosition.ON_SCREEN) {
+        BiliDanmakuOverlay(a = a)
+    }
 }

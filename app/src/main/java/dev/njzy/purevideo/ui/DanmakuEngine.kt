@@ -18,11 +18,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.foundation.layout.zOffset
 import dev.njzy.purevideo.core.model.DanmakuDisplayMode
 import dev.njzy.purevideo.core.model.Kind
+import dev.njzy.purevideo.core.model.resolveDanmakuZOffsetDp
 import dev.njzy.purevideo.core.model.sanitizePlaybackSpeed
 import dev.njzy.purevideo.core.source.Dan
 import kotlin.math.abs
@@ -310,14 +317,18 @@ class DanmakuScheduler(
         speed: Float,
         dmScale: Float,
         measureWidthAtFontPx: (String, Float) -> Float,
+        fontRefHeightPx: Float = videoH,
+        alignBottomUp: Boolean = false,
     ) {
         val safeW = videoW.coerceAtLeast(1f)
         val safeH = videoH.coerceAtLeast(1f)
+        val safeFontRefH = fontRefHeightPx.coerceAtLeast(1f)
         val safeSpeed = speed.coerceIn(0.4f, 3.0f)
         val safeScale = dmScale.coerceIn(0.65f, 1.6f)
         val clampedArea = areaRatio.coerceIn(0.2f, 1f)
 
-        val layoutSig = "${safeW.roundToInt()}x${safeH.roundToInt()}:${(clampedArea * 100).roundToInt()}:${(safeScale * 100).roundToInt()}:${(safeSpeed * 100).roundToInt()}"
+        val layoutSig =
+            "${safeW.roundToInt()}x${safeH.roundToInt()}:${safeFontRefH.roundToInt()}:${if (alignBottomUp) 1 else 0}:${(clampedArea * 100).roundToInt()}:${(safeScale * 100).roundToInt()}:${(safeSpeed * 100).roundToInt()}"
         val layoutChanged = lastLayoutSig.isNotEmpty() && lastLayoutSig != layoutSig
         lastLayoutSig = layoutSig
 
@@ -339,12 +350,17 @@ class DanmakuScheduler(
             evictExpired(bottomActive, nowMs)
         }
 
-        val laneHeight = (safeH * (36f / 720f) * safeScale).coerceIn(16f, safeH)
-        val topMargin = (safeH * 0.022f).coerceAtLeast(2f)
-        val bottomMargin = (safeH * 0.025f).coerceAtLeast(2f)
+        val laneHeight = (safeFontRefH * (36f / 720f) * safeScale).coerceIn(16f, safeH)
+        val topMargin = (if (alignBottomUp) safeH * 0.03f else safeH * 0.022f).coerceAtLeast(2f)
+        val bottomMargin = (if (alignBottomUp) safeH * 0.04f else safeH * 0.025f).coerceAtLeast(if (alignBottomUp) 6f else 2f)
         val maxTop = (safeH - laneHeight).coerceAtLeast(0f)
-        val areaBottom = (safeH * clampedArea).coerceAtMost((safeH - bottomMargin).coerceAtLeast(laneHeight))
-        val usableH = (areaBottom - topMargin).coerceAtLeast(laneHeight)
+        val usableH =
+            if (alignBottomUp) {
+                (safeH - topMargin - bottomMargin).coerceAtLeast(laneHeight)
+            } else {
+                val areaBottom = (safeH * clampedArea).coerceAtMost((safeH - bottomMargin).coerceAtLeast(laneHeight))
+                (areaBottom - topMargin).coerceAtLeast(laneHeight)
+            }
         val scrollLanes = (usableH / laneHeight).toInt().coerceAtLeast(1)
         val bottomLanes =
             min(scrollLanes, ((safeH - bottomMargin - topMargin) / laneHeight).toInt().coerceAtLeast(1))
@@ -362,10 +378,16 @@ class DanmakuScheduler(
             cursor++
 
             val trackType =
-                when (d.mode) {
-                    4 -> DanmakuTrackType.BOTTOM
-                    5 -> DanmakuTrackType.TOP
-                    else -> DanmakuTrackType.SCROLL
+                if (alignBottomUp) {
+                    // Above-screen marquee is a compact 2..5 row strip: route top/bottom static
+                    // comments into collision-checked scroll lanes so they never collide over text.
+                    DanmakuTrackType.SCROLL
+                } else {
+                    when (d.mode) {
+                        4 -> DanmakuTrackType.BOTTOM
+                        5 -> DanmakuTrackType.TOP
+                        else -> DanmakuTrackType.SCROLL
+                    }
                 }
             val durationMs = if (trackType == DanmakuTrackType.SCROLL) scrollDurationMs else centerDurationMs
             if (nowMs > d.at + durationMs) continue
@@ -380,7 +402,10 @@ class DanmakuScheduler(
                 DanmakuTrackType.BOTTOM -> if (bottomActive.size >= maxBottomConcurrent) continue
             }
 
-            var fontPx = (safeH * (d.size.coerceIn(16, 32) / 720f) * safeScale).coerceIn(11f, 72f)
+            val maxFontForLane = (laneHeight * 0.86f).coerceAtLeast(11f)
+            var fontPx =
+                (safeFontRefH * (d.size.coerceIn(16, 32) / 720f) * safeScale)
+                    .coerceIn(11f, min(72f, maxFontForLane))
             var widthPx = measureWidthAtFontPx(d.text, fontPx).coerceAtLeast(1f)
             if (trackType != DanmakuTrackType.SCROLL) {
                 val maxCenterW = safeW * 0.92f
@@ -407,7 +432,7 @@ class DanmakuScheduler(
             if (lane < 0) continue
 
             val rawTopY =
-                if (trackType == DanmakuTrackType.BOTTOM) {
+                if (trackType == DanmakuTrackType.BOTTOM || alignBottomUp) {
                     safeH - bottomMargin - (lane + 1) * laneHeight
                 } else {
                     topMargin + lane * laneHeight
@@ -513,6 +538,7 @@ private data class DanmakuSpriteKey(
     val text: String,
     val color: Int,
     val fontPxInt: Int,
+    val highContrast: Boolean = false,
 )
 
 private class DanmakuSprite(
@@ -523,21 +549,26 @@ private class DanmakuSprite(
 )
 
 private class DanmakuSpriteCache(maxEntries: Int = 96) {
+    private val mediumTypeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 500, false)
+    private val semiBoldTypeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 600, false)
     private val strokePaint =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
             isSubpixelText = true
+            typeface = mediumTypeface
         }
     private val fillPaint =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             isSubpixelText = true
+            typeface = mediumTypeface
         }
     private val measurePaint =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             isSubpixelText = true
+            typeface = mediumTypeface
         }
 
     private var styleDimQuant: Int = -1
@@ -578,24 +609,40 @@ private class DanmakuSpriteCache(maxEntries: Int = 96) {
         styleDimQuant = nextDimQuant
     }
 
-    fun measureTextWidth(text: String, fontSizePx: Float): Float {
+    fun measureTextWidth(text: String, fontSizePx: Float, highContrast: Boolean = false): Float {
+        measurePaint.typeface = if (highContrast) semiBoldTypeface else mediumTypeface
         measurePaint.textSize = fontSizePx
         return measurePaint.measureText(text)
     }
 
-    fun getOrRender(text: String, rgbColor: Int, fontSizePx: Float, dmDim: Float): DanmakuSprite {
+    fun getOrRender(
+        text: String,
+        rgbColor: Int,
+        fontSizePx: Float,
+        dmDim: Float,
+        highContrast: Boolean = false,
+    ): DanmakuSprite {
         val fontInt = fontSizePx.roundToInt().coerceIn(9, 80)
-        val key = DanmakuSpriteKey(text, rgbColor, fontInt)
+        val key = DanmakuSpriteKey(text, rgbColor, fontInt, highContrast)
         cache.get(key)?.let { existing ->
             if (!existing.bitmap.isRecycled) return existing
             cache.remove(key)
         }
 
         val fontF = fontInt.toFloat()
-        val strokeW = (fontF * 0.115f).coerceIn(2.2f, 5.2f)
-        val pad = ceil(strokeW * 1.15f).toInt().coerceAtLeast(2)
+        val strokeW =
+            if (highContrast) (fontF * 0.155f).coerceIn(3.2f, 6.8f)
+            else (fontF * 0.125f).coerceIn(2.6f, 5.6f)
+        val shadowDy =
+            if (highContrast) (fontF * 0.06f).coerceIn(1.8f, 4.0f)
+            else (fontF * 0.042f).coerceIn(1.2f, 2.6f)
+        val haloExtra = if (highContrast) strokeW * 0.9f else strokeW * 0.25f
+        val pad = ceil(strokeW * 1.25f + haloExtra + shadowDy).toInt().coerceAtLeast(3)
 
+        val tf = if (highContrast) semiBoldTypeface else mediumTypeface
+        fillPaint.typeface = tf
         fillPaint.textSize = fontF
+        strokePaint.typeface = tf
         strokePaint.textSize = fontF
         strokePaint.strokeWidth = strokeW
 
@@ -603,18 +650,35 @@ private class DanmakuSpriteCache(maxEntries: Int = 96) {
         val textW = fillPaint.measureText(text).coerceAtLeast(1f)
         val textH = (fm.descent - fm.ascent).coerceAtLeast(fontF)
         val bmpW = (ceil(textW).toInt() + pad * 2).coerceIn(4, 2048)
-        val bmpH = (ceil(textH).toInt() + pad * 2).coerceIn(4, 256)
+        val bmpH = (ceil(textH + shadowDy).toInt() + pad * 2).coerceIn(4, 256)
 
         val dimScale = dmDim.coerceIn(0.1f, 1f)
         val r = (((rgbColor shr 16) and 0xFF) * dimScale).roundToInt().coerceIn(0, 255)
         val g = (((rgbColor shr 8) and 0xFF) * dimScale).roundToInt().coerceIn(0, 255)
         val b = ((rgbColor and 0xFF) * dimScale).roundToInt().coerceIn(0, 255)
-        strokePaint.color = android.graphics.Color.argb(216, 0, 0, 0)
         fillPaint.color = android.graphics.Color.argb(255, r, g, b)
 
         val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(bmp)
         val baseline = pad - fm.ascent
+        if (highContrast) {
+            // Soft outer dark halo + crisp deep stroke so pure-floating text pops cleanly on bright passthrough walls
+            strokePaint.color = android.graphics.Color.argb(72, 0, 0, 0)
+            strokePaint.strokeWidth = strokeW * 2.15f
+            canvas.drawText(text, pad.toFloat(), baseline + shadowDy * 0.8f, strokePaint)
+            strokePaint.color = android.graphics.Color.argb(156, 0, 0, 0)
+            strokePaint.strokeWidth = strokeW * 1.48f
+            canvas.drawText(text, pad.toFloat(), baseline + shadowDy, strokePaint)
+            strokePaint.strokeWidth = strokeW
+            strokePaint.color = android.graphics.Color.argb(248, 0, 0, 0)
+        } else {
+            // Subtle drop shadow + crisp dark outline for clean readability over bright & dark cinema frames
+            strokePaint.color = android.graphics.Color.argb(104, 0, 0, 0)
+            strokePaint.strokeWidth = strokeW * 1.28f
+            canvas.drawText(text, pad.toFloat(), baseline + shadowDy, strokePaint)
+            strokePaint.strokeWidth = strokeW
+            strokePaint.color = android.graphics.Color.argb(232, 0, 0, 0)
+        }
         canvas.drawText(text, pad.toFloat(), baseline, strokePaint)
         canvas.drawText(text, pad.toFloat(), baseline, fillPaint)
 
@@ -651,6 +715,12 @@ private class DanmakuSpriteCache(maxEntries: Int = 96) {
 fun BiliDanmakuOverlay(
     a: Session,
     modifier: Modifier = Modifier,
+    areaRatioOverride: Float? = null,
+    applyInternalZOffset: Boolean = true,
+    referenceVideoHeightDp: Float? = null,
+    alignBottomUp: Boolean = false,
+    highContrastFloating: Boolean = false,
+    edgeFadeFraction: Float = 0f,
 ) {
     val p = a.p
     val dmMode = DanmakuDisplayMode.fromPref(p.dmMode)
@@ -719,11 +789,37 @@ fun BiliDanmakuOverlay(
         }
     }
 
+    val zDp = if (applyInternalZOffset) resolveDanmakuZOffsetDp(p.dmDepth) else 0f
+    val clampedFade = edgeFadeFraction.coerceIn(0f, 0.25f)
+    val edgeFadeBrush =
+        remember(clampedFade) {
+            if (clampedFade > 0.005f) {
+                Brush.horizontalGradient(
+                    0f to Color.Transparent,
+                    clampedFade to Color.Black,
+                    (1f - clampedFade) to Color.Black,
+                    1f to Color.Transparent,
+                )
+            } else {
+                null
+            }
+        }
     Canvas(
         modifier
             .fillMaxSize()
             .clipToBounds()
-            .zOffset { (4f + p.depth).coerceAtLeast(1f).dp.toPx() }
+            .let { m -> if (zDp > 0.01f) m.zOffset { zDp.dp.toPx() } else m }
+            .let { m ->
+                if (edgeFadeBrush != null) {
+                    m.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(brush = edgeFadeBrush, blendMode = BlendMode.DstIn)
+                        }
+                } else {
+                    m
+                }
+            }
     ) {
         val monoNs = frameNanos
         val nowMs = clock.currentPositionMs(monoNs)
@@ -732,10 +828,14 @@ fun BiliDanmakuOverlay(
             nowMs = nowMs,
             videoW = size.width,
             videoH = size.height,
-            areaRatio = p.area,
+            areaRatio = areaRatioOverride ?: p.area,
             speed = p.speed,
             dmScale = p.dmScale,
-            measureWidthAtFontPx = { txt, fontPx -> spriteCache.measureTextWidth(txt, fontPx) },
+            measureWidthAtFontPx = { txt, fontPx ->
+                spriteCache.measureTextWidth(txt, fontPx, highContrast = highContrastFloating)
+            },
+            fontRefHeightPx = referenceVideoHeightDp?.dp?.toPx() ?: size.height,
+            alignBottomUp = alignBottomUp,
         )
 
         drawPaint.alpha = (p.dmAlpha * 255f).roundToInt().coerceIn(0, 255)
@@ -750,6 +850,7 @@ fun BiliDanmakuOverlay(
                         rgbColor = item.dan.color,
                         fontSizePx = item.fontSizePx,
                         dmDim = p.dmDim,
+                        highContrast = highContrastFloating,
                     )
                 val x = item.computeX(nowMs, size.width)
                 val baselineY = (item.topY + item.laneHeight * 0.78f).coerceIn(item.fontSizePx, size.height)
