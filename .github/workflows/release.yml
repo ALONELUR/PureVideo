@@ -201,11 +201,49 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           APK_NAME: ${{ steps.meta.outputs.apk_name }}
         run: |
+          SHA256="$(awk '{print $1}' dist-release/SHA256SUMS.txt)"
+          NOTES_FILE="dist-release/RELEASE_NOTES.md"
+          python3 - "${TAG}" "${APK_NAME}" "${SHA256}" "${NOTES_FILE}" <<'PY'
+          import pathlib, re, sys, textwrap
+
+          tag, apk_name, sha256, out_path = sys.argv[1:5]
+          changelog = pathlib.Path("docs/CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^##\s+`{re.escape(tag)}`[^\n]*\n(.*?)(?=^---\s*$|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          m = pattern.search(changelog)
+          if m and m.group(1).strip():
+              section = m.group(1).strip()
+              footer = textwrap.dedent(
+                  f"""
+                  ### 安装方式
+                  下载 `{apk_name}` 传至头显内直接安装，或通过 ADB 安装：
+                  ```bash
+                  adb install -r {apk_name}
+                  ```
+
+                  - SHA-256：`{sha256}`
+                  - 签名校验：APK Signature Scheme v3 · 16 KiB ZIP & Native ELF 对齐
+                  - 官方网站：https://njzydark.github.io/PureVideo/
+                  """
+              ).strip()
+              body = f"PureVideo `{tag}`（面向 PICO Space Pro · PICO OS 6.3+ · `arm64-v8a`）：\n\n{section}\n\n{footer}\n"
+              pathlib.Path(out_path).write_text(body, encoding="utf-8")
+          PY
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
               "dist-release/${APK_NAME}" \
               "dist-release/SHA256SUMS.txt" \
               --clobber
+          elif [ -s "${NOTES_FILE}" ]; then
+            gh release create "${TAG}" \
+              "dist-release/${APK_NAME}" \
+              "dist-release/SHA256SUMS.txt" \
+              --target "${GITHUB_SHA}" \
+              --title "PureVideo ${TAG}" \
+              --notes-file "${NOTES_FILE}"
           else
             gh release create "${TAG}" \
               "dist-release/${APK_NAME}" \
