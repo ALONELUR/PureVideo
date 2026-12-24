@@ -114,9 +114,9 @@ adb install -r PureVideo-v1.0.40-arm64-v8a.apk
 # 运行单元测试并构建 Debug APK（无需签名配置）
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 
-# 通过 ADB 安装到设备并启动
+# 通过 ADB 安装到设备并启动（Debug 包名为 dev.njzy.purevideo.debug，可与正式版共存）
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell monkey -p dev.njzy.purevideo -c android.intent.category.LAUNCHER 1
+adb shell monkey -p dev.njzy.purevideo.debug -c android.intent.category.LAUNCHER 1
 ```
 
 如需构建已签名的 Release 包，可通过环境变量 `PUREVIDEO_SIGNING_PROPS` 指定本地签名配置文件路径，或在本地 `local.properties` 中添加 `signing.properties=<路径>`（仅在本机读取，切勿提交至版本库），文件包含 `storeFile`、`storePassword`、`keyAlias` 与 `keyPassword` 四个字段，随后执行：

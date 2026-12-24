@@ -9,7 +9,7 @@ PureVideo **`v1.0.40`** 的离线构建测试、16 KiB 与 v3 签名门禁、Git
 所有 Gradle 任务支持离线执行（`--offline`）：
 
 ```bash
-# 1. 运行全量 JVM 单元测试（151 项 CoreTest）并编译 R8 Release APK
+# 1. 运行全量 JVM 单元测试（152 项 CoreTest）并编译 R8 Release APK
 ./gradlew :app:testReleaseUnitTest :app:assembleRelease --offline
 
 # 2. 执行完整发布验证门禁（JVM 单测 + aapt2 + apksigner v3 + zipalign 16 KiB + 全量 .so ELF 0x4000）
@@ -17,7 +17,7 @@ bash scripts/verify_release.sh
 ```
 
 `scripts/verify_release.sh` 依次校验并落盘证据：
-1. **JVM 单元测试**：运行 `CoreTest`（**151 / 151 PASS**，`0 failures, 0 errors, 0 skipped`），归档 XML 至 `evidence/TEST-dev.njzy.purevideo.CoreTest.xml`。
+1. **JVM 单元测试**：运行 `CoreTest`（**152 / 152 PASS**，`0 failures, 0 errors, 0 skipped`），归档 XML 至 `evidence/TEST-dev.njzy.purevideo.CoreTest.xml`。
 2. **包体元数据（`aapt2 dump badging`）**：校验包名 `dev.njzy.purevideo`、`minSdk = 35`、`targetSdk = 35`、目标 `versionName`/`versionCode`，以及 `mipmap-{mdpi..xxxhdpi}` 全部 5 档多密度启动图标齐备。
 3. **签名验证（`apksigner verify`）**：确认 **APK Signature Scheme v3** 校验通过（`1 signer`）。
 4. **ZIP 16 KiB 对齐（`zipalign -c -P 16 4`）**：确认 APK 内未压缩 `.so` 按 16 KiB 边界对齐。
@@ -83,9 +83,9 @@ bash scripts/cleanup_emulator.sh
 
 | 工作流 | 触发条件 | 自动化任务 |
 | --- | --- | --- |
-| **`ci.yml`** | `push` 至 `main` 或 `pull_request` | `website`：`npm ci && npm run typecheck && npm run build`；`android`：安装 Android SDK 35 并运行 `./gradlew :app:testDebugUnitTest --stacktrace` |
+| **`ci.yml`** | `push` 至 `main` 或 `pull_request`（按改动路径自动过滤） | 仅改 `website/**` 时执行官网 `typecheck + build`（PR 额外上传 `website-dist` 产物，绝不触碰线上 Pages）；仅改 Android/Gradle 时执行 `:app:testDebugUnitTest`，并在 **PR 时额外构建并上传可共存的 Debug 测试包** `PureVideo-pr-<N>-<SHA>-debug.apk`（包名 `dev.njzy.purevideo.debug`，保留 14 天，不触碰正式签名与 Release） |
 | **`pages.yml`** | `push` 至 `main`（改动 `website/**` 或自身）或手动触发 | 构建 `website/dist` 静态产物并部署至 GitHub Pages |
-| **`release.yml`** | 推送 `v*` 标签或 `workflow_dispatch` | 强制校验 4 项签名 Secrets（`PUREVIDEO_KEYSTORE_BASE64`、`PUREVIDEO_STORE_PASSWORD`、`PUREVIDEO_KEY_ALIAS`、`PUREVIDEO_KEY_PASSWORD`，缺失拒绝构建未签名包）→ 安装 SDK 35 + NDK `28.2.13676358` + CMake `3.22.1` → 运行 `:app:testReleaseUnitTest :app:assembleRelease` → 严格校验 **v3 签名 + 16 KiB ZIP + 全部 `.so` `PT_LOAD 0x4000`** → 生成 `PureVideo-v<VER>-arm64-v8a.apk` 与 `SHA256SUMS.txt` 并发布 GitHub Release（无论成败自动清理临时签名文件） |
+| **`release.yml`** | 推送 `v*` 标签或 `workflow_dispatch` | 强制校验 4 项签名 Secrets（`PUREVIDEO_KEYSTORE_BASE64`、`PUREVIDEO_STORE_PASSWORD`、`PUREVIDEO_KEY_ALIAS`、`PUREVIDEO_KEY_PASSWORD`，缺失拒绝构建未签名包）→ 安装 SDK 35 + NDK `27.0.12077973` + CMake `3.22.1` → 运行 `:app:testReleaseUnitTest :app:assembleRelease` → 严格校验 **v3 签名 + 16 KiB ZIP + 全部 `.so` `PT_LOAD 0x4000`** → 生成 `PureVideo-v<VER>-arm64-v8a.apk` 与 `SHA256SUMS.txt` 并发布 GitHub Release（无论成败自动清理临时签名文件） |
 
 ### 正式版发版检查单
 

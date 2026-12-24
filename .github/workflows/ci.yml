@@ -13,7 +13,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      website: ${{ steps.filter.outputs.website }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed areas
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            BASE="${PR_BASE}"
+            TARGET="HEAD"
+          else
+            BASE="${PUSH_BEFORE}"
+            TARGET="${HEAD_SHA}"
+          fi
+
+          if [ -z "${BASE}" ] || [ "${BASE}" = "0000000000000000000000000000000000000000" ] || ! git rev-parse --verify "${BASE}^{commit}" >/dev/null 2>&1; then
+            echo "website=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "Fallback: running both website and android jobs."
+            exit 0
+          fi
+
+          CHANGED="$(git diff --name-only "${BASE}" "${TARGET}")"
+          echo "Changed files:"
+          echo "${CHANGED}"
+
+          WEBSITE="false"
+          ANDROID="false"
+
+          if grep -qE '^(website/|\.github/workflows/ci\.yml$)' <<< "${CHANGED}"; then
+            WEBSITE="true"
+          fi
+          if grep -qE '^(app/|gradle/|settings\.gradle\.kts$|build\.gradle\.kts$|gradle\.properties$|gradlew$|\.github/workflows/ci\.yml$)' <<< "${CHANGED}"; then
+            ANDROID="true"
+          fi
+
+          echo "website=${WEBSITE}" >> "$GITHUB_OUTPUT"
+          echo "android=${ANDROID}" >> "$GITHUB_OUTPUT"
+          echo "Detected: website=${WEBSITE}, android=${ANDROID}"
+
   website:
+    needs: changes
+    if: needs.changes.outputs.website == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -36,7 +89,17 @@ jobs:
       - name: Build static site
         run: npm run build
 
+      - name: Upload PR static site artifact
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PureVideo-pr-${{ github.event.pull_request.number }}-website-dist
+          path: website/dist
+          retention-days: 7
+
   android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +117,54 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Install NDK 27 & CMake 3.22.1 (PR Debug APK)
+        if: github.event_name == 'pull_request'
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "ndk;27.0.12077973" "cmake;3.22.1"
+
       - name: Run debug unit tests
         run: |
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build PR Debug APK
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          ./gradlew :app:assembleDebug --stacktrace
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "${APK}" ]; then
+            echo "::error::Debug APK not found at ${APK}."
+            exit 1
+          fi
+
+          SHORT_SHA="${PR_HEAD_SHA:0:7}"
+          OUT_NAME="PureVideo-pr-${PR_NUMBER}-${SHORT_SHA}-debug.apk"
+          mkdir -p dist-pr
+          cp "${APK}" "dist-pr/${OUT_NAME}"
+          (cd dist-pr && sha256sum "${OUT_NAME}" > SHA256SUMS.txt)
+
+          APK_SIZE="$(stat -c%s "dist-pr/${OUT_NAME}")"
+          SHA256="$(awk '{print $1}' dist-pr/SHA256SUMS.txt)"
+          {
+            echo "### PureVideo PR #${PR_NUMBER} Debug APK"
+            echo "- File: \`${OUT_NAME}\`"
+            echo "- Package: \`dev.njzy.purevideo.debug\`（可与正式版 \`dev.njzy.purevideo\` 共存，互不影响数据）"
+            echo "- Size: \`${APK_SIZE}\` bytes"
+            echo "- SHA-256: \`${SHA256}\`"
+            echo "- Install: \`adb install -r ${OUT_NAME}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload PR Debug APK artifact
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PureVideo-pr-${{ github.event.pull_request.number }}-debug-apk
+          path: |
+            dist-pr/*.apk
+            dist-pr/SHA256SUMS.txt
+          retention-days: 14
