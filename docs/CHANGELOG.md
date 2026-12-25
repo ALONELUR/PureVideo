@@ -1,7 +1,26 @@
-# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.44`）
+# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.45`）
 
-> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.44` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
+> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.45` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
 > 最新正式版交付概要请见根目录 [REPORT.md](../REPORT.md)。
+
+---
+
+## `v1.0.45` 添加 SMB 来源支持省略共享名自动枚举共享目录（感谢 [@qijipossible](https://github.com/qijipossible) 贡献）
+
+<!-- release-notes:start -->
+### 更新亮点
+- **添加 SMB 来源更省心**：支持留空「共享名称」，连接服务器后自动列出所有可见的共享文件夹，点击即可直接浏览和播放（自动过滤隐藏共享、打印机和系统 IPC；如服务器关闭共享枚举，仍可手填共享名）
+
+### 致谢
+- 特别感谢 [@qijipossible](https://github.com/qijipossible) 贡献的 PR（[#3](https://github.com/njzydark/PureVideo/pull/3)），实现了 SMB 服务器根目录共享列表自动发现与 Android R8 完整适配！
+<!-- release-notes:end -->
+
+> 正式版 `v1.0.45` (`versionCode = 145`) · 字节数 `54,936,827` B（`52.39 MiB`） · SHA-256 `74e57c19e27365b19eaf47bfd06b9f22a3dd6a009269283b2a950cbfa434e2e6` · JVM 单测 `167 / 167 PASS`（`CoreTest` 162 + `SmbServerRootTest` 5） · 全部 15 个 `arm64-v8a` `.so` 通过 16 KiB `PT_LOAD` 对齐校验。
+
+1. **SMB 服务器根目录自动枚举磁盘共享（`core/source/Smb.kt` · `core/source/SmbRpcDecodeException.kt` · `ui/Dialogs.kt` · `app/build.gradle.kts` · `SmbServerRootTest.kt` · PR [#3](https://github.com/njzydark/PureVideo/pull/3) by [@qijipossible](https://github.com/qijipossible)）**
+   - `parseSmbUrl()` / `buildSmbRootUrl()` 支持省略共享名生成服务器根目录地址 `smb://host[:port]/`（完整兼容 IPv6 地址格式），保留填写子目录前须指定共享名与名称非法字符校验；`requireSmbTarget()` 严格防跨主机/端口越界，`openSmbShare()` 禁止对根目录直接发起文件读取。
+   - 引入 `com.rapid7.client:dcerpc:0.12.13`（BSD-3-Clause，排除重复 `smbj` 与桌面 `guava`），通过 MS-SRVS `ServerService.shares1` 列出可见磁盘共享（忽略集群标志位 `STYPE_CLUSTER_*`，过滤隐藏 `$`、打印机与 IPC 共享）。
+   - 在 `app/build.gradle.kts` 新增 AGP `AndroidDcerpcExceptions` ASM 字节码转换器，将 `dcerpc` 引用的桌面端 `java.rmi.UnmarshalException` 精准重映射到 `SmbRpcDecodeException`（`IOException`），确保 R8 Release 零缺类、零崩溃；补充 5 项 `SmbServerRootTest` 单元测试。
 
 ---
 

@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/njzydark/PureVideo/releases"><img src="https://img.shields.io/badge/version-v1.0.44-18181B?style=flat-square" alt="v1.0.44" /></a>
+  <a href="https://github.com/njzydark/PureVideo/releases"><img src="https://img.shields.io/badge/version-v1.0.45-18181B?style=flat-square" alt="v1.0.45" /></a>
   <img src="https://img.shields.io/badge/PICO%20OS-6.3%2B-18181B?style=flat-square" alt="PICO OS 6.3+" />
   <a href="https://github.com/njzydark/PureVideo/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-18181B?style=flat-square" alt="GPL-3.0" /></a>
 </p>
@@ -107,7 +107,7 @@
 - **预构建安装包**：前往 [GitHub Releases](https://github.com/njzydark/PureVideo/releases/latest) 下载最新 `PureVideo-v*-arm64-v8a.apk`，可直接传至头显内通过文件管理安装，或使用 ADB 安装：
 
 ```bash
-adb install -r PureVideo-v1.0.44-arm64-v8a.apk
+adb install -r PureVideo-v1.0.45-arm64-v8a.apk
 ```
 
 ---
@@ -155,7 +155,7 @@ PureVideo 受益于以下优秀的开源项目（对应许可证正文保存在 
 - **[edge264-mvc](https://github.com/jens-duttke/edge264-mvc)**（BSD-3-Clause）— [`licenses/edge264-mvc.txt`](licenses/edge264-mvc.txt)
 - **[libbluray](https://www.videolan.org/developers/libbluray.html)** & **[libudfread](https://code.videolan.org/videolan/libudfread)**（LGPL-2.1）— [`licenses/libbluray.txt`](licenses/libbluray.txt) · [`licenses/libudfread.txt`](licenses/libudfread.txt)
 - **[libass](https://github.com/libass/libass)** · **[HarfBuzz](https://github.com/harfbuzz/harfbuzz)** · **[FriBidi](https://github.com/fribidi/fribidi)** · **[FreeType](https://freetype.org/)**
-- **[SMBJ](https://github.com/hierynomus/smbj)**（Apache-2.0）· **[OkHttp](https://square.github.io/okhttp/)**（Apache-2.0）
+- **[SMBJ](https://github.com/hierynomus/smbj)**（Apache-2.0）· **[smbj-rpc](https://github.com/rapid7/smbj-rpc)**（BSD-3-Clause）· **[OkHttp](https://square.github.io/okhttp/)**（Apache-2.0）
 - 实时 2D 转 3D 使用 B3110 原生 Mono2Stereo 运行时，模型在 B3110 上从系统播放器只读 APK 动态提取并缓存，不设固定版本/哈希兼容门槛；Qualcomm QNN 及 PICO Spatial SDK 链接例外见 [`LICENSE-EXCEPTION.md`](LICENSE-EXCEPTION.md)。
 - 特别感谢 **[PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus)**（GPL-3.0）开源社区项目，为 PureVideo 哔哩哔哩空间版客户端的播放链路、TV/HD 扫码授权与互动接口实现提供了重要参考。
 
