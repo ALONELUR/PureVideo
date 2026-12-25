@@ -214,7 +214,15 @@ jobs:
           )
           m = pattern.search(changelog)
           if m and m.group(1).strip():
-              section = m.group(1).strip()
+              raw_section = m.group(1).strip()
+              # Prefer concise user-facing highlights wrapped in <!-- release-notes:start/end -->
+              # so technical details stay in docs/CHANGELOG.md while GitHub Releases stay readable.
+              notes_match = re.search(
+                  r"<!--\s*release-notes:start\s*-->(.*?)<!--\s*release-notes:end\s*-->",
+                  raw_section,
+                  re.DOTALL,
+              )
+              section = notes_match.group(1).strip() if (notes_match and notes_match.group(1).strip()) else raw_section
               footer = textwrap.dedent(
                   f"""
                   ### 安装方式
@@ -223,12 +231,12 @@ jobs:
                   adb install -r {apk_name}
                   ```
 
-                  - SHA-256：`{sha256}`
-                  - 签名校验：APK Signature Scheme v3 · 16 KiB ZIP & Native ELF 对齐
+                  - 校验码（SHA-256）：`{sha256}`
+                  - 完整技术变更：[docs/CHANGELOG.md](https://github.com/njzydark/PureVideo/blob/main/docs/CHANGELOG.md)
                   - 官方网站：https://njzydark.github.io/PureVideo/
                   """
               ).strip()
-              body = f"PureVideo `{tag}`（面向 PICO Space Pro · PICO OS 6.3+ · `arm64-v8a`）：\n\n{section}\n\n{footer}\n"
+              body = f"PureVideo `{tag}`（适用于 PICO Space Pro · PICO OS 6.3+ · `arm64-v8a`）\n\n{section}\n\n{footer}\n"
               pathlib.Path(out_path).write_text(body, encoding="utf-8")
           PY
 

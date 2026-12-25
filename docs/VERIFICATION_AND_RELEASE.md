@@ -104,4 +104,4 @@ bash scripts/cleanup_emulator.sh
 2. **版本对齐**：同步更新 `app/build.gradle.kts` 中的 `versionCode` / `versionName`、`Dialogs.kt` 回退版本文案及 `Http.kt` 客户端版本头。
 3. **本地全门禁通过**：执行 `./gradlew :app:testReleaseUnitTest :app:assembleRelease --offline` 与 `bash scripts/verify_release.sh`，确保 160 项 Release 单测、v3 签名与 15 个 `.so` 16 KiB 校验全部 PASS；若同步更新官网，执行 `cd website && npm run typecheck && npm run build`。
 4. **实拍验收与清理**：完成空间实拍复核并执行 `bash scripts/cleanup_emulator.sh`；如在真机联调，测试完毕必须恢复正常休眠设置且绝不对真机执行 `pm clear`。
-5. **发布与归档**：更新 `REPORT.md` 与 `docs/CHANGELOG.md`，推送 `v<VER>` 标签由 `.github/workflows/release.yml` 自动构建并发布带 `SHA256SUMS.txt` 的 GitHub Release（若额外分发至私有存储，务必校验字节数与 SHA-256 100% 一致）。
+5. **发布与归档**：更新 `REPORT.md` 与 `docs/CHANGELOG.md`（每个新版本顶部用 `<!-- release-notes:start --> ... <!-- release-notes:end -->` 编写面向普通用户的简洁更新亮点，供 `.github/workflows/release.yml` 自动提取至 GitHub Release；详细技术变更留在标记外），推送 `v<VER>` 标签由 `.github/workflows/release.yml` 自动构建并发布带 `SHA256SUMS.txt` 的 GitHub Release（若额外分发至私有存储，务必校验字节数与 SHA-256 100% 一致）。
