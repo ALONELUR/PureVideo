@@ -129,6 +129,7 @@ import dev.njzy.purevideo.ui.BiliSpatialIcons
 import dev.njzy.purevideo.ui.FrameRequestGate
 import dev.njzy.purevideo.ui.SliderDragArbiter
 import dev.njzy.purevideo.ui.SliderDragDecision
+import dev.njzy.purevideo.ui.biliPartScrollIndex
 import dev.njzy.purevideo.ui.buildStableEntryRowKey
 import dev.njzy.purevideo.ui.buildStableEntrySlotKeys
 import dev.njzy.purevideo.ui.shouldUseInlineEmptyPageError
@@ -6894,6 +6895,26 @@ class CoreTest {
         assertFalse(debounce.update(isWaiting = false, nowMs = 2_260L))
         // Immediate mode (retrying) shows right away
         assertTrue(debounce.update(isWaiting = true, nowMs = 3_000L, immediate = true))
+    }
+
+    @Test
+    fun biliPlaylistOpensAtPlayingCidInDisplayOrder() {
+        val parts = (1..50).map { Entry("BV1test", "P$it", version = (5_000_000_000L + it).toString()) }
+        val reversed = parts.asReversed()
+        assertEquals(25, biliPartScrollIndex(parts, "5000000025"))
+        assertEquals(26, biliPartScrollIndex(reversed, "5000000025"))
+        assertEquals(50, biliPartScrollIndex(parts, "5000000050"))
+        assertEquals(0, biliPartScrollIndex(reversed, "5000000050"))
+        assertEquals(0, biliPartScrollIndex(parts, "5000000001"))
+    }
+
+    @Test
+    fun biliPlaylistOpensAtStartWithoutAMatchingPart() {
+        val parts = listOf(Entry("BV1test", "P1", version = "123"), Entry("BV1test", "P2"))
+        assertEquals(0, biliPartScrollIndex(parts, ""))
+        assertEquals(0, biliPartScrollIndex(parts, "999"))
+        assertEquals(0, biliPartScrollIndex(parts.take(1), "123"))
+        assertEquals(0, biliPartScrollIndex(emptyList(), "123"))
     }
 
     @Test
