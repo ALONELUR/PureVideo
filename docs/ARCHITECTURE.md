@@ -1,6 +1,6 @@
 # PureVideo 架构设计（`docs/ARCHITECTURE.md`）
 
-本文档记录 PureVideo **`v1.0.42` (`versionCode = 142`)** 的模块边界、源码职责、原生库清单、3 层设置持久化架构、离线缓存与前台通知体系、双窗口尺寸收敛持久化与双引擎数据流；当前 `feat/realtime-2d-to-3d-native` 分支额外集成尚未发布的 B3110 原生 Mono2Stereo 实时 2D→3D 管线。
+本文档记录 PureVideo **`v1.0.43` (`versionCode = 143`)** 的模块边界、源码职责、15 个原生库清单、3 层设置持久化架构、离线缓存与前台通知体系、双窗口尺寸收敛持久化、双引擎数据流与 B3110 原生 Mono2Stereo 实时 2D→3D 管线。
 
 ---
 
@@ -54,7 +54,7 @@
 
 ---
 
-## 2. 源码目录与模块归属（`v1.0.42`）
+## 2. 源码目录与模块归属（`v1.0.43`）
 
 | 分层 | 文件路径（均位于 `app/src/main/` 下） | 核心职责 |
 | --- | --- | --- |
@@ -167,7 +167,7 @@ Release APK 中全部 15 个原生 `.so` 均强制通过 `llvm-readelf -l` 校�
 
 ---
 
-## 6. 原生 Mono2Stereo 2D→3D 数据流（`feat/realtime-2d-to-3d-native` 分支）
+## 6. 原生 Mono2Stereo 2D→3D 数据流（`v1.0.43`）
 
 > 包体与关闭 3D 影响、完整生命周期、HDR/光学叠加及验证边界见 [docs/NATIVE_2D_TO_3D.md](NATIVE_2D_TO_3D.md)。
 
@@ -187,4 +187,4 @@ ExoPlayer / MediaCodec (2D 视频)
 - **进程级生命周期**：`NativeMono2StereoRuntime` 单例只初始化一次模型/QNN 上下文；首次先检查 `filesDir/mono2stereo/` 的非空 `mono2stereo_sv_module.cpt` 与源快照侧车，必要时从 B3110 系统播放器只读 APK 提取整个 `assets/mono2stereo/` 子树并原子替换缓存（不校验固定版本或 SHA-256）；无法提取且无可用缓存时初始化返回错误，`Cinema.kt` 关闭 AI 3D、恢复普通 2D 并提示 `2D 转 3D 开启失败，已恢复 2D 播放`；切换开关仅换绑 SBS Surface 与清空会话队列；`AiStereoProcessor.invalidateDepth()` 在 Seek 时清空待处理帧并令下一帧携带 `seek=1/min_idx`。
 - **输入尺寸与帧率**：`resolveMono2StereoDecodePlan` 镜像系统播放器策略（任一边 `> 4096` 或 `>= 16,777,216` 像素拒绝；`> 30 fps` 且短边 `> 1440` 缩放到短边 1440；SBS 宽为两倍）；`resolveMono2StereoAlgorithmFrameRate` 区分解码轨正帧率与时间戳统计负帧率，未知 `-30`，上限 `60`。
 - **色彩与 HDR 元数据**：`AiStereoProcessor` 不把原生 SBS 直接上屏，而是在 `RGBA16F scRGB` 或 `RGBA8` 上复用 PureVideo HDR 色彩策略与后处理；`SpaceSurfaceHdrMetadataReader` 反射复制静态 `SMPTE2086` / `CTA861.3` / `HDR10+` 元数据到最终 Surface，不可用时降级为 JSON 中的 `data_space`/`hdr.type`。
-- **支持边界**：仅对非 MVC 3D 的 2D Media3 播放生效；与 `v1.0.42` 正式版一致，HLG 与 Dolby Vision 的独立真机实播仍需后续在《八仙！》等片源上单独确认（当前已真机验证 HDR10 与 SDR）。
+- **支持边界**：仅对非 MVC 3D 的 2D Media3 播放生效；HLG 与 Dolby Vision 的独立真机实播仍需后续在《八仙！》等片源上单独确认（当前已真机验证 HDR10 与 SDR）。

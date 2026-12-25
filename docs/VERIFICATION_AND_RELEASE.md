@@ -1,6 +1,6 @@
 # 自动化验证、空间模拟器实拍与开源 CI/发布规范（`docs/VERIFICATION_AND_RELEASE.md`）
 
-PureVideo **`v1.0.42`** 的离线构建测试、16 KiB 与 v3 签名门禁、GitHub Actions 开源自动化工作流、`pico-cli` 空间实拍规范、B3110 正式包真机验证与环境清理铁律。`feat/realtime-2d-to-3d-native` 分支的发布校验覆盖新增的 8 个 Mono2Stereo/QNN 原生库。
+PureVideo **`v1.0.43`** 的离线构建测试、16 KiB（全部 15 个 `.so`）与 v3 签名门禁、GitHub Actions 开源自动化工作流、`pico-cli` 空间实拍规范、B3110 正式包真机验证与环境清理铁律。
 
 ---
 
@@ -62,7 +62,7 @@ pico-cli capture screenshot --spatial --size 1920x1080 --replace --out evidence/
 ### B3110 正式包真机验证约定（原生 2D→3D 等）
 - **正式包与测试包对齐**：`app/build.gradle.kts` 设置 `testBuildType = "release"`，并通过 `testProguardFiles("proguard-rules.pro")` 共享 keep 规则，确保 instrumentation 直接验证已签名的 R8 正式包而不是 Debug 包。
 - **保留用户状态**：统一使用正式包 `dev.njzy.purevideo`，通过 `adb install -r` 覆盖安装；**禁止卸载、`pm clear`、切换 Debug 包或清除登录数据**，以便复用已有 Emby 登录态与片库。
-- **设备测试命令形态**：`am instrument -w -e mode ai_stereo -e query 八仙 ...` 的具体序列号/地址只在本机环境中传入，不写入仓库或文档；验证系统模型提取时可追加 `-e resetModelCache true`（只清 `filesDir/mono2stereo/` 模型缓存，不触碰登录态与播放数据），日志应出现 `Mono2Stereo model ready source=system_player`；HDR/色彩结果以脱敏日志与截图归档到忽略目录 `evidence/v1.0.42-native/`。
+- **设备测试命令形态**：`am instrument -w -e mode ai_stereo -e query 八仙 ...` 的具体序列号/地址只在本机环境中传入，不写入仓库或文档；验证系统模型提取时可追加 `-e resetModelCache true`（只清 `filesDir/mono2stereo/` 模型缓存，不触碰登录态与播放数据），日志应出现 `Mono2Stereo model ready source=system_player`；HDR/色彩结果以脱敏日志与截图归档到忽略目录 `evidence/v<VER>-native/`。
 - **实测范围**：HDR10 的《八仙！》与本地 SDR 已通过；HLG 与 Dolby Vision 分支已接入但未在《八仙！》上单独实播，不得将两者写成已通过。
 - **临时设置清理**：仅卸载测试期间临时设置的 `svc power stayon`、`deviceidle whitelist` 与 `netpolicy` 白名单，恢复设备原状；绝不清理应用数据。
 

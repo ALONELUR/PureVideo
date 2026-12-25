@@ -1,34 +1,33 @@
-# PureVideo v1.0.42 · 正式版验收报告与原生 2D→3D 分支交付概要
+# PureVideo v1.0.43 · 正式版验收报告
 
-2026-12-24 · 目标平台：PICO Space Pro (`B3110` / Android API 35 / `arm64-v8a`)  
+2026-12-25 · 目标平台：PICO Space Pro (`B3110` / Android API 35 / `arm64-v8a`)  
 技术栈：Kotlin `2.1.20` · Jetpack Compose Spatial · PICO Spatial SDK `6.3.4` · Media3 `1.6.1` · `PureMvc.aar`（`SpaceMvcEngine` 多线程 3D MVC + Triple-Buffered GLES 3.0）· 原生 `libpureass.so`（`libass 0.17.3 + harfbuzz + fribidi + freetype`）· 原生 Mono2Stereo 实时 2D→3D（QNN HTP V81 + B3110 系统模型自动提取）· `smbj 0.14.0`（4 路无锁并行 SMB 3.1.1 + 32 MiB LRU）· FFmpeg JNI
-包名：`dev.njzy.purevideo` · 版本：**`1.0.42` (`versionCode = 142`)** · 分支：`feat/realtime-2d-to-3d-native`（原生 2D→3D 增量尚未发布）· R8 Release + APK Signature Scheme v3 + 全量 16 KiB 对齐
+包名：`dev.njzy.purevideo` · 版本：**`1.0.43` (`versionCode = 143`)** · R8 Release + APK Signature Scheme v3 + 全量 16 KiB 对齐
 
 > 早期版本的完整功能细节、B3110 硬件探针数据与历史截图矩阵已全部归档至 **[docs/CHANGELOG.md](docs/CHANGELOG.md)**。
 
 ---
 
-## 1. 当前分支交付与完整性校验（`feat/realtime-2d-to-3d-native`，未发布）
+## 1. `v1.0.43` 正式版交付与完整性校验
 
 | 校验项 | 结果 |
 | --- | --- |
-| **Release APK 大小** | `54,854,899` 字节（`52.31 MiB`，含 8 个 Mono2Stereo/QNN 运行库；模型不再随包） |
-| **包体元数据（`aapt2`）** | `dev.njzy.purevideo` · `versionName = 1.0.42` · `versionCode = 142` · `minSdk = 35` · `targetSdk = 35` · 5 档多密度图标（`mdpi..xxxhdpi`） |
+| **Release APK 大小** | `54,854,903` 字节（`52.31 MiB`，含 8 个 Mono2Stereo/QNN 运行库；模型不随包分发） |
+| **SHA-256** | `7c42058afda84b406d3cbb7d630e0ea33eddc20498b4c2d18f8c38f6b2310688` |
+| **包体元数据（`aapt2`）** | `dev.njzy.purevideo` · `versionName = 1.0.43` · `versionCode = 143` · `minSdk = 35` · `targetSdk = 35` · 5 档多密度图标（`mdpi..xxxhdpi`） |
 | **签名与 16 KiB 对齐** | `apksigner verify` v3 PASS · `zipalign -c -P 16 4` PASS · 全部 15 个 `arm64-v8a` `.so` 均为 `PT_LOAD 0x4000`（含 `libmono2stereo_{jni,module}.so` 与 QNN HTP V81 运行库） |
-| **JVM 单元测试** | **160 / 160 PASS**（Release `CoreTest`：`0 failures`, `0 errors`, `0 skipped`） |
-| **B3110 真机验证** | 正式包 `adb install -r` 覆盖安装复用登录态；清模型缓存后从系统播放器 APK 动态提取（`source=system_player`、当前实测 `version=5.3.1.1210`，约 `71 ms`；不设固定版本/哈希兼容门槛）；Emby《八仙！》HDR10 与本地 SDR 实播、Seek、PhotonGlow 通过；HLG / Dolby Vision 未单独实播 |
-
-> `v1.0.42` 正式版（已发布）基线为 `25,117,099` 字节（`23.95 MiB`）、SHA-256 `15a1e8a6a5a3aaed09785ffd9e2e2f6e473fe939e7b8cc13c1175ecc89785b0e`、`157` 项单测、7 个 `.so`。以上表格仅描述当前未发布集成分支，不替换正式版历史归档。
+| **JVM 单元测试** | **160 / 160 PASS**（Debug & Release `CoreTest`：`0 failures`, `0 errors`, `0 skipped`） |
+| **B3110 真机验证** | 正式包 `adb install -r` 覆盖安装复用登录态；清模型缓存后从系统播放器 APK 动态提取（`source=system_player`、当前实测 `version=5.3.1.1210`，约 `71 ms`；不设固定版本/哈希兼容门槛）；Emby《八仙！》HDR10 与本地 SDR 实播、Seek、PhotonGlow 通过；默认 `AMBIENT` 环绕声场与影院高清字幕实测通过；HLG / Dolby Vision 未单独实播 |
 
 ---
 
-## 2. `v1.0.39`–`v1.0.42` 正式版基线与本分支核心升级概要
+## 2. `v1.0.39`–`v1.0.43` 核心升级概要
 
-1. **原生 Mono2Stereo 实时 2D→3D 集成（本分支增量，未发布）**：
-   - 彻底移除 ZipDepth / ONNX Runtime / 外置模型包，接入 B3110 系统播放器同源的 `libmono2stereo_{jni,module}.so` 与 QNN HTP V81；模型不再打入 APK，而是在 B3110 上通过 `PackageManager` / `ZipFile` 从系统播放器只读 APK 动态提取整个 `assets/mono2stereo/` 子树，按源快照（相对路径/大小/CRC32）刷新缓存并原子写入 `filesDir/mono2stereo/`；不设固定模型版本/文件清单/SHA-256 兼容门槛，真正兼容性由原生初始化决定，失败时关闭 AI 3D、恢复普通 2D 播放并提示“2D 转 3D 开启失败，已恢复 2D 播放”。数据链路为 ExoPlayer/MediaCodec → `ImageReader(PRIVATE/HardwareBuffer)` → `Mono2StereoJNI` → 全宽 SBS `SurfaceTexture` → GLES3 后处理 → `SurfaceRenderTexture`。
-   - 保留 PureVideo HDR 与光学效果：HDR10/HLG 走 `RGBA16F + SCRGB_LINEAR (0x3350)`，Dolby Vision DM v4.0 保留 `BT.2020 Power-2.16 → extended linear scRGB`，SDR 走 `RGBA8`；逐眼裁切、羽化圆角、`24×14` 色场与 PhotonGlow 柔光继续叠加。
-   - B3110 正式包清缓存实测：模型从系统播放器 APK 提取约 `71 ms`，原生管线初始化约 `408 ms`；Emby《八仙！》HDR10：`3840×1606@60` → 解码 `3443×1440` / SBS `6886×1440`，约 `52–56 ms`、Seek 后约 `60 fps`，Seek 后正常，`RGBA16F scRGB` / `data_space=0x18410000`，圆角羽化与 PhotonGlow 正常；本地 SDR 回归 `RGBA8`、约 `59 fps`、Seek 正常。HLG / Dolby Vision 未在《八仙！》上单独实播。
-   - 工程收口：`Mono2StereoModelStore` 负责版本无关的系统 APK 全子树提取、源快照缓存刷新、路径安全校验与原子替换；`AiStereoProcessor` / `Screen` / `Cinema` 接通初始化失败回退 2D 与 HUD 提示；`AndroidManifest.xml` 增加系统播放器 `<queries>`；`testBuildType = "release"` + `testProguardFiles` 让真机 instrumentation 直接验证正式 R8 包；`scripts/align_elf_16k.py` 幂等重排 `libmono2stereo_{jni,module}.so`；`verify_release.sh` 执行 Release 单测并校验全部 15 个 `.so`。
+1. **B3110 原生 Mono2Stereo 实时 2D→3D + 默认 `AMBIENT` 环绕声场与高清字幕（`v1.0.43`）**：
+   - **原生 2D→3D 管线**：接入与 B3110 系统播放器同源的 `libmono2stereo_{jni,module}.so` 与 QNN HTP V81；模型不入库、不入 APK，首次开启时在 B3110 上从系统播放器只读 APK 动态提取整个 `assets/mono2stereo/` 子树，按源快照（相对路径/大小/CRC32）刷新缓存并以 `.bak` 原子回滚保护写入 `filesDir/mono2stereo/`；原生初始化失败自动关闭 AI 3D、恢复普通 2D 播放并提示「2D 转 3D 开启失败，已恢复 2D 播放」。
+   - **HDR 与空间光学叠加**：HDR10/HLG 走 `RGBA16F + SCRGB_LINEAR (0x3350)`（无截断扩展宽色域），Dolby Vision DM v4.0 保留 `BT.2020 Power-2.16 → extended linear scRGB`，SDR 走 `RGBA8`；逐眼裁切、premultiplied alpha 羽化圆角、`24×14` 色场与 PhotonGlow 柔光完整叠加；安全退出释放顺序防竞态，恢复出帧后自动清除瞬态错误提示。
+   - **默认 `AMBIENT` 环绕声场与高清影院字幕**：自动音频路由统一默认优先 `AMBIENT` 空间环绕（消除 2.0 立体声单薄与音量波动）；文本字幕默认升级为 `34 sp`、`96%` 通透纯白 `SemiBold` + 自适应圆角描边与光学软阴影，并通过 `subtitleStyleVersion` 仅对未改过旧默认值的老用户自动升级。
+   - **合规与工程门禁**：在 [LICENSE-EXCEPTION.md](LICENSE-EXCEPTION.md) 补充 GPLv3 Section 7 运行期动态库链接例外（明确不含模型资产）；`testBuildType = "release"` + `testProguardFiles` 支持正式 R8 包真机测试；`scripts/align_elf_16k.py` 与 `verify_release.sh` 覆盖 160 项单测与全部 15 个 `.so` 16 KiB 门禁。
 2. **B 站自带外挂字幕、0dp 共面景深与银幕上方浮空弹幕（`v1.0.42`）**：
    - 接入 `/x/player/wbi/v2` 字幕列表与 BCC JSON → WebVTT 透明转译（人工 CC 默认开启、AI 字幕可选）；2D 字幕与弹幕默认 `0 dp` 共面，新增独立 `0–24 dp` 弹幕景深；新增银幕上方不可触控弹幕 `Augment`、`2–5` 行自适应排布与左右 `9%` 柔羽渐隐。
 3. **统一客户端标识（`默认 / 兼容 / 自定义`）、7 条请求链路收口与原位编辑来源（`v1.0.41`）**：
@@ -49,12 +48,13 @@
 
 ---
 
-## 3. 版本演进里程碑总表（`v1.0.0` → `v1.0.42`）
+## 3. 版本演进里程碑总表（`v1.0.0` → `v1.0.43`）
 
 > 每版详尽技术细节、硬件实证与历史实拍链接请查阅 **[docs/CHANGELOG.md](docs/CHANGELOG.md)**。
 
 | 版本 | `versionCode` | 核心里程碑 |
 | --- | :---: | --- |
+| **v1.0.43** | 143 | B3110 原生 Mono2Stereo 实时 2D→3D（QNN HTP V81 + 系统播放器模型零入包自动提取 + HDR/柔光/羽化叠加 + 失败自动回退 2D）· 默认 `AMBIENT` 影院环绕声场 · 高清影院字幕排版升级（`34 sp / 96%` 纯白 SemiBold + 自动迁移）（160 单测 · 15 `.so` 全 16 KiB） |
 | **v1.0.42** | 142 | B 站自带外挂字幕（人工 CC / AI）· 2D 字幕/弹幕 `0 dp` 共面景深 · 银幕上方浮空弹幕与左右柔羽渐隐（157 单测） |
 | **v1.0.41** | 141 | Emby / Jellyfin 统一客户端标识（`默认 / 兼容 / 自定义`）与 7 条 HTTP/302 链路全透传（消灭裸 `okhttp/4.12.0`、`AuthReader` 跨源 302 保留 UA、WebDAV UA 规范化、B 站严格隔离）· 设置新增原位「编辑当前来源」（免重输密码、恒定 `DeviceId`）· PR 按路径过滤 CI 与可共存 Debug 测试包（155 单测） |
 | **v1.0.40** | 140 | B 站完整三期空间升级（99%+ 播放稳定性 / 6 频道与直播实时弹幕 / TV/HD 扫码授权与全互动闭环）· 3D 蓝光 ISO 双 PID/Open-GOP Seek 根修 · 立体空间爆发交互动效与程序化音效 · 屏后柔光非触摸穿透修复左右翼眼控死区 · 刷新封面防串槽位 / 字幕滑块滚动仲裁 / 乐观 Seek 防回弹与实时网速胶囊（152 单测） |

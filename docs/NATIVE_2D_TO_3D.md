@@ -1,6 +1,6 @@
 # 原生 Mono2Stereo 实时 2D→3D 实现方案
 
-> 适用分支：`feat/realtime-2d-to-3d-native`（基于 `v1.0.42` 未发布增量）  
+> 适用版本：`v1.0.43+`（已合入 `main` 正式发布）  
 > 适用设备：PICO Space Pro（`B3110` / Android API 35 / AArch64 / QNN HTP V81）  
 > 本文集中说明原生 Mono2Stereo 的实现边界、包体与运行时影响、系统模型提取、数据流、HDR 叠加、生命周期和验证方式。
 
@@ -31,7 +31,7 @@ Release APK 实测：
 | 版本 | Release APK | 对比基线 |
 | --- | ---: | ---: |
 | `v1.0.42` 正式版基线 | `25,117,099 B`（`23.95 MiB`） | — |
-| 当前原生 2D→3D 分支 | `54,854,899 B`（`52.31 MiB`） | `+29,737,800 B`（约 `+28.36 MiB`，约 `2.18×`） |
+| `v1.0.43` 原生 2D→3D 正式版 | `54,854,903 B`（`52.31 MiB`） | `+29,737,804 B`（约 `+28.36 MiB`，约 `2.18×`） |
 
 模型资产约 `42.42 MiB`（其中 `encoder_serialized.bin.cpt2` 为 `42.41 MiB`），不再进入 APK；首次开启 3D 时从 B3110 系统播放器 APK 提取到 `filesDir/mono2stereo/`，激活后额外占用约 `42.4 MiB` 应用数据空间。
 
@@ -211,12 +211,12 @@ ExoPlayer / MediaCodec（2D 视频）
 
 - Release 单测：`160 / 160 PASS`（新增系统模型 APK 动态提取、任意版本/无 `version.txt` 兼容、源快照缓存刷新、路径穿越拒绝与旧缓存保留单测）。
 - `bash scripts/verify_release.sh`：`VERIFY_RELEASE: ALL GATES PASS`。
-- APK：`dev.njzy.purevideo`、`versionName=1.0.42`、`versionCode=142`、`54,854,899 B`（`52.31 MiB`）、APK Signature Scheme v3 PASS、ZIP 16 KiB PASS、15 个 `.so` 全部 `0x4000`。
+- APK：`dev.njzy.purevideo`、`versionName=1.0.43`、`versionCode=143`、`54,854,903 B`（`52.31 MiB`）、SHA-256 `7c42058afda84b406d3cbb7d630e0ea33eddc20498b4c2d18f8c38f6b2310688`、APK Signature Scheme v3 PASS、ZIP 16 KiB PASS、15 个 `.so` 全部 `0x4000`。
 - B3110 正式包（`adb install -r` 覆盖安装、复用现有 Emby 登录态）：
   - **模型自动提取**：带 `resetModelCache=true` 实测 `Mono2Stereo model ready source=system_player version=5.3.1.1210 elapsedMs=71`，`tryStartMono2StereoPipeline rc=0 elapsedMs=408`；无需联网或额外数据包。
   - **Emby《八仙！》HDR10**：`3840×1606@60` → 解码 `3443×1440` / SBS `6886×1440`；约 `52–56 ms`、Seek 后约 `60 fps`；Seek 后视差正常；`RGBA16F scRGB` / `data_space=0x18410000`；羽化、圆角、PhotonGlow 正常。
   - **本地 SDR 回归**：清缓存后 `RGBA8`、约 `59 fps`、Seek 与强度切换正常。
-- 验证截图保留在已忽略目录 `evidence/v1.0.42-native/`。
+- 验证截图保留在已忽略目录 `evidence/v1.0.42-native/`（`v1.0.43` 合入前同源实机采集）。
 
 ### 9.2 尚未单独验证
 
@@ -241,7 +241,7 @@ ExoPlayer / MediaCodec（2D 视频）
 - 系统播放器升级可能导致路径、包名、版本或模型格式变化；不同模型版本直接动态提取并尝试初始化，失败由 UI 提示并恢复 2D，不再需要同步修改运行时版本清单。
 - 系统提取依赖 B3110 系统播放器只读 APK 可读；当前已实测普通应用 UID 可读取，仍需在后续系统版本回归。
 - 外置只改变“下载与占用时机”，首次启用后设备上仍需要约 `42.4 MiB` 模型缓存。
-- 复用系统模型资产的授权与合规边界需在发布前确认。
+- 运行期动态库 GPLv3 第 7 条链接例外详见根目录 [`LICENSE-EXCEPTION.md`](../LICENSE-EXCEPTION.md)；模型资产绝不入库也不随 APK 分发。
 
 ---
 
@@ -292,4 +292,4 @@ python3 .agents/skills/purevideo-native-monostereo-extract/scripts/verify_archiv
 - 系统 APK 原始 `libc++_shared.so` 为 4 KiB 对齐；PureVideo 运行库使用 Android NDK r27 的 16 KiB 对齐版本（`1,794,776 B`，SHA-256 `46b51d661454b9cfaf42c1dc90893b5ad601b7a7ffc2e09d44bb3cc9d20e7ae2`），两种文件在归档中分别保留于 `raw/` 与 `runtime/`。
 - `libQnnHtpV79Stub.so`（B3110 使用 V81）和 `Mono2StereoEffect.bundle` 只保留在 `raw/`，不进入 `runtime/`。
 
-归档包含系统第三方资源，产品发布前仍需确认授权与合规边界；不要把归档、模型或完整系统播放器 APK 提交进版本库。
+归档包含系统第三方资源，仅用于本机只读审计与研发备份；不要把归档、模型或完整系统播放器 APK 提交进版本库。

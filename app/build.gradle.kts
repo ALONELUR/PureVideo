@@ -37,8 +37,8 @@ android {
         applicationId = "dev.njzy.purevideo"
         minSdk = 35
         targetSdk = 35
-        versionCode = 142
-        versionName = "1.0.42"
+        versionCode = 143
+        versionName = "1.0.43"
 
         testInstrumentationRunner = "dev.njzy.purevideo.DiscTestRunner"
         // Share the release keep rules with the instrumentation APK so reflection-free test calls

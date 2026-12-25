@@ -1,6 +1,6 @@
 # 播放引擎、HDR/杜比视界、3D MVC、多源流媒体与字幕（`docs/PLAYBACK_AND_MEDIA.md`）
 
-本文档详述 PureVideo **`v1.0.42`** 的双播放引擎调度、B3110 真机 HDR 零拷贝与 `RGBA16F` 浮点特效管线、杜比视界 DM v4.0 实证红线、2D & 3D MVC 自动去黑边防抖锁死、分辨率单一真相来源、摘下头显自动暂停、3D 蓝光 MVC 秒开架构、多协议媒体源、原生 `libpureass.so` 字幕系统与 B 站 90 Hz VSync 弹幕渲染引擎；当前 `feat/realtime-2d-to-3d-native` 分支新增原生 Mono2Stereo 实时 2D→3D（详见第 11 节）。
+本文档详述 PureVideo **`v1.0.43`** 的双播放引擎调度、B3110 真机 HDR 零拷贝与 `RGBA16F` 浮点特效管线、杜比视界 DM v4.0 实证红线、2D & 3D MVC 自动去黑边防抖锁死、分辨率单一真相来源、摘下头显自动暂停、3D 蓝光 MVC 秒开架构、多协议媒体源、原生 `libpureass.so` 字幕与影院清晰文字排版、B 站 90 Hz VSync 弹幕渲染引擎、默认 `AMBIENT` 空间环绕声场与 B3110 原生 Mono2Stereo 实时 2D→3D（详见第 11 节）。
 
 ---
 
@@ -123,6 +123,8 @@
 - **内嵌字体与系统字体回退（`MkvFontScanner.kt`）**：异步扫描 MKV EBML 附件提取 `.ttf/.otf/.ttc` 字体注入 `libass`，缺失时自动回退 PICO `PICOSansSC` / `NotoSansCJK`。
 - **字幕编码自动转码（`SubtitleCharset.kt`）**：`SubtitleTranscodingDataSource` 自动识别并无损转码 UTF-8 BOM、UTF-16 LE/BE、GB18030/GBK、Big5、Shift_JIS、EUC-KR 至 UTF-8。
 - **PGS 图形字幕与黑边坐标重映射（`PgsCueCache.kt` + `OverlayLayout.kt`）**：`PgsCueCache` 在拖进度落入已见 PGS 区间时即时恢复显示；`computePgsCueRect()` 根据黑边裁切比例自动重映射并钳位在有效画布内。
+- **影院文本字幕高清默认样式与平滑迁移（`v1.0.43`，`Models.kt` + `Cinema.kt`）**：默认字幕字号由 `28 sp` 提升至 `34 sp`、默认亮度由偏灰的 `70%` 提升至 `96%` 通透纯白，字重升级为 `SemiBold` 并辅以 `0.25 sp` 字距、按字号等比缩放的圆角柔和描边与光学软阴影；通过 `subtitleStyleVersion` 仅对未手动修改过旧默认值的老用户自动升级，严格保留自定义偏好。
+- **空间音频默认 `AMBIENT` 环绕声场（`v1.0.43`，`VideoColorPolicy.kt`）**：`AUTO`（默认）与显式 `AMBIENT` 均统一优先选择 `AMBIENT` 空间环绕声场（依次回退 `OBJECT → CHANNEL → PLAIN_PCM`），消除 2.0 立体声在默认模式下的声场单薄与音量忽大忽小问题。
 
 ---
 
@@ -189,9 +191,9 @@
 
 ---
 
-## 11. 原生 Mono2Stereo 实时 2D→3D（`feat/realtime-2d-to-3d-native` 分支增量）
+## 11. 原生 Mono2Stereo 实时 2D→3D（`v1.0.43`）
 
-> 本分支基于 `v1.0.42`，将原 ZipDepth/ONNX 外置模型方案替换为 B3110 系统播放器同源的 `libmono2stereo_*` 原生管线；8 个原生/QNN 库随包内置，模型在 B3110 上从当前系统播放器只读 APK 动态提取整个 `assets/mono2stereo/` 子树（源快照刷新缓存，不设固定版本/哈希兼容门槛；原生初始化失败自动恢复 2D 播放），不再下载外部模型包。
+> PureVideo `v1.0.43` 接入与 B3110 系统播放器同源的 `libmono2stereo_*` 原生 2D→3D 管线；8 个原生/QNN 运行库随包内置，模型在 B3110 上从当前系统播放器只读 APK 动态提取整个 `assets/mono2stereo/` 子树（源快照刷新缓存，不设固定版本/哈希兼容门槛；原生初始化失败自动恢复 2D 播放），无需下载外部模型包。
 > 包体增量、关闭 3D 时的加载行为、完整实现方案与维护红线统一见 [docs/NATIVE_2D_TO_3D.md](NATIVE_2D_TO_3D.md)。
 
 ### 11.1 数据流与进程级复用
