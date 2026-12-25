@@ -1,23 +1,23 @@
-# PureVideo v1.0.43 · 正式版验收报告
+# PureVideo v1.0.44 · 正式版验收报告
 
 2026-12-25 · 目标平台：PICO Space Pro (`B3110` / Android API 35 / `arm64-v8a`)  
 技术栈：Kotlin `2.1.20` · Jetpack Compose Spatial · PICO Spatial SDK `6.3.4` · Media3 `1.6.1` · `PureMvc.aar`（`SpaceMvcEngine` 多线程 3D MVC + Triple-Buffered GLES 3.0）· 原生 `libpureass.so`（`libass 0.17.3 + harfbuzz + fribidi + freetype`）· 原生 Mono2Stereo 实时 2D→3D（QNN HTP V81 + B3110 系统模型自动提取）· `smbj 0.14.0`（4 路无锁并行 SMB 3.1.1 + 32 MiB LRU）· FFmpeg JNI
-包名：`dev.njzy.purevideo` · 版本：**`1.0.43` (`versionCode = 143`)** · R8 Release + APK Signature Scheme v3 + 全量 16 KiB 对齐
+包名：`dev.njzy.purevideo` · 版本：**`1.0.44` (`versionCode = 144`)** · R8 Release + APK Signature Scheme v3 + 全量 16 KiB 对齐
 
 > 早期版本的完整功能细节、B3110 硬件探针数据与历史截图矩阵已全部归档至 **[docs/CHANGELOG.md](docs/CHANGELOG.md)**。
 
 ---
 
-## 1. `v1.0.43` 正式版交付与完整性校验
+## 1. `v1.0.44` 正式版交付与完整性校验
 
 | 校验项 | 结果 |
 | --- | --- |
 | **Release APK 大小** | `54,854,903` 字节（`52.31 MiB`，含 8 个 Mono2Stereo/QNN 运行库；模型不随包分发） |
-| **SHA-256** | `7c42058afda84b406d3cbb7d630e0ea33eddc20498b4c2d18f8c38f6b2310688` |
-| **包体元数据（`aapt2`）** | `dev.njzy.purevideo` · `versionName = 1.0.43` · `versionCode = 143` · `minSdk = 35` · `targetSdk = 35` · 5 档多密度图标（`mdpi..xxxhdpi`） |
+| **SHA-256** | `642423de2d4e295882087c6528df22efd038e6bcee63f9591517b66f390fca17` |
+| **包体元数据（`aapt2`）** | `dev.njzy.purevideo` · `versionName = 1.0.44` · `versionCode = 144` · `minSdk = 35` · `targetSdk = 35` · 5 档多密度图标（`mdpi..xxxhdpi`） |
 | **签名与 16 KiB 对齐** | `apksigner verify` v3 PASS · `zipalign -c -P 16 4` PASS · 全部 15 个 `arm64-v8a` `.so` 均为 `PT_LOAD 0x4000`（含 `libmono2stereo_{jni,module}.so` 与 QNN HTP V81 运行库） |
-| **JVM 单元测试** | **160 / 160 PASS**（Debug & Release `CoreTest`：`0 failures`, `0 errors`, `0 skipped`） |
-| **B3110 真机验证** | 正式包 `adb install -r` 覆盖安装复用登录态；清模型缓存后从系统播放器 APK 动态提取（`source=system_player`、当前实测 `version=5.3.1.1210`，约 `71 ms`；不设固定版本/哈希兼容门槛）；Emby《八仙！》HDR10 与本地 SDR 实播、Seek、PhotonGlow 通过；默认 `AMBIENT` 环绕声场与影院高清字幕实测通过；HLG / Dolby Vision 未单独实播 |
+| **JVM 单元测试** | **162 / 162 PASS**（Debug & Release `CoreTest`：`0 failures`, `0 errors`, `0 skipped`） |
+| **社区贡献** | 感谢 [@ALONELUR](https://github.com/ALONELUR) 提交的首个社区 PR [#2](https://github.com/njzydark/PureVideo/pull/2)（修复 B 站多 P 选集自动滚动定位当前播放分 P） |
 
 ---
 
@@ -48,12 +48,13 @@
 
 ---
 
-## 3. 版本演进里程碑总表（`v1.0.0` → `v1.0.43`）
+## 3. 版本演进里程碑总表（`v1.0.0` → `v1.0.44`）
 
 > 每版详尽技术细节、硬件实证与历史实拍链接请查阅 **[docs/CHANGELOG.md](docs/CHANGELOG.md)**。
 
 | 版本 | `versionCode` | 核心里程碑 |
 | --- | :---: | --- |
+| **v1.0.44** | 144 | B 站多 P 选集自动滚动定位当前播放分 P（感谢 [@ALONELUR](https://github.com/ALONELUR) 首份社区 PR [#2](https://github.com/njzydark/PureVideo/pull/2)）· GitHub Release 简洁更新亮点自动提取（162 单测 · 15 `.so` 全 16 KiB） |
 | **v1.0.43** | 143 | B3110 原生 Mono2Stereo 实时 2D→3D（QNN HTP V81 + 系统播放器模型零入包自动提取 + HDR/柔光/羽化叠加 + 失败自动回退 2D）· 默认 `AMBIENT` 影院环绕声场 · 高清影院字幕排版升级（`34 sp / 96%` 纯白 SemiBold + 自动迁移）（160 单测 · 15 `.so` 全 16 KiB） |
 | **v1.0.42** | 142 | B 站自带外挂字幕（人工 CC / AI）· 2D 字幕/弹幕 `0 dp` 共面景深 · 银幕上方浮空弹幕与左右柔羽渐隐（157 单测） |
 | **v1.0.41** | 141 | Emby / Jellyfin 统一客户端标识（`默认 / 兼容 / 自定义`）与 7 条 HTTP/302 链路全透传（消灭裸 `okhttp/4.12.0`、`AuthReader` 跨源 302 保留 UA、WebDAV UA 规范化、B 站严格隔离）· 设置新增原位「编辑当前来源」（免重输密码、恒定 `DeviceId`）· PR 按路径过滤 CI 与可共存 Debug 测试包（155 单测） |

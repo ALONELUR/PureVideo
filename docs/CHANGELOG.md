@@ -1,7 +1,27 @@
-# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.43`）
+# PureVideo 完整版本变更归档（`v1.0.0` → `v1.0.44`）
 
-> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.43` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
+> 本文件完整归档 PureVideo 自 `v1.0.0` 至 `v1.0.44` 的历次正式版功能清单、B3110 真机硬件实证数据、性能基准对比与空间实拍验收矩阵。  
 > 最新正式版交付概要请见根目录 [REPORT.md](../REPORT.md)。
+
+---
+
+## `v1.0.44` B 站多 P 选集自动定位当前播放分 P（感谢 [@ALONELUR](https://github.com/ALONELUR) 贡献）
+
+<!-- release-notes:start -->
+### 更新亮点
+- **优化 B 站多 P 视频选集定位**：打开「选集」面板、切换分 P 或切换正序 / 倒序时，列表会自动滚动定位到当前正在播放的分 P，手动滑动浏览时不会被播放进度打断
+
+### 致谢
+- 特别感谢 [@ALONELUR](https://github.com/ALONELUR) 贡献的首个社区 PR（[#2](https://github.com/njzydark/PureVideo/pull/2)），完善了 B 站多 P 选集的自动定位体验！
+<!-- release-notes:end -->
+
+> 正式版 `v1.0.44` (`versionCode = 144`) · 字节数 `54,854,903` B（`52.31 MiB`） · SHA-256 `642423de2d4e295882087c6528df22efd038e6bcee63f9591517b66f390fca17` · JVM 单测 `162 / 162 PASS` · 全部 15 个 `arm64-v8a` `.so` 通过 16 KiB `PT_LOAD` 对齐校验 · 修复 B 站多 P 选集定位并升级 GitHub Release 自动化更新说明提取。
+
+1. **B 站多 P 选集自动定位当前分 P（`ui/BiliWings.kt` · `CoreTest.kt` · PR [#2](https://github.com/njzydark/PureVideo/pull/2) by [@ALONELUR](https://github.com/ALONELUR)）**
+   - 新增 `biliPartScrollIndex(displayParts, currentCid)`：按当前播放 CID 在当前显示顺序（正序/倒序）中计算精确目标行索引，自动计入首行分组标题偏移，首项播放或无匹配 CID 时返回 `0` 以保留分组标题。
+   - `BiliPlaylistRelatedTab` 使用 `rememberLazyListState(initialFirstVisibleItemIndex = scrollIndex)` 消除首帧回顶闪烁，仅在 `currentPartCid` / `scrollIndex` / 排序状态变化时触发 `scrollToItem(scrollIndex)`，确保手动浏览滚动状态独立于播放进度刷新；补充 2 项单元测试覆盖 50 分 P 正倒序与边界条件（总单测提升至 `162 / 162 PASS`）。
+2. **GitHub Release 简洁更新说明自动化提取（`.github/workflows/release.yml`）**
+   - Release 发布流水线优先提取 `docs/CHANGELOG.md` 中 `<!-- release-notes:start/end -->` 区块作为面向用户的更新亮点，详细技术记录保留在仓库内并通过链接直达。
 
 ---
 
