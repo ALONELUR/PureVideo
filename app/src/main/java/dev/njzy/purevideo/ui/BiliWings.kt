@@ -513,6 +513,13 @@ private fun DanmakuBubbleRow(
     }
 }
 
+internal fun biliPartScrollIndex(displayParts: List<Entry>, currentCid: String): Int {
+    if (currentCid.isBlank()) return 0
+    val partIndex = displayParts.indexOfFirst { it.version == currentCid }
+    // Keep the section header visible when the first displayed part is playing.
+    return if (partIndex > 0) partIndex + 1 else 0
+}
+
 @Composable
 private fun BiliPlaylistRelatedTab(a: Session, modifier: Modifier = Modifier) {
     if (a.biliMetaLoading && !a.biliMetaLoaded) {
@@ -534,7 +541,6 @@ private fun BiliPlaylistRelatedTab(a: Session, modifier: Modifier = Modifier) {
 
     var episodesReversed by remember(a.t.item.seriesId, a.t.item.id) { mutableStateOf(false) }
     var partsReversed by remember(a.t.item.id) { mutableStateOf(false) }
-    val listState = rememberLazyListState()
     val displayParts = remember(a.biliParts, partsReversed) {
         if (partsReversed) a.biliParts.asReversed() else a.biliParts
     }
@@ -542,8 +548,13 @@ private fun BiliPlaylistRelatedTab(a: Session, modifier: Modifier = Modifier) {
         if (episodesReversed) a.biliSeasonEpisodes.asReversed() else a.biliSeasonEpisodes
     }
 
-    LaunchedEffect(episodesReversed, partsReversed) {
-        listState.scrollToItem(0)
+    val currentPartCid = if (displayParts.size > 1) a.t.item.version else ""
+    val scrollIndex = remember(displayParts, currentPartCid) {
+        biliPartScrollIndex(displayParts, currentPartCid)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = scrollIndex)
+    LaunchedEffect(currentPartCid, scrollIndex, episodesReversed, partsReversed) {
+        listState.scrollToItem(scrollIndex)
     }
 
     LazyColumn(
